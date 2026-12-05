@@ -7,6 +7,15 @@ versionamento segue [SemVer](https://semver.org/lang/pt-BR/).
 
 ## [Não lançado]
 
+### Adicionado
+
+- **Containers agrupados por projeto:** a lista mostra um cabeçalho por projeto Compose (recolhível
+  por clique ou pelas setas esquerda/direita) e um filtro **Projeto** com os projetos disponíveis,
+  inclusive os que estão parados; containers sem projeto ficam no grupo “Sem projeto”. O cabeçalho
+  concentra as ações do grupo — iniciar/parar, reiniciar e remover o projeto inteiro (com
+  confirmação) —, que substituem os botões de lote da seleção no topo da lista. As ações por
+  container continuam na linha (hover) e no inspetor.
+
 ### Corrigido
 
 - **Logs do helper não apareciam em `podstack system logs` nem em `podstack report

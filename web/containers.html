@@ -413,14 +413,20 @@ a linha pode mostrar <code>starting</code> ou uma transição otimista antes de 
 <strong>Health</strong> aparece como <code>healthy</code>, <code>unhealthy</code>, <code>starting</code>
 ou <strong>sem healthcheck</strong>.</p>
 <h3 id="listar-filtrar">Listar, filtrar e selecionar</h3>
+<p>Os containers aparecem <strong>agrupados por projeto Compose</strong>: cada projeto tem um
+cabeçalho com a contagem de containers em execução e pode ser recolhido pelo clique ou pelas setas
+<kbd>←</kbd>/<kbd>→</kbd>. Containers criados fora do Compose ficam no grupo <strong>Sem projeto</strong>.</p>
 <ol class="steps">
   <li>Abra <strong>Containers</strong> na barra lateral.</li>
   <li>Use as abas <strong>Todos</strong>, <strong>Em execução</strong> e <strong>Parados</strong> para filtrar por estado.</li>
+  <li>Use o filtro <strong>Projeto</strong> para ver um projeto por vez — a lista inclui os projetos conhecidos, mesmo os que estão parados.</li>
   <li>Digite na busca da seção (atalho <kbd>Ctrl</kbd>+<kbd>F</kbd>) para filtrar por nome, imagem ou porta.</li>
-  <li>Selecione uma linha para abrir o inspetor. Use <kbd>Ctrl</kbd>+clique ou <kbd>Shift</kbd>+clique para multi-seleção.</li>
-  <li>Com vários itens selecionados, use as ações em lote da barra; <strong>Start all</strong> e <strong>Stop all</strong> afetam todos os containers conhecidos.</li>
+  <li>Selecione uma linha para abrir o inspetor.</li>
+  <li>Passe o mouse no cabeçalho do projeto para <strong>iniciar/parar</strong>, <strong>reiniciar</strong> ou
+  <strong>remover o projeto inteiro</strong> (a remoção pede confirmação e mantém volumes e imagens).
+  <strong>Iniciar todos</strong> e <strong>Parar todos</strong>, no topo da tela, afetam todos os containers conhecidos.</li>
 </ol>
-<p>As setas do teclado navegam pela lista; <kbd>Enter</kbd> abre o detalhe; <kbd>Esc</kbd> desseleciona.
+<p>As setas do teclado navegam pela lista (pulando os cabeçalhos); <kbd>Enter</kbd> abre o detalhe; <kbd>Esc</kbd> desseleciona.
 <kbd>F5</kbd> atualiza e <kbd>Ctrl</kbd>+<kbd>Enter</kbd> inicia ou para o container selecionado.</p>
 <h2 id="criar">Criar e executar</h2>
 <ol class="steps">

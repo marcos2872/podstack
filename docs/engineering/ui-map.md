@@ -101,7 +101,7 @@
 
 | Seção | Colunas principais (implementado) | Ações de toolbar |
 |---|---|---|
-| Containers | nome, status, imagem, portas | criar, start/stop all, lote por seleção, expandir (overlay com terminal) |
+| Containers | agrupado por projeto Compose (cabeçalho recolhível; containers sem projeto no fim), nome, status, imagem, portas | criar, start/stop all, filtro de status + filtro de projeto, ações por projeto (iniciar/parar, reiniciar, remover o projeto inteiro), expandir (overlay com terminal) |
 | Images | repositório:tag, digest, tamanho, uso | baixar, importar, tag, untag, prune (prévia), remover, lote por seleção |
 | Volumes | nome, driver, tamanho, links | criar, clone, importar do host, prune (prévia), remover, lote por seleção |
 | Networks | nome, driver, subnet, containers | criar, conectar, desconectar, remover, lote por seleção |

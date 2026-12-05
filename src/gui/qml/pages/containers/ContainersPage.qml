@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import PodStack.Design
+import "ContainerGroups.js" as ContainerGroups
 
 Item {
     id: containersPage
@@ -14,6 +15,18 @@ Item {
     property string pendingOpenId: ""
     property string filterText: ""
     property string filter: "all"
+    /// "*" = todos, "" = sem projeto, senão o nome do projeto Compose.
+    property string projectFilter: "*"
+    /// Projetos recolhidos na lista (vale para esta sessão).
+    property var collapsedProjects: ({})
+    /// Linhas da lista: cabeçalhos de projeto + containers.
+    property var rows: []
+    /// Modelo do filtro de projeto; `projectKeys` é paralelo a ele.
+    property var projectOptions: [qsTr("Todos os projetos")]
+    property var projectKeys: ["*"]
+    /// Projeto e ids alvo da remoção confirmada no diálogo.
+    property string removeProject: ""
+    property var removeProjectIds: []
 
     signal expandRequested(string id)
 
@@ -28,7 +41,6 @@ Item {
         return count
     }
     readonly property int stoppedCount: containerCount - runningCount
-    readonly property int selectedCount: Object.keys(selectedIds).length
     property bool compact: false
 
     readonly property var filterTabs: [
@@ -42,6 +54,7 @@ Item {
         rebuild()
     }
     onFilterChanged: rebuild()
+    onProjectFilterChanged: rebuild()
 
     function shortId(item) {
         if (!item || !item.id) {
@@ -83,70 +96,148 @@ Item {
         return String(item.ports)
     }
 
-    function idAt(index) {
-        if (index < 0 || index >= visibleItems.length) {
-            return ""
+    /// Container da linha `row` (null quando a linha é um cabeçalho de projeto).
+    function containerAt(row) {
+        if (row < 0 || row >= rows.length || rows[row].kind !== "container") {
+            return null
         }
-        return visibleItems[index].id
+        return rows[row]
+    }
+
+    function idAt(row) {
+        const item = containerAt(row)
+        return item === null ? "" : item.id
     }
 
     function currentItem() {
-        for (let i = 0; i < visibleItems.length; ++i) {
-            if (visibleItems[i].id === currentId) {
-                return visibleItems[i]
+        for (let i = 0; i < rows.length; ++i) {
+            if (rows[i].kind === "container" && rows[i].id === currentId) {
+                return rows[i]
             }
         }
-        return ({})
+        return null
     }
 
     function rebuild() {
-        const needle = filterText.toLowerCase()
-        const next = []
-        for (let i = 0; i < allItems.length; ++i) {
-            const item = allItems[i]
-            const running = item.state === "running"
-            if (filter === "running" && !running) {
-                continue
-            }
-            if (filter === "stopped" && running) {
-                continue
-            }
-            if (needle.length > 0) {
-                const haystack = (item.name + " " + item.image + " " + item.id + " "
-                                  + (item.project || "") + " " + (item.service || "") + " "
-                                  + portsText(item) + " " + (item.status || "")).toLowerCase()
-                if (haystack.indexOf(needle) < 0) {
-                    continue
-                }
-            }
-            next.push(item)
-        }
-
-        visibleItems = next
+        visibleItems = ContainerGroups.filtered(allItems, filter, filterText, projectFilter)
+        rows = ContainerGroups.rows(visibleItems, collapsedProjects)
+        syncProjectOptions()
 
         let index = -1
-        for (let i = 0; i < next.length; ++i) {
-            if (next[i].id === currentId) {
+        for (let i = 0; i < rows.length; ++i) {
+            if (rows[i].kind === "container" && rows[i].id === currentId) {
                 index = i
                 break
             }
         }
-        if (index < 0 && next.length > 0) {
-            index = 0
-            for (let i = 0; i < next.length; ++i) {
-                if (next[i].state === "running") {
-                    index = i
-                    break
-                }
-            }
+        if (index < 0) {
+            index = firstContainerRow()
         }
         containerList.currentIndex = index
-        currentId = index >= 0 ? next[index].id : ""
+        currentId = index >= 0 ? rows[index].id : ""
         if (index >= 0 && !selectionCleared && !selectedIds[currentId]) {
             selectOnly(index)
         }
         pruneSelection()
         applyPendingOpen()
+    }
+
+    /// Primeira linha de container, preferindo as que estão em execução (o
+    /// primeiro projeto pode estar recolhido e ter só o cabeçalho).
+    function firstContainerRow() {
+        let fallback = -1
+        for (let i = 0; i < rows.length; ++i) {
+            if (rows[i].kind !== "container") {
+                continue
+            }
+            if (rows[i].state === "running") {
+                return i
+            }
+            if (fallback < 0) {
+                fallback = i
+            }
+        }
+        return fallback
+    }
+
+    function isCollapsed(project) {
+        return collapsedProjects[project] === true
+    }
+
+    function setCollapsed(project, collapsed) {
+        if (isCollapsed(project) === collapsed) {
+            return
+        }
+        const next = Object.assign({}, collapsedProjects)
+        if (collapsed) {
+            next[project] = true
+        } else {
+            delete next[project]
+        }
+        collapsedProjects = next
+        rebuild()
+    }
+
+    /// Índice do `projectFilter` no select; 0 (todos) quando o projeto sumiu.
+    function projectIndexOf() {
+        const index = projectKeys.indexOf(projectFilter)
+        return index >= 0 ? index : 0
+    }
+
+    /// Opções do filtro: todos + projetos do Compose + os que só existem nos
+    /// containers + “sem projeto” (só quando há container avulso).
+    function syncProjectOptions() {
+        const composeProjects = []
+        const composeItems = backend.compose.items || []
+        for (let i = 0; i < composeItems.length; ++i) {
+            composeProjects.push(composeItems[i].name || "")
+        }
+
+        const summary = ContainerGroups.projects(allItems, composeProjects)
+        const options = [qsTr("Todos os projetos")]
+        const keys = ["*"]
+        for (let i = 0; i < summary.keys.length; ++i) {
+            const key = summary.keys[i]
+            const count = summary.totals[i]
+            if (key === "") {
+                if (count === 0) {
+                    continue
+                }
+                options.push(qsTr("Sem projeto") + " (" + count + ")")
+            } else {
+                options.push(count > 0 ? key + " (" + count + ")" : key)
+            }
+            keys.push(key)
+        }
+
+        if (keys.indexOf(projectFilter) < 0) {
+            projectFilter = "*"
+        }
+        projectOptions = options
+        projectKeys = keys
+        if (projectSelect) {
+            projectSelect.currentIndex = projectIndexOf()
+        }
+    }
+
+    /// Move a seleção para o próximo container, pulando cabeçalhos.
+    function moveCurrent(delta) {
+        for (let i = containerList.currentIndex + delta; i >= 0 && i < rows.length; i += delta) {
+            if (rows[i].kind === "container") {
+                selectionCleared = false
+                containerList.currentIndex = i
+                selectOnly(i)
+                return
+            }
+        }
+    }
+
+    /// Recolhe/expande o projeto do container atual (setas esquerda/direita).
+    function collapseCurrent(collapsed) {
+        const item = containerAt(containerList.currentIndex)
+        if (item !== null) {
+            setCollapsed(item.project || "", collapsed)
+        }
     }
 
     function openContainer(id) {
@@ -158,12 +249,19 @@ Item {
         if (pendingOpenId.length === 0) {
             return
         }
-        for (let i = 0; i < visibleItems.length; ++i) {
-            if (visibleItems[i].id === pendingOpenId) {
+        for (let i = 0; i < rows.length; ++i) {
+            if (rows[i].kind === "container" && rows[i].id === pendingOpenId) {
                 currentId = pendingOpenId
                 containerList.currentIndex = i
                 selectOnly(i)
                 pendingOpenId = ""
+                return
+            }
+        }
+        // O container pode estar num projeto recolhido: expande e tenta de novo.
+        for (let i = 0; i < visibleItems.length; ++i) {
+            if (visibleItems[i].id === pendingOpenId) {
+                setCollapsed(visibleItems[i].project || "", false)
                 return
             }
         }
@@ -220,7 +318,7 @@ Item {
     }
 
     function selectRange(index) {
-        if (anchorIndex < 0) {
+        if (anchorIndex < 0 || idAt(anchorIndex) === "") {
             selectOnly(index)
             return
         }
@@ -249,6 +347,23 @@ Item {
     /// Ação em andamento **neste** container (start/stop/restart/remove…).
     function isBusy(id) {
         return backend.containers.runningTargets[id] !== undefined
+    }
+
+    /// Algum container do projeto está com ação em andamento.
+    function isGroupBusy(ids) {
+        for (let i = 0; i < ids.length; ++i) {
+            if (isBusy(ids[i])) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Remoção do projeto inteiro, decidida no cabeçalho do grupo.
+    function askRemoveProject(project, ids) {
+        removeProject = project
+        removeProjectIds = ids
+        projectRemoveDialog.open()
     }
 
     function setContainers(items) {
@@ -407,7 +522,19 @@ Item {
 
             Item { Layout.fillWidth: true }
 
+            AppSelect {
+                id: projectSelect
+                Layout.preferredWidth: containersPage.compact ? 150 : 190
+                model: containersPage.projectOptions
+                currentIndex: containersPage.projectIndexOf()
+                Accessible.name: qsTr("Filtrar por projeto")
+                onActivated: function(index) {
+                    containersPage.projectFilter = containersPage.projectKeys[index]
+                }
+            }
+
             Text {
+                visible: !containersPage.compact
                 text: containersPage.visibleItems.length + qsTr(" de ")
                       + containersPage.containerCount
                 color: Theme.textTertiary
@@ -448,61 +575,9 @@ Item {
                     anchors.fill: parent
                     spacing: 0
 
-                    // Cabeçalho do painel: as ações em lote. O título e as
-                    // contagens já estão no H1 e nas abas acima.
-                    RowLayout {
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 44
-                        Layout.leftMargin: 14
-                        Layout.rightMargin: 14
-                        spacing: 10
-
-                        Item { Layout.fillWidth: true }
-
-                        Text {
-                            visible: containersPage.selectedCount > 0 && listPanel.width > 560
-                            text: containersPage.selectedCount
-                                  + (containersPage.selectedCount === 1 ? qsTr(" selecionado")
-                                                                       : qsTr(" selecionados"))
-                            color: Theme.indigo400
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.fontMeta
-                        }
-
-                        AppButton {
-                            visible: containersPage.selectedCount > 0
-                            text: listPanel.width > 560 ? qsTr("Iniciar") : ""
-                            iconName: "play"
-                            size: "sm"
-                            Accessible.name: qsTr("Iniciar")
-                            onClicked: backend.containers.batchIds(Object.keys(containersPage.selectedIds), "start")
-                        }
-
-                        AppButton {
-                            visible: containersPage.selectedCount > 0
-                            text: listPanel.width > 560 ? qsTr("Parar") : ""
-                            iconName: "stop"
-                            size: "sm"
-                            Accessible.name: qsTr("Parar")
-                            onClicked: backend.containers.batchIds(Object.keys(containersPage.selectedIds), "stop")
-                        }
-
-                        AppButton {
-                            visible: containersPage.selectedCount > 0
-                            text: listPanel.width > 560 ? qsTr("Remover") : ""
-                            variant: "danger"
-                            iconName: "trash"
-                            size: "sm"
-                            Accessible.name: qsTr("Remover")
-                            onClicked: batchRemoveDialog.open()
-                        }
-                    }
-
-                    Rectangle {
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 1
-                        color: Theme.border
-                    }
+                    // A lista começa logo no topo do painel; o espaço
+                    // abaixo evita que a primeira linha cubra o canto.
+                    Item { Layout.preferredHeight: 6 }
 
                     ListView {
                         id: containerList
@@ -513,23 +588,15 @@ Item {
                         activeFocusOnTab: true
                         Accessible.role: Accessible.List
                         Accessible.name: qsTr("Containers")
-                        model: containersPage.visibleItems
+                        model: containersPage.rows
                         ScrollBar.vertical: ScrollBar {}
 
-                        Keys.onUpPressed: {
-                            if (currentIndex > 0) {
-                                containersPage.selectionCleared = false
-                                currentIndex -= 1
-                                containersPage.selectOnly(currentIndex)
-                            }
-                        }
-                        Keys.onDownPressed: {
-                            if (currentIndex + 1 < containersPage.visibleItems.length) {
-                                containersPage.selectionCleared = false
-                                currentIndex += 1
-                                containersPage.selectOnly(currentIndex)
-                            }
-                        }
+                        // As setas pulam os cabeçalhos de projeto; esquerda e
+                        // direita recolhem/expandem o grupo da linha atual.
+                        Keys.onUpPressed: containersPage.moveCurrent(-1)
+                        Keys.onDownPressed: containersPage.moveCurrent(1)
+                        Keys.onLeftPressed: containersPage.collapseCurrent(true)
+                        Keys.onRightPressed: containersPage.collapseCurrent(false)
                         Keys.onReturnPressed: {
                             if (containersPage.currentId.length > 0) {
                                 containersPage.openContainer(containersPage.currentId)
@@ -540,15 +607,126 @@ Item {
                         delegate: Item {
                             id: containerRow
 
+                            readonly property bool isHeader: modelData.kind === "header"
+
                             width: ListView.view.width
-                            height: Theme.rowHeight
-                            Accessible.name: modelData.name
-                            Accessible.role: Accessible.ListItem
-                            Accessible.selected: containersPage.selectedIds[modelData.id] === true
+                            height: isHeader ? 32 : Theme.rowHeight
+                            Accessible.name: isHeader
+                                            ? (modelData.project.length > 0
+                                               ? modelData.project : qsTr("Sem projeto"))
+                                              + ", " + modelData.running + " de " + modelData.total
+                                            : modelData.name
+                            Accessible.role: isHeader ? Accessible.Button : Accessible.ListItem
+                            Accessible.selected: !isHeader
+                                                 && containersPage.selectedIds[modelData.id] === true
 
                             readonly property bool hovered: rowHover.hovered
 
                             HoverHandler { id: rowHover }
+
+                            // Cabeçalho do projeto: clique recolhe/expande o grupo.
+                            Item {
+                                anchors.fill: parent
+                                visible: containerRow.isHeader
+
+                                Rectangle {
+                                    anchors.fill: parent
+                                    color: containerRow.hovered ? Theme.bgHover : "transparent"
+
+                                    Rectangle {
+                                        anchors.top: parent.top
+                                        anchors.left: parent.left
+                                        anchors.right: parent.right
+                                        height: 1
+                                        color: Theme.border
+                                        visible: index > 0
+                                    }
+                                }
+
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: containersPage.setCollapsed(modelData.project,
+                                                                            !modelData.collapsed)
+                                }
+
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 10
+                                    anchors.rightMargin: 14
+                                    spacing: 8
+
+                                    AppIcon {
+                                        name: "chevron"
+                                        size: 12
+                                        rotation: modelData.collapsed ? 0 : 90
+                                        color: Theme.textTertiary
+                                    }
+
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: modelData.project.length > 0
+                                              ? modelData.project : qsTr("Sem projeto")
+                                        color: Theme.textSecondary
+                                        font.family: Theme.fontFamily
+                                        font.pixelSize: Theme.fontMeta
+                                        font.weight: Font.DemiBold
+                                        elide: Text.ElideRight
+                                    }
+
+                                    Text {
+                                        text: modelData.running + "/" + modelData.total
+                                        color: Theme.textTertiary
+                                        font.family: Theme.fontFamily
+                                        font.pixelSize: Theme.fontMicro
+                                    }
+
+                                    // Ações do projeto inteiro. Ocupam espaço sempre
+                                    // (só aparecem no hover) para o nome não pular.
+                                    RowLayout {
+                                        spacing: 4
+                                        opacity: containerRow.hovered ? 1 : 0
+
+                                        AppButton {
+                                            size: "sm"
+                                            variant: "ghost"
+                                            iconName: modelData.running > 0 ? "stop" : "play"
+                                            enabled: !containersPage.isGroupBusy(modelData.ids)
+                                            onClicked: backend.containers.batchIds(
+                                                           modelData.ids,
+                                                           modelData.running > 0 ? "stop"
+                                                                                 : "start")
+                                            Accessible.name: modelData.running > 0
+                                                             ? qsTr("Parar o projeto")
+                                                             : qsTr("Iniciar o projeto")
+                                        }
+
+                                        AppButton {
+                                            size: "sm"
+                                            variant: "ghost"
+                                            iconName: "rotate"
+                                            enabled: !containersPage.isGroupBusy(modelData.ids)
+                                            onClicked: backend.containers.batchIds(modelData.ids,
+                                                                                   "restart")
+                                            Accessible.name: qsTr("Reiniciar o projeto")
+                                        }
+
+                                        AppButton {
+                                            size: "sm"
+                                            variant: "danger"
+                                            iconName: "trash"
+                                            onClicked: containersPage.askRemoveProject(
+                                                           modelData.project, modelData.ids)
+                                            Accessible.name: qsTr("Remover o projeto")
+                                        }
+                                    }
+                                }
+                            }
+
+                            Item {
+                                id: containerContent
+                                anchors.fill: parent
+                                visible: !containerRow.isHeader
 
                             Rectangle {
                                 anchors.fill: parent
@@ -565,7 +743,7 @@ Item {
                                     anchors.bottom: parent.bottom
                                     height: 1
                                     color: Theme.border
-                                    visible: index < containersPage.visibleItems.length - 1
+                                    visible: index < containersPage.rows.length - 1
                                 }
                             }
 
@@ -720,6 +898,7 @@ Item {
                                     }
                                 }
                             }
+                            }
                         }
 
                         // Estado vazio / carregando / erro / filtro sem resultado
@@ -729,7 +908,8 @@ Item {
                                  : backend.containers.loading ? "loading"
                                  : containersPage.visibleItems.length > 0 ? "ready"
                                  : (containersPage.filterText.length > 0
-                                    || containersPage.filter !== "all") ? "filteredEmpty"
+                                    || containersPage.filter !== "all"
+                                    || containersPage.projectFilter !== "*") ? "filteredEmpty"
                                  : "empty"
                             iconName: "containers"
                             emptyTitle: qsTr("Nenhum container encontrado.")
@@ -750,6 +930,7 @@ Item {
                             onClearFilterRequested: {
                                 containersPage.filterText = ""
                                 containersPage.filter = "all"
+                                containersPage.projectFilter = "*"
                             }
                         }
                     }
@@ -760,10 +941,7 @@ Item {
                 SplitView.preferredWidth: containersPage.compact ? 320 : 480
                 SplitView.minimumWidth: containersPage.compact ? 280 : 360
                 Layout.fillHeight: true
-                selected: containerList.currentIndex >= 0
-                          && containerList.currentIndex < containersPage.visibleItems.length
-                          ? containersPage.visibleItems[containerList.currentIndex]
-                          : null
+                selected: containersPage.currentItem()
                 onExpandRequested: function(id) {
                     containersPage.expandRequested(id)
                 }
@@ -841,8 +1019,10 @@ Item {
     }
 
     AppModal {
-        id: batchRemoveDialog
-        title: qsTr("Remover containers?")
+        id: projectRemoveDialog
+        title: containersPage.removeProject.length > 0
+               ? qsTr("Remover o projeto %1?").arg(containersPage.removeProject)
+               : qsTr("Remover os containers sem projeto?")
         modal: true
         width: 440
         anchors.centerIn: parent
@@ -855,10 +1035,11 @@ Item {
         }
         contentItem: Text {
             Layout.fillWidth: true
-            text: containersPage.selectedCount === 1
-                  ? qsTr("1 container será removido permanentemente.")
-                  : qsTr("%1 containers serão removidos permanentemente.")
-                        .arg(containersPage.selectedCount)
+            text: (containersPage.removeProjectIds.length === 1
+                   ? qsTr("1 container será removido permanentemente.")
+                   : qsTr("%1 containers serão removidos permanentemente.")
+                         .arg(containersPage.removeProjectIds.length))
+                  + " " + qsTr("Volumes nomeados e imagens são mantidos.")
             color: Theme.textPrimary
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontBody
@@ -869,17 +1050,17 @@ Item {
             AppButton {
                 text: qsTr("Cancelar")
                 variant: "secondary"
-                enabled: !batchRemoveDialog.busy
-                onClicked: batchRemoveDialog.close()
+                enabled: !projectRemoveDialog.busy
+                onClicked: projectRemoveDialog.close()
             }
             AppButton {
                 text: qsTr("Remover")
                 variant: "danger"
-                busy: batchRemoveDialog.busy
+                busy: projectRemoveDialog.busy
                 busyText: qsTr("Removendo…")
-                enabled: !batchRemoveDialog.busy
-                onClicked: batchRemoveDialog.runAction(function() {
-                    backend.containers.batchIds(Object.keys(containersPage.selectedIds), "remove")
+                enabled: !projectRemoveDialog.busy
+                onClicked: projectRemoveDialog.runAction(function() {
+                    backend.containers.batchIds(containersPage.removeProjectIds, "remove")
                 }, "containers.batch")
             }
         }

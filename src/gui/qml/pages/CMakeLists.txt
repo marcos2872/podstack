@@ -9,6 +9,7 @@ qt_add_qml_module(podstack_qml_pages
     RESOURCE_PREFIX "/qt/qml"
     IMPORTS PodStack.Design
     QML_FILES
+        containers/ContainerGroups.js
         containers/ContainersPage.qml
         containers/detail/ContainerDetail.qml
         containers/detail/DetailSectionTitle.qml
