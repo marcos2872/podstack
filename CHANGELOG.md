@@ -5,7 +5,7 @@ Todas as mudanças relevantes deste projeto são documentadas neste arquivo.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o
 versionamento segue [SemVer](https://semver.org/lang/pt-BR/).
 
-## [Não lançado]
+## [0.1.8] - 2026-12-05
 
 ### Adicionado
 
@@ -18,15 +18,31 @@ versionamento segue [SemVer](https://semver.org/lang/pt-BR/).
 - **Logs e Stats no inspetor:** o card lateral do container ganhou os botões **Logs** e **Stats**,
   que abrem o detalhe expandido já na aba certa. A aba **Stats** (nova) empilha os quatro gráficos
   de CPU, RAM, rede ↓/↑ e disco R/W, um abaixo do outro.
+- **Idioma único e acessibilidade:** as strings visíveis passam a ser só pt-BR (Iniciar/Parar/
+  Reiniciar, Imagens/Redes/Máquinas/Configurações, rótulos de campo em caixa de frase), os estados
+  do engine são traduzidos com o valor cru no tooltip e no Inspect, o contraste dos dois temas chega
+  a AA (`textTertiary` 4.75:1; índigo do botão primário com texto branco 4.99:1), botões, abas e
+  checks ganham anel de foco visível e o nome acessível de um botão de ícone vem da ação. Em
+  Machines, iniciar/parar, SSH e expandir ficam expostos e o resto vai para um menu; o
+  **CommandPalette** (`Ctrl+K`) nomeia comandos, atalhos e seções.
+- **Catálogo en-US completo:** o `.ts` tinha 22% das strings traduzidas e o `.qm` commitado estava
+  defasado; agora são 1044 entradas, sem pendências, com pt-BR como língua-fonte.
 
 ### Alterado
 
 - **Containers: as ações saíram da linha.** Iniciar/parar e reiniciar por container ficam no
   cabeçalho do inspetor (além das ações do projeto, no cabeçalho do grupo); a linha mostra só
   estado, imagem, portas e idade, com o spinner quando há ação do grupo em andamento.
+- **Site:** a landing troca o kit de cards por uma ficha técnica (recursos em lista com fio, uma
+  ação primária por viewport) e o comando de download passa a quebrar linha em vez de rolar na
+  horizontal.
 
 ### Corrigido
 
+- **Superfícies do Qt seguem o tema do app:** decoração da janela, dock do terminal, menus e
+  diálogos nativos usavam a paleta clara do desktop, e o `QQuickWidget` aparecia com moldura branca
+  numa janela escura. A `QPalette` passa a espelhar os tokens (claro e escuro), o tema é resolvido
+  antes do `show()` e o estilo é Fusion.
 - **Logs do helper não apareciam em `podstack system logs` nem em `podstack report
   --include-logs`:** GUI, CLI e o relatório chamavam `GetLogs` sem o `jobId`, e o D-Bus casa a
   assinatura exata — a chamada não chegava ao método. Pior, o daemon anexa o PID do cliente no fim

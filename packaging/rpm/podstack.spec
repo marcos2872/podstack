@@ -1,5 +1,5 @@
 Name:           podstack
-Version:        0.1.7
+Version:        0.1.8
 Release:        1%{?dist}
 Summary:        Native desktop for Podman containers, VMs and Kubernetes
 License:        GPL-3.0-or-later AND GPL-2.0-or-later AND LGPL-2.0-or-later
@@ -278,6 +278,26 @@ fi
 %{_datadir}/selinux/packages/podstack.pp
 
 %changelog
+* Sat Dec 05 2026 PodStack contributors <dev@podstack.dev> - 0.1.8-1
+- Group the Containers list by Compose project: collapsible headers, a project
+  filter (including stopped projects), per-project start/stop, restart and
+  remove, and progress on every container while the batch runs. Container rows
+  lose their inline actions; the inspector keeps them.
+- Add Logs and Stats shortcuts to the container inspector. The new Stats tab
+  stacks the CPU, RAM, network and disk charts.
+- Fix the helper logs never showing up in `podstack system logs` and
+  `podstack report --include-logs`: GetLogs was called without the jobId and the
+  daemon appended the client PID in its place, asking for admin authorization
+  and then failing with an invalid jobId.
+- Single UI language (pt-BR), AA contrast on both themes, visible focus ring,
+  accessible names on icon buttons, Machines actions behind a menu, and a
+  command palette on Ctrl+K.
+- Complete en-US catalogue: 1044 entries, no pending translations (was 22%).
+- Qt surfaces (window decoration, terminal dock, native menus/dialogs) follow
+  the app theme instead of the desktop light palette.
+- Site: the landing page replaces the card kit with a technical sheet and the
+  primary button contrast goes from 4.47:1 to 4.99:1.
+
 * Wed Nov 18 2026 PodStack contributors <dev@podstack.dev> - 0.1.7-1
 - Fix "Authorization denied by polkit" when the setup installs components
   (Caddy, Podman, QEMU). The helper authorized the daemon's PID, which runs in
