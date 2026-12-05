@@ -402,7 +402,7 @@
 
       <div class="eyebrow"><svg class="icon" aria-hidden="true"><use href="#i-terminal-2"></use></svg> PodStack Docs</div>
       <h1>CLI podstack</h1>
-<p class="lede">Referência dos comandos e flags reais da versão 0.1.6, com saída JSON, exit codes, socket do daemon e exemplos para automação.</p>
+<p class="lede">Referência dos comandos e flags reais da versão 0.1.7, com saída JSON, exit codes, socket do daemon e exemplos para automação.</p>
 <div class="page-meta"><span class="badge badge-accent">PodStack 0.1.7</span><span>Documentação de usuário</span></div><h2 id="visao-geral">Visão geral</h2>
 <p>O pacote instala <code>podstack</code> (CLI), <code>podstackd</code> (daemon) e
 <code>podstack-gui</code>. O CLI conversa com o daemon pelo socket Unix do usuário; o daemon sobe
@@ -412,7 +412,7 @@ fica em <code>build/dev/podstack</code>.</p>
 podstack version
 podstack status</code></pre>
 <p>Convenções: <code>&lt;id|nome&gt;</code> aceita o ID ou o nome do recurso. Não há flags globais
-como <code>--machine</code> ou <code>--format</code>; cada comando tem as suas. O CLI 0.1.6
+como <code>--machine</code> ou <code>--format</code>; cada comando tem as suas. O CLI 0.1.7
 <strong>não cria, inicia, para nem remove containers</strong>: use a GUI para o ciclo de vida.
 <code>--force</code>/<code>--yes</code> só existem nos comandos listados e não são globais.</p>
 <h2 id="daemon">Daemon, socket e ativação</h2>
@@ -442,7 +442,7 @@ PODSTACK_CONTROL_SOCKET=/tmp/podstack-dev.sock ./build/dev/podstackd --socket /t
 </tr></thead><tbody>
 <tr>
 <td><code>podstack version</code></td>
-<td>Mostra <code>PodStack 0.1.6</code>.</td>
+<td>Mostra <code>PodStack 0.1.7</code>.</td>
 </tr>
 <tr>
 <td><code>podstack status</code></td>
@@ -756,7 +756,7 @@ podstack status
 podstack doctor
 
 # build e histórico
-podstack build ./app -t local/app:ci --build-arg VERSION=0.1.6
+podstack build ./app -t local/app:ci --build-arg VERSION=0.1.7
 podstack builds
 
 # machine descartável

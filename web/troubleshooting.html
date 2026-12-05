@@ -449,7 +449,7 @@ podstack setup --apply socket
 podstack status</code></pre>
 <p>O PodStack usa o Podman rootless por padrão e espera o socket em
 <code>$XDG_RUNTIME_DIR/podman/podman.sock</code>. Se você usa outro caminho, ajuste
-<code>PODSTACK_PODMAN_SOCKET</code> ou <code>engine.socketPath</code>. No Fedora, o PodStack 0.1.6
+<code>PODSTACK_PODMAN_SOCKET</code> ou <code>engine.socketPath</code>. No Fedora, o PodStack 0.1.7
 espera Podman 5.8+; no Ubuntu 24.04+, Podman 4.9+ (5.8 recomendado).</p>
 <p>No modo rootful (<code>engine.mode=rootful</code>), o socket é
 <code>/run/podman/podman.sock</code> e seu usuário precisa de acesso ao grupo correspondente.
@@ -495,7 +495,7 @@ journalctl --user -u podstack.service -n 200 --no-pager</code></pre>
 <p>Na 0.1.2, o check só reconhecia os caminhos do Fedora
 (<code>/usr/share/edk2/ovmf/OVMF_CODE.fd</code>). O pacote <code>ovmf</code> do Ubuntu instala
 <code>/usr/share/OVMF/OVMF_CODE_4M.fd</code> e <code>OVMF_VARS_4M.fd</code>, então a instalação
-manual não destravava a etapa. A 0.1.6 reconhece esses arquivos e o setup instala
+manual não destravava a etapa. A 0.1.7 reconhece esses arquivos e o setup instala
 <code>ovmf</code>, <code>qemu-system-x86</code>, <code>qemu-utils</code> e <code>virtiofsd</code>
 via apt.</p>
 <p>Se você ainda está na 0.1.2, instale o pacote e crie os links esperados pelo app:</p>
@@ -526,7 +526,7 @@ O PodStack gera a chave ed25519 e grava o bloco gerenciado em <code>~/.ssh/confi
 <p>O agent forwarding é desligado por padrão. Com <code>--forward-ssh-agent</code>/<code>ForwardAgent yes</code>,
 processos no guest podem usar as chaves do seu agent; ative só em machines confiáveis. A porta SSH
 administrativa é publicada em <code>127.0.0.1</code>; a chave <code>ssh.exposePort</code> existe no
-schema, mas está oculta e sem efeito no app 0.1.6.</p>
+schema, mas está oculta e sem efeito no app 0.1.7.</p>
 <h2 id="x11">X11</h2>
 <p>Use <code>podstack ssh dev --x11</code> (adiciona <code>-X</code>) ou
 <code>--x11-trusted</code> (adiciona <code>-Y</code>). O host precisa de <code>DISPLAY</code> e
@@ -561,7 +561,7 @@ sudo firewall-cmd --add-port=18443/tcp
 
 # ufw
 sudo ufw allow 18080/tcp
-sudo ufw allow 18443/tcp</code></pre><div class="callout note" role="note"><svg class="icon" aria-hidden="true"><use href="#i-info"></use></svg><div class="callout-body"><p class="callout-title">Portas 80/443</p><p>O helper tem a API de <code>BindPorts</code>, mas a GUI/CLI 0.1.6 não a aciona. Use 18080/18443. Se <code>network.bridge=false</code>, o proxy HTTP e o DNS ficam desligados.</p></div></div><h2 id="https-ca">HTTPS e CA</h2>
+sudo ufw allow 18443/tcp</code></pre><div class="callout note" role="note"><svg class="icon" aria-hidden="true"><use href="#i-info"></use></svg><div class="callout-body"><p class="callout-title">Portas 80/443</p><p>O helper tem a API de <code>BindPorts</code>, mas a GUI/CLI 0.1.7 não a aciona. Use 18080/18443. Se <code>network.bridge=false</code>, o proxy HTTP e o DNS ficam desligados.</p></div></div><h2 id="https-ca">HTTPS e CA</h2>
 <p>Sintomas: <code>https://nome.localhost:18443/</code> não abre, o navegador mostra certificado
 inválido ou o daemon registra que o HTTPS está indisponível.</p>
 <pre data-lang="bash" tabindex="0"><code>caddy version
@@ -594,7 +594,7 @@ responde. Se o certificado não corresponder ao nome, use um domínio coberto po
 <h2 id="dns">DNS e *.podstack.local</h2>
 <p><code>*.localhost</code> não precisa de configuração. Teste com
 <code>getent hosts web.localhost</code>. <code>*.podstack.local</code> usa o DNS userspace em
-<code>127.0.0.1:5353</code> e um drop-in do <code>systemd-resolved</code>. Em 0.1.6, a instalação
+<code>127.0.0.1:5353</code> e um drop-in do <code>systemd-resolved</code>. Em 0.1.7, a instalação
 desse drop-in ainda não está ligada à GUI/CLI; sem ele, o nome não resolve.</p>
 <pre data-lang="bash" tabindex="0"><code>getent hosts web.localhost
 curl -I http://web.localhost:18080/
