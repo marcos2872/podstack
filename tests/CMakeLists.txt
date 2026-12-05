@@ -35,7 +35,8 @@ add_dependencies(test_rpc podstackd)
 add_test(NAME rpc COMMAND test_rpc)
 
 qt_add_executable(test_cli test_cli.cpp MockPodmanServer.cpp MockHttpServer.cpp)
-target_link_libraries(test_cli PRIVATE podstack_machines Qt6::Test Qt6::Network)
+target_link_libraries(test_cli PRIVATE podstack_machines podstack_helper_client
+    Qt6::Test Qt6::Network)
 add_dependencies(test_cli podstack podstackd)
 add_test(NAME cli COMMAND test_cli)
 

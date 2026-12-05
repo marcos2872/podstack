@@ -89,7 +89,9 @@ void SystemController::onLogsFinished()
     m_lastLogs = task.result.lines;
     m_logsTruncated = task.result.truncated;
 
-    if (m_pendingComponent.isEmpty() || m_pendingComponent == QStringLiteral("helper") ||
+    // Os logs do helper são root e passam pelo polkit (`auth_admin`): só busca
+    // quando o filtro pede esse componente, não em "todos".
+    if (m_pendingComponent == QStringLiteral("helper") ||
         m_pendingComponent == QStringLiteral("package")) {
         HelperClient helper;
         QVariantMap reply;

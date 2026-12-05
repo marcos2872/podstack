@@ -120,8 +120,9 @@ interface Subscription { subscriptionId: string }
 `params`: `{includeLogs?: bool}`. O report é JSON `0600` (não tar.gz) e devolve
 `{path, bytes, sha256}`. Com `includeLogs:true`, inclui até 7 dias de logs do usuário
 (daemon/GUI/CLI/setup/update) e os logs root do uid via `GetLogs`, com cap de 10.000 linhas por
-componente e 5 MB no total, aplicando redaction incondicional. `diagnostics.includeLogs` é
-**opt-in** (`false` por padrão); nada é enviado.
+componente e 5 MB no total, aplicando redaction incondicional. `GetLogs` é `auth_admin` no polkit:
+peça `includeLogs` só de forma explícita. `diagnostics.includeLogs` é **opt-in** (`false` por
+padrão); nada é enviado.
 
 #### `system.df`
 

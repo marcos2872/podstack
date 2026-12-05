@@ -316,6 +316,10 @@ contexto automática por projeto também não existe (T5-08 parcial).
 | `podstack system emulation` | `--json` |
 | `podstack system logs` | `--follow`, `--since 7d\|ISO`, `--level`, `--component`, `--json`, `--export`, `--clear` |
 
+Os logs do helper (root) entram só com `--component helper` ou `--component package`: `GetLogs`
+passa pelo polkit como `auth_admin`, então pedi-los junto de tudo faria o comando esperar a senha
+em qualquer execução.
+
 ```bash
 podstack system df --detailed
 podstack system disk --json

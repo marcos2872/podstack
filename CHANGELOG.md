@@ -36,6 +36,9 @@ versionamento segue [SemVer](https://semver.org/lang/pt-BR/).
 - **Site:** a landing troca o kit de cards por uma ficha técnica (recursos em lista com fio, uma
   ação primária por viewport) e o comando de download passa a quebrar linha em vez de rolar na
   horizontal.
+- **Logs do helper só sob demanda:** `GetLogs` é `auth_admin` no polkit, então `system logs` (CLI e
+  GUI) busca os logs root apenas com o componente `helper`/`package` selecionado. Antes a leitura
+  padrão podia abrir um prompt de admin — ou esperar o timeout, sem agente — só para juntar logs.
 
 ### Corrigido
 

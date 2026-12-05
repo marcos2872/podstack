@@ -560,8 +560,9 @@ int commandSystemLogs(const QStringList &args)
         return fail(error);
     }
 
-    if (component.isEmpty() || component == QStringLiteral("helper") ||
-        component == QStringLiteral("package")) {
+    // `GetLogs` no helper é `auth_admin` no polkit: fora de um desktop com agente
+    // a chamada só espera. Os logs root entram quando o componente é pedido.
+    if (component == QStringLiteral("helper") || component == QStringLiteral("package")) {
         PodStack::HelperClient helper;
         QVariantMap reply;
         QString helperError;
