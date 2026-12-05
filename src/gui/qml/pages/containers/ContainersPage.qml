@@ -685,6 +685,15 @@ Item {
                                         font.pixelSize: Theme.fontMicro
                                     }
 
+                                    // Ação do grupo em andamento (parar/reiniciar o
+                                    // projeto inteiro): o spinner também aparece em
+                                    // cada linha, via `isBusy(id)`.
+                                    AppSpinner {
+                                        visible: containersPage.isGroupBusy(modelData.ids)
+                                        size: 14
+                                        Layout.alignment: Qt.AlignVCenter
+                                    }
+
                                     // Ações do projeto inteiro. Ocupam espaço sempre
                                     // (só aparecem no hover) para o nome não pular.
                                     RowLayout {

@@ -73,6 +73,7 @@ private slots:
     void backendCreateValidationReports();
     void backendComposeErrorDetail();
     void backendRejectDuplicateAction();
+    void batchMarksRunningTargets();
     void feedbackQueue();
     void backendTheme();
     void backendSettings();
@@ -1770,6 +1771,22 @@ void GuiTest::backendRejectDuplicateAction()
 
     QTRY_VERIFY_WITH_TIMEOUT(!containers->actionActive(), 5000);
     QCOMPARE(m_mock.requestCount(path), before + 1);
+    QVERIFY(containers->runningTargets().isEmpty());
+}
+
+void GuiTest::batchMarksRunningTargets()
+{
+    PodStack::Backend backend;
+    auto *containers = backend.containers();
+
+    // O lote roda um RPC por container; sem marcar cada alvo a lista não mostra
+    // progresso nenhum enquanto o projeto inteiro para ou inicia.
+    containers->batchIds({QStringLiteral("abc123"), QStringLiteral("def456")},
+                         QStringLiteral("start"));
+    QVERIFY(containers->isRunning(QStringLiteral("abc123")));
+    QVERIFY(containers->isRunning(QStringLiteral("def456")));
+
+    QTRY_VERIFY_WITH_TIMEOUT(!containers->actionActive(), 5000);
     QVERIFY(containers->runningTargets().isEmpty());
 }
 

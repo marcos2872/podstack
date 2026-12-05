@@ -13,7 +13,8 @@ versionamento segue [SemVer](https://semver.org/lang/pt-BR/).
   por clique ou pelas setas esquerda/direita) e um filtro **Projeto** com os projetos disponíveis,
   inclusive os que estão parados; containers sem projeto ficam no grupo “Sem projeto”. O cabeçalho
   concentra as ações do grupo — iniciar/parar, reiniciar e remover o projeto inteiro (com
-  confirmação) —, que substituem os botões de lote da seleção no topo da lista. As ações por
+  confirmação, mostrando progresso no cabeçalho e em cada container enquanto o lote roda) —, que
+  substituem os botões de lote da seleção no topo da lista. As ações por
   container continuam na linha (hover) e no inspetor.
 
 ### Corrigido
