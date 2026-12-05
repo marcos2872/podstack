@@ -24,7 +24,7 @@ saiu errado depois de publicar, corte outra patch.
 
 ## 2. Edite a versão
 
-Tudo abaixo carrega `0.1.7` hoje; troque pela versão nova:
+Estes arquivos carregam a versão atual; troque todas as ocorrências pela nova:
 
 | Arquivo | O que muda |
 |---|---|
