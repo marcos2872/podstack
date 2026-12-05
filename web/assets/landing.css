@@ -111,9 +111,9 @@ body.landing [id] {
   border: 1px solid var(--border-strong);
   border-radius: 999px;
   color: var(--text-muted);
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 600;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.05em;
   text-transform: uppercase;
 }
 
@@ -191,7 +191,7 @@ body.landing [id] {
 .lp-btn-primary {
   background: var(--accent-2);
   color: #fff;
-  box-shadow: 0 6px 18px rgba(99, 102, 241, 0.28);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.24);
 }
 
 .lp-btn-primary:hover {
@@ -299,15 +299,6 @@ body.landing [id] {
   position: relative;
 }
 
-.lp-eyebrow {
-  margin: 0 0 14px;
-  color: var(--accent);
-  font-size: 12.5px;
-  font-weight: 650;
-  letter-spacing: 0.09em;
-  text-transform: uppercase;
-}
-
 body.landing .lp-hero h1 {
   max-width: 19ch;
   margin: 0 0 16px;
@@ -337,9 +328,19 @@ body.landing .lp-hero h1 {
 }
 
 .lp-cta-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px 22px;
   margin: 14px 0 0;
   color: var(--text-muted);
   font-size: 13px;
+}
+
+.lp-cta-note strong {
+  color: var(--text);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
 .lp-hero-shot {
@@ -379,31 +380,51 @@ body.landing .lp-hero h1 {
   font-size: 1.02rem;
 }
 
-/* ---------- Grid de recursos ---------- */
+/* ---------- Lista de recursos ---------- */
 
-.lp-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(258px, 1fr));
-  gap: 16px;
+.lp-ledger {
   margin: 0;
   padding: 0;
   list-style: none;
+  border-top: 1px solid var(--border);
 }
 
-.lp-card {
-  margin: 0;
-  padding: 22px;
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  background: var(--surface);
-  box-shadow: var(--shadow-sm);
+.lp-ledger li {
+  display: grid;
+  grid-template-columns: minmax(180px, 250px) minmax(0, 1fr);
+  gap: 6px 44px;
+  padding: 20px 0;
+  border-bottom: 1px solid var(--border);
 }
 
-.lp-card p {
+.lp-ledger h3 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   margin: 0;
+  font-size: 1rem;
+  font-weight: 660;
+}
+
+.lp-ledger h3 .icon {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  color: var(--accent);
+}
+
+.lp-ledger p {
+  margin: 0;
+  max-width: 68ch;
   color: var(--text-soft);
-  font-size: 14px;
+  font-size: 14.5px;
   line-height: 1.6;
+}
+
+.lp-ledger-note {
+  margin: 18px 0 0;
+  color: var(--text-muted);
+  font-size: 14px;
 }
 
 .lp-card-icon {
@@ -420,12 +441,6 @@ body.landing .lp-hero h1 {
 .lp-card-icon .icon {
   width: 20px;
   height: 20px;
-}
-
-.lp-grid-note {
-  margin: 22px 0 0;
-  color: var(--text-muted);
-  font-size: 14px;
 }
 
 /* ---------- Blocos alternados ---------- */
@@ -517,31 +532,27 @@ body.landing .lp-hero h1 {
 }
 
 .lp-step-num {
-  display: inline-grid;
-  place-items: center;
-  width: 26px;
-  height: 26px;
-  margin-bottom: 12px;
-  border-radius: 999px;
-  background: var(--accent-2);
-  color: #fff;
-  font-size: 13px;
+  display: block;
+  margin-bottom: 6px;
+  color: var(--accent);
+  font-size: 12px;
   font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.04em;
 }
 
 .lp-principles {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-  gap: 16px;
-  margin-top: 22px;
+  gap: 28px;
+  margin-top: 34px;
+  padding-top: 30px;
+  border-top: 1px solid var(--border);
 }
 
 .lp-principle {
   display: flex;
   gap: 12px;
-  padding: 16px 18px;
-  border: 1px dashed var(--border-strong);
-  border-radius: 12px;
 }
 
 .lp-principle .icon {
@@ -604,6 +615,11 @@ body.landing .lp-hero h1 {
 .lp-download-card pre {
   margin: 0;
   font-size: 12px;
+  /* O comando é copiado como texto; quebrar na tela evita barra de rolagem
+     horizontal dentro do card. */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow-x: hidden;
 }
 
 .lp-download-card .code-block {
@@ -642,6 +658,9 @@ body.landing .lp-hero h1 {
 }
 
 .lp-callout-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 20px;
   font-size: 13.5px;
 }
 
@@ -709,10 +728,8 @@ body.landing .lp-hero h1 {
 .lp-footer-cols h3 {
   margin: 0 0 10px;
   color: var(--text);
-  font-size: 12px;
-  font-weight: 650;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  font-size: 13px;
+  font-weight: 680;
 }
 
 .lp-footer-cols a {
@@ -766,6 +783,12 @@ body.landing .lp-hero h1 {
 
   .lp-footer-top {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .lp-ledger li {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+    padding: 18px 0;
   }
 }
 
