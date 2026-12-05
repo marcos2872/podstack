@@ -68,7 +68,7 @@ A landing é a única página escrita à mão e tem CSS/JS próprios:
 
 | Arquivo | Papel |
 |---|---|
-| `web/index.html` | Hero com captura real da GUI, recursos, como funciona, download e rodapé (GitHub, licença e aviso de desenvolvimento). |
+| `web/index.html` | Hero com captura real da GUI, lista de recursos (`lp-ledger`), duas seções alternadas com captura + bullets, como funciona, download e rodapé (GitHub, licença e aviso de desenvolvimento). |
 | `web/assets/landing.css` | Layout da landing sobre os tokens de `style.css` (tema claro/escuro, responsivo em 1280/768/390 px). |
 | `web/assets/img/app/*.webp` | Capturas da janela real (Containers, Machines, Compose, Images) em 1277 px de largura. |
 | `web/assets/landing.js` | Resolve a última release e reescreve os `href` para o `.rpm`/`.deb` exatos. |
@@ -99,7 +99,27 @@ Detalhes do download:
 O bloco `<!-- dx:meta:start --> … <!-- dx:meta:end -->` é propriedade do gerador; edite o
 gerador (não o HTML) para mudar metadados das docs.
 
-### 1.3 Interações e acessibilidade
+### 1.3 Regras visuais
+
+O visual da landing e das docs segue estas decisões; mudar uma delas é mudar o contrato.
+
+| Regra | Por quê |
+|---|---|
+| **Sem kicker/eyebrow** acima de heading | O heading carrega o peso; a linha em caixa alta atrás dele é ruído e o padrão mais batido de landing gerada. |
+| **Uma ação primária por viewport** | No hero, `Baixar RPM` é primário e `Baixar DEB` é secundário; o `Baixar` do topo é secundário e ancora em `#download`. |
+| **Lista de recursos em `lp-ledger`, não em cards** | Seis caixas iguais de ícone+título+texto viram um grid de cards genérico; a lista com fio e coluna de rótulo lê como ficha técnica e deixa as capturas reais carregarem a prova. |
+| **Passos numerados só onde há sequência** | `Como funciona` é um fluxo 1→2→3 real; o número é texto pequeno no topo da coluna, sem badge circular. |
+| **Sem cartão em volta dos princípios** | Três colunas separadas por um fio no topo, sem borda tracejada (tracejado lê como placeholder). |
+| **Medida de leitura de 72ch nas docs** | A coluna tem 900 px, mas texto corrido para em `72ch`; tabelas, código e capturas seguem na largura cheia. |
+| **Rótulo de grupo da sidebar em caixa de frase** | `Começar`, `Engine`, `Compose e builds` vêm do `nav.json`; a caixa alta com tracking era só CSS. Cabeçalho de tabela continua em caixa alta. |
+| **Piso de 11 px para texto funcional** | Inclui o chip `Linux`/`DOCS` do topo; abaixo disso a legibilidade cai em telas pequenas. |
+| **Acento `#5b5ee8` com texto branco** | 4.99:1 nos dois temas. É o mesmo valor do `indigo500` do app, para site e GUI falarem a mesma língua. |
+| **Profundidade com sombra neutra** | Sombra colorida (halo índigo) em fundo escuro é decoração, não elevação. |
+| **Fontes do sistema, sem webfont** | O site não baixa nada de terceiros (§1); a personalidade vem de peso, escala e tracking (–0.02 a –0.04em). |
+
+---
+
+### 1.4 Interações e acessibilidade
 
 - **Drawer mobile (docs):** `Escape` fecha, `aria-expanded` acompanha o estado, o `<main>`
   recebe `inert` enquanto o menu está aberto, o foco fica preso entre o toggle e a sidebar
@@ -261,6 +281,8 @@ done
 | Links para o GitHub | Instalação e licença apontam para `github.com/marcos2872/podstack` (`docs/user/install.md`, `LICENSE`). Dependem de o caminho existir em `main`. |
 | Limites do Pages | 1 GB de site, ~100 GB/mês de banda, ~10 builds/hora. Irrelevantes para o tamanho atual (menos de 1 MB). |
 | Validação no CI | O `--check` valida links/âncoras internas e o índice de busca. A validação visual, o contraste e o Lighthouse continuam manuais. |
+| Fontes | Só fontes do sistema (nenhuma webfont baixada). A escala, os pesos e o tracking fazem o trabalho tipográfico; self-hospedar uma fonte é uma mudança de contrato (§1.3). |
+| `theme-color` | Duas variantes por `prefers-color-scheme`; alternar o tema pelo botão não reescreve a meta tag, então a barra do navegador pode manter a cor do tema do sistema. |
 | API de releases | `landing.js` consulta a API pública do GitHub sem token (limite de 60 req/h por IP). Em caso de falha o botão fica em `/releases/latest`; não há erro para o usuário. |
 | Capturas da GUI | As imagens de `web/assets/img/app/` foram capturadas em uma sessão real (containers `podstack-fixture-*` e duas machines). Ao mudar a UI, recapture e regenere os WebP. |
 | Capturas do onboarding | Foram feitas em ambiente isolado; estados de checks (socket/systemd) variam por host. |

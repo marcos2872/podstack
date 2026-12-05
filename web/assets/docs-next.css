@@ -42,8 +42,8 @@ body.docs-next {
 
   --dx-accent: #3730a3;
   --dx-accent: light-dark(#3730a3, #8b8ff9);
-  --dx-accent-2: #6366f1;
-  --dx-accent-2: light-dark(#6366f1, #6366f1);
+  --dx-accent-2: #5b5ee8;
+  --dx-accent-2: light-dark(#5b5ee8, #5b5ee8);
   --dx-accent-soft: rgba(99, 102, 241, 0.1);
   --dx-accent-soft: light-dark(rgba(99, 102, 241, 0.1), rgba(139, 143, 249, 0.12));
   --dx-accent-strong: #2c2785;
@@ -226,7 +226,7 @@ body.docs-next .dx-brand-tag {
   padding-left: 8px;
   border-left: 1px solid var(--dx-border);
   color: var(--dx-text-muted);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -380,10 +380,10 @@ body.docs-next .dx-nav-group + .dx-nav-group {
 body.docs-next .dx-nav-label {
   margin: 0 8px 6px;
   color: var(--dx-text-faint);
-  font-size: 10.5px;
-  font-weight: 750;
-  letter-spacing: 0.09em;
-  text-transform: uppercase;
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0;
+  text-transform: none;
 }
 
 body.docs-next .dx-nav-list,
@@ -632,6 +632,12 @@ body.docs-next .dx-page .lede {
   color: var(--dx-text-soft);
   font-size: 17px;
   line-height: 1.65;
+}
+
+/* Medida de leitura: 900px de coluna daria ~100ch em 17px. Tabelas, código e
+   capturas continuam ocupando a largura toda. */
+body.docs-next .dx-page :is(p, li, blockquote, h1, h2, h3, h4) {
+  max-width: 72ch;
 }
 
 body.docs-next .dx-page .page-meta {
