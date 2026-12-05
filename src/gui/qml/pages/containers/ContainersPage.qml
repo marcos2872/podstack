@@ -349,8 +349,12 @@ Item {
         return backend.containers.runningTargets[id] !== undefined
     }
 
-    /// Algum container do projeto está com ação em andamento.
+    /// Algum container do projeto está com ação em andamento. As linhas de
+    /// container não têm `ids`; o QML avalia o cabeçalho delas mesmo invisível.
     function isGroupBusy(ids) {
+        if (!ids) {
+            return false
+        }
         for (let i = 0; i < ids.length; ++i) {
             if (isBusy(ids[i])) {
                 return true
@@ -798,12 +802,6 @@ Item {
                                             font.weight: Font.DemiBold
                                             elide: Text.ElideRight
                                             Layout.fillWidth: true
-                                        }
-
-                                        AppBadge {
-                                            visible: (modelData.project || "").length > 0
-                                            text: modelData.project
-                                            tone: "accent"
                                         }
 
                                         AppBadge {
