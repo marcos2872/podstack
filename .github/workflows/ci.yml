@@ -33,7 +33,7 @@ jobs:
       - name: Dependências
         run: |
           dnf install -y cmake ninja-build gcc-c++ gcovr clang-tools-extra \
-            appstream openssl-devel \
+            appstream openssl-devel dbus-daemon \
             qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtwayland-devel \
             qt6-qt5compat-devel kf6-kstatusnotifieritem-devel \
             qtermwidget-devel libarchive-devel libcurl-devel sqlite-devel \
@@ -77,12 +77,12 @@ jobs:
         run: scripts/qml-smoke.sh build/coverage/podstack-gui
 
       - name: Testes
-        run: ctest --preset coverage --output-on-failure
+        run: dbus-run-session -- ctest --preset coverage --output-on-failure
 
       # O .gcda do podstackd é sobrescrito pelo último teste que o inicia.
       # Rodar o rpc por último preserva a cobertura mais ampla do Daemon.
       - name: Testes (rpc para cobertura do daemon)
-        run: ctest --preset coverage -R rpc --output-on-failure
+        run: dbus-run-session -- ctest --preset coverage -R rpc --output-on-failure
 
       - name: Cobertura (relatório)
         run: |
@@ -142,7 +142,7 @@ jobs:
             qml6-module-qtqml qml6-module-qtqml-models \
             qml6-module-qtqml-workerscript qml6-module-qtquick-dialogs \
             qml6-module-qt5compat-graphicaleffects \
-            libqt6sql6-sqlite qt6-wayland
+            libqt6sql6-sqlite qt6-wayland dbus-daemon
 
       - name: Configurar (Qt 6.4 + qtermwidget vendorizado)
         run: |
@@ -160,4 +160,4 @@ jobs:
       - name: Testes
         env:
           QT_QPA_PLATFORM: offscreen
-        run: ctest --test-dir build/ubuntu --output-on-failure
+        run: dbus-run-session -- ctest --test-dir build/ubuntu --output-on-failure
