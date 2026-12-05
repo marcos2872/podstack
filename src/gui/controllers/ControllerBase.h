@@ -56,14 +56,17 @@ protected:
     void runAction(const QString &method, const QJsonObject &params, Callback done = {},
                    int timeoutMs = 30000);
     /// Executa um job local (sem RPC) pela mesma fila de ações.
+    /// `targets` marca vários itens como em andamento de uma vez (lote).
     void runJob(const QString &label, const QJsonObject &params, Job job, Callback done = {},
-                int timeoutMs = 30000);
+                int timeoutMs = 30000, const QStringList &targets = {});
 
     struct PendingAction {
         QString method;
         QJsonObject params;
         int timeoutMs = 30000;
         Job job;
+        /// Alvos com ação em andamento; o lote marca todos os ids do grupo.
+        QStringList targets;
     };
     void enqueueAction(const PendingAction &action);
     void startAction(const PendingAction &action, Callback done);

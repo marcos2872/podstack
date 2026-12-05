@@ -48,6 +48,11 @@ public:
     /// Abre uma seção da navegação (usado pela bandeja/atalhos).
     Q_INVOKABLE void openSection(const QString &section);
     Q_INVOKABLE void quitApp();
+    /// Pinta as superfícies desenhadas pelo Qt (decoração da janela, dock do
+    /// terminal, menus e diálogos nativos) com as cores do tema resolvido no
+    /// QML. Sem isto a decoração seguia a paleta do sistema e aparecia clara
+    /// em volta de uma UI escura.
+    Q_INVOKABLE void applyQtTheme(bool dark);
     Q_INVOKABLE void rememberSection(const QString &section);
     Q_INVOKABLE void rememberDetailTab(const QString &kind, const QVariant &tab);
 

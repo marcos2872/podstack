@@ -37,13 +37,20 @@ Item {
                 Layout.fillWidth: true
                 implicitHeight: 30
                 hoverEnabled: true
+                Accessible.role: Accessible.RadioButton
                 Accessible.name: modelData
+                Accessible.checked: tab.active
 
                 background: Rectangle {
                     radius: Theme.radiusXs
                     color: tab.active ? Theme.bgElevated
                                       : tab.hovered ? Theme.bgHover
                                                     : "transparent"
+
+                    FocusRing {
+                        focused: tab.activeFocus
+                        radiusBase: Theme.radiusXs
+                    }
                 }
 
                 contentItem: Text {

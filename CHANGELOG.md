@@ -5,6 +5,35 @@ Todas as mudanças relevantes deste projeto são documentadas neste arquivo.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o
 versionamento segue [SemVer](https://semver.org/lang/pt-BR/).
 
+## [Não lançado]
+
+### Adicionado
+
+- **Containers agrupados por projeto:** a lista mostra um cabeçalho por projeto Compose (recolhível
+  por clique ou pelas setas esquerda/direita) e um filtro **Projeto** com os projetos disponíveis,
+  inclusive os que estão parados; containers sem projeto ficam no grupo “Sem projeto”. O cabeçalho
+  concentra as ações do grupo — iniciar/parar, reiniciar e remover o projeto inteiro (com
+  confirmação, mostrando progresso no cabeçalho e em cada container enquanto o lote roda) —, que
+  substituem os botões de lote da seleção no topo da lista.
+- **Logs e Stats no inspetor:** o card lateral do container ganhou os botões **Logs** e **Stats**,
+  que abrem o detalhe expandido já na aba certa. A aba **Stats** (nova) empilha os quatro gráficos
+  de CPU, RAM, rede ↓/↑ e disco R/W, um abaixo do outro.
+
+### Alterado
+
+- **Containers: as ações saíram da linha.** Iniciar/parar e reiniciar por container ficam no
+  cabeçalho do inspetor (além das ações do projeto, no cabeçalho do grupo); a linha mostra só
+  estado, imagem, portas e idade, com o spinner quando há ação do grupo em andamento.
+
+### Corrigido
+
+- **Logs do helper não apareciam em `podstack system logs` nem em `podstack report
+  --include-logs`:** GUI, CLI e o relatório chamavam `GetLogs` sem o `jobId`, e o D-Bus casa a
+  assinatura exata — a chamada não chegava ao método. Pior, o daemon anexa o PID do cliente no fim
+  da lista, então o relatório mandava o PID no lugar do `jobId`, pedia autorização de admin no
+  polkit e falhava com "jobId inválido". Agora a chamada passa `jobId` vazio (todos os jobs do uid),
+  como descrito em `docs/engineering/security.md`, e os logs do helper voltam a aparecer.
+
 ## [0.1.7] - 2026-11-18
 
 ### Corrigido

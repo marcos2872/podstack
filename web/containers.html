@@ -405,7 +405,7 @@
 <p class="lede">Crie, opere e inspecione containers Podman sem sair da GUI — com logs, terminal, arquivos, estatísticas, health e inspect no mesmo detalhe.</p>
 <div class="page-meta"><span class="badge badge-accent">PodStack 0.1.7</span><span>Documentação de usuário</span></div><h2 id="visao-geral">Visão geral</h2>
 <p>A seção <strong>Containers</strong> é a tela principal do PodStack. Ela combina uma lista com
-filtros, um inspetor lateral e um detalhe expansível com nove abas. Os containers criados fora do
+filtros, um inspetor lateral e um detalhe expansível com dez abas. Os containers criados fora do
 PodStack também aparecem, desde que o daemon consiga reconciliar o estado com o Podman.</p>
 
 <p>As ações usam a API Libpod do <code>podman.socket</code>. O estado é reconciliado por eventos:
@@ -413,14 +413,20 @@ a linha pode mostrar <code>starting</code> ou uma transição otimista antes de 
 <strong>Health</strong> aparece como <code>healthy</code>, <code>unhealthy</code>, <code>starting</code>
 ou <strong>sem healthcheck</strong>.</p>
 <h3 id="listar-filtrar">Listar, filtrar e selecionar</h3>
+<p>Os containers aparecem <strong>agrupados por projeto Compose</strong>: cada projeto tem um
+cabeçalho com a contagem de containers em execução e pode ser recolhido pelo clique ou pelas setas
+<kbd>←</kbd>/<kbd>→</kbd>. Containers criados fora do Compose ficam no grupo <strong>Sem projeto</strong>.</p>
 <ol class="steps">
   <li>Abra <strong>Containers</strong> na barra lateral.</li>
   <li>Use as abas <strong>Todos</strong>, <strong>Em execução</strong> e <strong>Parados</strong> para filtrar por estado.</li>
+  <li>Use o filtro <strong>Projeto</strong> para ver um projeto por vez — a lista inclui os projetos conhecidos, mesmo os que estão parados.</li>
   <li>Digite na busca da seção (atalho <kbd>Ctrl</kbd>+<kbd>F</kbd>) para filtrar por nome, imagem ou porta.</li>
-  <li>Selecione uma linha para abrir o inspetor. Use <kbd>Ctrl</kbd>+clique ou <kbd>Shift</kbd>+clique para multi-seleção.</li>
-  <li>Com vários itens selecionados, use as ações em lote da barra; <strong>Start all</strong> e <strong>Stop all</strong> afetam todos os containers conhecidos.</li>
+  <li>Selecione uma linha para abrir o inspetor.</li>
+  <li>Passe o mouse no cabeçalho do projeto para <strong>iniciar/parar</strong>, <strong>reiniciar</strong> ou
+  <strong>remover o projeto inteiro</strong> (a remoção pede confirmação e mantém volumes e imagens).
+  <strong>Iniciar todos</strong> e <strong>Parar todos</strong>, no topo da tela, afetam todos os containers conhecidos.</li>
 </ol>
-<p>As setas do teclado navegam pela lista; <kbd>Enter</kbd> abre o detalhe; <kbd>Esc</kbd> desseleciona.
+<p>As setas do teclado navegam pela lista (pulando os cabeçalhos); <kbd>Enter</kbd> abre o detalhe; <kbd>Esc</kbd> desseleciona.
 <kbd>F5</kbd> atualiza e <kbd>Ctrl</kbd>+<kbd>Enter</kbd> inicia ou para o container selecionado.</p>
 <h2 id="criar">Criar e executar</h2>
 <ol class="steps">
@@ -465,9 +471,10 @@ caixa “remover volumes” nesta versão. Binds do host não são afetados.</p>
 </ul>
 <p>O botão de lixeira remove o container após confirmação. A GUI usa remoção forçada e
 <strong>preserva os volumes</strong>; não há caixa “remover volumes” nesta versão.</p>
-<div class="callout warning" role="note"><svg class="icon" aria-hidden="true"><use href="#i-warning"></use></svg><div class="callout-body"><p class="callout-title">Remoção é permanente</p><p>O container é removido permanentemente. Se precisar dos dados de um volume nomeado, eles continuam no volume; binds do host não são afetados. A API RPC <code>containers.remove</code> aceita <code>volumes</code>, mas a GUI/CLI 0.1.6 não expõe esse controle.</p></div></div><h2 id="detalhe">Detalhe e abas</h2>
+<div class="callout warning" role="note"><svg class="icon" aria-hidden="true"><use href="#i-warning"></use></svg><div class="callout-body"><p class="callout-title">Remoção é permanente</p><p>O container é removido permanentemente. Se precisar dos dados de um volume nomeado, eles continuam no volume; binds do host não são afetados. A API RPC <code>containers.remove</code> aceita <code>volumes</code>, mas a GUI/CLI 0.1.7 não expõe esse controle.</p></div></div><h2 id="detalhe">Detalhe e abas</h2>
 <p>O detalhe expandido (<code>ContainerDetail</code>) abre com <strong>Visão geral</strong> e
-oferece:</p>
+oferece as abas abaixo. No inspetor lateral, os botões <strong>Logs</strong> e <strong>Stats</strong>
+abrem o mesmo detalhe já na aba correspondente.</p>
 <div class="table-wrap">
 <table>
 <thead><tr>
@@ -484,6 +491,11 @@ oferece:</p>
 <td><strong>Logs</strong></td>
 <td>Stream ao vivo de stdout/stderr no detalhe.</td>
 <td><strong>Seguir</strong>, busca, <strong>Wrap</strong>, <strong>Timestamp</strong>, <strong>Copiar</strong> e <strong>Limpar</strong>.</td>
+</tr>
+<tr>
+<td><strong>Stats</strong></td>
+<td>Os mesmos gráficos de CPU, RAM, rede ↓/↑ e disco R/W em uma coluna, um abaixo do outro.</td>
+<td>—</td>
 </tr>
 <tr>
 <td><strong>Info</strong></td>
@@ -532,7 +544,7 @@ usuário precisa de acesso ao socket correspondente (normalmente <code>/run/podm
 <p>Rootful é opt-in explícito. A GUI mostra o modo no rodapé e os erros de permissão explicam a
 limitação. O PodStack não usa setuid nem <code>sudo</code> para containers.</p>
 <h2 id="na-cli">Na CLI</h2>
-<p>O CLI 0.1.6 lista e opera containers existentes, mas <strong>não cria, inicia, para nem remove</strong>
+<p>O CLI 0.1.7 lista e opera containers existentes, mas <strong>não cria, inicia, para nem remove</strong>
 containers. Para essas ações, use a GUI. As operações disponíveis são:</p>
 <div class="table-wrap">
 <table>
@@ -608,7 +620,7 @@ podstack restore web</code></pre><div class="callout limit" role="note"><svg cla
 </tr>
 <tr>
 <td>Iniciar / parar / reiniciar</td>
-<td>Cabeçalho do inspetor ou hover na linha</td>
+<td>Cabeçalho do inspetor</td>
 <td>— (use a GUI)</td>
 </tr>
 <tr>
@@ -669,11 +681,11 @@ podstack restore web</code></pre><div class="callout limit" role="note"><svg cla
 </tbody></table></div><h2 id="limitacoes">Limitações</h2>
 <ul>
   <li>O CLI não cria, inicia, para nem remove containers; o ciclo de vida completo está na GUI.</li>
-  <li>A remoção pela GUI usa <code>force</code> e preserva volumes. A API aceita <code>volumes</code>, mas não há controle na GUI/CLI 0.1.6.</li>
+  <li>A remoção pela GUI usa <code>force</code> e preserva volumes. A API aceita <code>volumes</code>, mas não há controle na GUI/CLI 0.1.7.</li>
   <li>O diálogo de criação não expõe CPU/memória nem restart policy; esses campos podem existir no contrato RPC, mas não na interface.</li>
   <li>Checkpoint/restore CRIU é dependente do host e costuma falhar em rootless.</li>
   <li>Portas não publicadas não podem ser adicionadas depois do create no modo rootless. Publique na criação ou use Compose.</li>
-  <li>Logs e terminal não têm comando equivalente no CLI 0.1.6; use a GUI ou o Podman diretamente.</li>
+  <li>Logs e terminal não têm comando equivalente no CLI 0.1.7; use a GUI ou o Podman diretamente.</li>
 </ul>
 
       <nav class="pager" aria-label="Navegação entre páginas"><a class="prev" href="onboarding.html"><span class="pager-label"><svg class="icon" aria-hidden="true"><use href="#i-arrow-left"></use></svg> Anterior</span><span class="pager-title">Onboarding</span></a><a class="next" href="images.html"><span class="pager-label">Próxima <svg class="icon" aria-hidden="true"><use href="#i-arrow-right"></use></svg></span><span class="pager-title">Imagens</span></a></nav>

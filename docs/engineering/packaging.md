@@ -628,6 +628,9 @@ rpmbuild -ba podstack.spec
 
 ### 11.1 Pipeline de release (`release.yml`)
 
+O passo a passo manual (quais arquivos carregam a versão, validação e criação da tag) está no skill
+[`podstack-release`](../../../.agents/skills/podstack-release/SKILL.md).
+
 O workflow [`.github/workflows/release.yml`](../../.github/workflows/release.yml) roda em
 push de tag `v*` e em `workflow_dispatch`, em três jobs:
 

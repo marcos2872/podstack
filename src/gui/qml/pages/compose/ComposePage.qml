@@ -40,10 +40,12 @@ ColumnLayout {
         Layout.topMargin: 20
         Layout.bottomMargin: 16
         title: qsTr("Compose")
-        subtitle: backend.compose.items.length + qsTr(" projetos")
+        subtitle: backend.compose.items.length
+                  + (backend.compose.items.length === 1 ? qsTr(" projeto")
+                                                       : qsTr(" projetos"))
 
         AppButton {
-            text: qsTr("Up por diretório")
+            text: qsTr("Subir por diretório")
             variant: "primary"
             iconName: "play"
             onClicked: {
@@ -79,7 +81,9 @@ ColumnLayout {
 
         Text {
             visible: composeSelection.count > 0
-            text: composeSelection.count + qsTr(" selecionados")
+            text: composeSelection.count
+                  + (composeSelection.count === 1 ? qsTr(" selecionado")
+                                                 : qsTr(" selecionados"))
             color: Theme.indigo400
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontMeta
@@ -87,7 +91,7 @@ ColumnLayout {
 
         AppButton {
             visible: composeSelection.count > 0
-            text: qsTr("Up")
+            text: qsTr("Subir")
             iconName: "play"
             enabled: !backend.compose.actionActive
             onClicked: backend.compose.batchCompose(composeSelection.ids(), "up")
@@ -95,7 +99,7 @@ ColumnLayout {
 
         AppButton {
             visible: composeSelection.count > 0
-            text: qsTr("Down")
+            text: qsTr("Derrubar")
             iconName: "stop"
             enabled: !backend.compose.actionActive
             onClicked: batchDownDialog.open()
@@ -103,14 +107,14 @@ ColumnLayout {
 
         AppButton {
             visible: composeSelection.count > 0
-            text: qsTr("Restart")
+            text: qsTr("Reiniciar")
             enabled: !backend.compose.actionActive
             onClicked: backend.compose.batchCompose(composeSelection.ids(), "restart")
         }
 
         AppButton {
             visible: composeSelection.count === 0
-            text: qsTr("Up")
+            text: qsTr("Subir")
             busy: composeView.selectedBusy
             busyText: qsTr("Subindo…")
             enabled: composeView.selectedPath.length > 0 && !composeView.selectedBusy
@@ -119,7 +123,7 @@ ColumnLayout {
 
         AppButton {
             visible: composeSelection.count === 0
-            text: qsTr("Down")
+            text: qsTr("Derrubar")
             busy: composeView.selectedBusy
             busyText: qsTr("Derrubando…")
             enabled: composeView.selectedPath.length > 0 && !composeView.selectedBusy
@@ -128,7 +132,7 @@ ColumnLayout {
 
         AppButton {
             visible: composeSelection.count === 0
-            text: qsTr("Restart")
+            text: qsTr("Reiniciar")
             busy: composeView.selectedBusy
             busyText: qsTr("Reiniciando…")
             enabled: composeView.selectedPath.length > 0 && !composeView.selectedBusy
@@ -184,7 +188,7 @@ ColumnLayout {
             idKey: "workingDir"
             columns: [
                 { key: "name", label: "PROJETO", width: 0 },
-                { key: "status", label: "STATUS", width: compact ? 58 : 80 },
+                { key: "status", label: "STATUS", width: compact ? 58 : 80, format: Theme.stateLabel },
                 { key: "services", label: "SERVIÇOS", width: compact ? 90 : 150 }
             ]
         }
@@ -295,7 +299,7 @@ ColumnLayout {
                         width: parent.width - 40
                         horizontalAlignment: Text.AlignHCenter
                         visible: composeLogs.count === 0
-                        text: qsTr("Selecione um projeto e assine os logs por serviço ou de todos.")
+                        text: qsTr("Selecione um projeto ao lado para ver os logs. Deixe o serviço vazio para todos.")
                         color: Theme.textTertiary
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.fontMeta

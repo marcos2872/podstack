@@ -9,6 +9,8 @@ Rectangle {
     property var selected: null
 
     signal expandRequested(string id)
+    /// Abre o detalhe expandido numa aba específica (1 = logs, 2 = stats).
+    signal tabRequested(string id, int tab)
 
     color: Theme.bgSurface
     radius: Theme.radiusLg
@@ -122,7 +124,7 @@ Rectangle {
                 }
 
                 AppBadge {
-                    text: inspector.selected ? inspector.selected.state : ""
+                    text: inspector.selected ? Theme.stateLabel(inspector.selected.state) : ""
                     tone: inspector.running ? "success"
                                             : inspector.selected && inspector.selected.state === "paused"
                                               ? "warning" : "muted"
@@ -188,6 +190,22 @@ Rectangle {
                     Accessible.name: qsTr("Expandir detalhe do container")
                 }
 
+                AppButton {
+                    iconName: "file"
+                    size: "sm"
+                    tooltip: qsTr("Logs")
+                    onClicked: inspector.tabRequested(inspector.selected.id, 1)
+                    Accessible.name: qsTr("Logs do container")
+                }
+
+                AppButton {
+                    iconName: "activity"
+                    size: "sm"
+                    tooltip: qsTr("Stats")
+                    onClicked: inspector.tabRequested(inspector.selected.id, 2)
+                    Accessible.name: qsTr("Stats do container")
+                }
+
                 Item { Layout.fillWidth: true }
 
                 AppButton {
@@ -241,8 +259,6 @@ Rectangle {
                                 font.family: Theme.fontFamily
                                 font.pixelSize: Theme.fontMicro
                                 font.weight: Font.DemiBold
-                                font.capitalization: Font.AllUppercase
-                                font.letterSpacing: 0.8
                             }
 
                             Text {
@@ -261,13 +277,11 @@ Rectangle {
                             spacing: 2
 
                             Text {
-                                text: qsTr("PORTAS")
+                                text: qsTr("Portas")
                                 color: Theme.textTertiary
                                 font.family: Theme.fontFamily
                                 font.pixelSize: Theme.fontMicro
                                 font.weight: Font.DemiBold
-                                font.capitalization: Font.AllUppercase
-                                font.letterSpacing: 0.8
                             }
 
                             Text {
@@ -324,18 +338,16 @@ Rectangle {
                             spacing: 2
 
                             Text {
-                                text: qsTr("ESTADO")
+                                text: qsTr("Estado")
                                 color: Theme.textTertiary
                                 font.family: Theme.fontFamily
                                 font.pixelSize: Theme.fontMicro
                                 font.weight: Font.DemiBold
-                                font.capitalization: Font.AllUppercase
-                                font.letterSpacing: 0.8
                             }
 
                             Text {
                                 Layout.fillWidth: true
-                                text: inspector.selected ? inspector.selected.state : "—"
+                                text: inspector.selected ? Theme.stateLabel(inspector.selected.state) : "—"
                                 color: Theme.textPrimary
                                 font.family: Theme.fontFamily
                                 font.pixelSize: Theme.fontMeta
@@ -348,13 +360,11 @@ Rectangle {
                             spacing: 2
 
                             Text {
-                                text: qsTr("PROJETO")
+                                text: qsTr("Projeto")
                                 color: Theme.textTertiary
                                 font.family: Theme.fontFamily
                                 font.pixelSize: Theme.fontMicro
                                 font.weight: Font.DemiBold
-                                font.capitalization: Font.AllUppercase
-                                font.letterSpacing: 0.8
                             }
 
                             Text {
@@ -377,13 +387,11 @@ Rectangle {
                             spacing: 2
 
                             Text {
-                                text: qsTr("CRIADO")
+                                text: qsTr("Criado")
                                 color: Theme.textTertiary
                                 font.family: Theme.fontFamily
                                 font.pixelSize: Theme.fontMicro
                                 font.weight: Font.DemiBold
-                                font.capitalization: Font.AllUppercase
-                                font.letterSpacing: 0.8
                             }
 
                             Text {
@@ -403,13 +411,11 @@ Rectangle {
                         Layout.rightMargin: 14
                         Layout.topMargin: 14
                         Layout.bottomMargin: 6
-                        text: qsTr("SAÚDE")
+                        text: qsTr("Saúde")
                         color: Theme.textTertiary
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.fontMicro
                         font.weight: Font.DemiBold
-                        font.capitalization: Font.AllUppercase
-                        font.letterSpacing: 0.8
                     }
 
                     RowLayout {
@@ -419,19 +425,19 @@ Rectangle {
 
                         AppBadge {
                             visible: inspector.health === "healthy"
-                            text: qsTr("healthy")
+                            text: qsTr("saudável")
                             tone: "success"
                         }
 
                         AppBadge {
                             visible: inspector.health === "unhealthy"
-                            text: qsTr("unhealthy")
+                            text: qsTr("não saudável")
                             tone: "danger"
                         }
 
                         AppBadge {
                             visible: inspector.health === "starting"
-                            text: qsTr("starting")
+                            text: qsTr("iniciando")
                             tone: "warning"
                         }
 
@@ -447,13 +453,11 @@ Rectangle {
                         Layout.rightMargin: 14
                         Layout.topMargin: 14
                         Layout.bottomMargin: 6
-                        text: qsTr("AÇÕES")
+                        text: qsTr("Ações")
                         color: Theme.textTertiary
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.fontMicro
                         font.weight: Font.DemiBold
-                        font.capitalization: Font.AllUppercase
-                        font.letterSpacing: 0.8
                     }
 
                     GridLayout {

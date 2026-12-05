@@ -47,21 +47,21 @@ ColumnLayout {
 
         AppButton {
             visible: podSelection.count > 0
-            text: qsTr("Start")
+            text: qsTr("Iniciar")
             iconName: "play"
             onClicked: backend.pods.batchPods(podSelection.ids(), "start")
         }
 
         AppButton {
             visible: podSelection.count > 0
-            text: qsTr("Stop")
+            text: qsTr("Parar")
             iconName: "stop"
             onClicked: backend.pods.batchPods(podSelection.ids(), "stop")
         }
 
         AppButton {
             visible: podSelection.count > 0
-            text: qsTr("Restart")
+            text: qsTr("Reiniciar")
             onClicked: backend.pods.batchPods(podSelection.ids(), "restart")
         }
 
@@ -75,7 +75,7 @@ ColumnLayout {
 
         AppButton {
             visible: podSelection.count === 0
-            text: qsTr("Start")
+            text: qsTr("Iniciar")
             busy: podsView.currentPodBusy
             busyText: qsTr("Iniciando…")
             enabled: podsView.currentPodId.length > 0 && !podsView.currentPodBusy
@@ -84,7 +84,7 @@ ColumnLayout {
 
         AppButton {
             visible: podSelection.count === 0
-            text: qsTr("Stop")
+            text: qsTr("Parar")
             busy: podsView.currentPodBusy
             busyText: qsTr("Parando…")
             enabled: podsView.currentPodId.length > 0 && !podsView.currentPodBusy
@@ -93,7 +93,7 @@ ColumnLayout {
 
         AppButton {
             visible: podSelection.count === 0
-            text: qsTr("Restart")
+            text: qsTr("Reiniciar")
             busy: podsView.currentPodBusy
             busyText: qsTr("Reiniciando…")
             enabled: podsView.currentPodId.length > 0 && !podsView.currentPodBusy
@@ -147,7 +147,7 @@ ColumnLayout {
         idKey: "id"
         columns: [
             { key: "name", label: "NAME", width: 0 },
-            { key: "status", label: "STATUS", width: 120 },
+            { key: "status", label: "STATUS", width: 120, format: Theme.stateLabel },
             { key: "containers", label: "CONTAINERS", width: 100 },
             { key: "id", label: "ID", width: 140, mono: true }
         ]

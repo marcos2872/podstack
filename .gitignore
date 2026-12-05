@@ -26,7 +26,6 @@ ui_*.h
 .DS_Store
 
 # Local
-.agents
 opencode.jsonc
 .env
 .env.*
@@ -40,3 +39,7 @@ opencode.jsonc
 # SELinux build artifacts
 packaging/selinux/*.pp
 packaging/selinux/tmp/
+
+# Skill vendorizada sem licença (ver .agents/skills/SOURCES.md): uso local, sem
+# redistribuição no repositório público.
+.agents/skills/web-design-guidelines/

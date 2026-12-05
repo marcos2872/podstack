@@ -13,6 +13,15 @@
 
 namespace PodStack {
 
+/// Decide qual PID o polkit deve autorizar: o do remetente D-Bus, o `callerPid`
+/// informado pelo daemon (aceito só se pertencer ao `senderUid`) ou nenhum, com
+/// `error` preenchido — falha fechada quando o PID é de outro usuário.
+///
+/// Separado de `HelperService::authorize()` para poder ser testado sem
+/// barramento: `authorize()` só fornece o PID e o UID do remetente.
+bool resolveAuthorizationPid(uint callerPid, uint senderPid, uint senderUid, uint *pid,
+                             QString *error);
+
 /// Interface D-Bus de sistema do helper privilegiado.
 ///
 /// Todos os métodos validam a allowlist de pacotes e exigem autorização polkit
@@ -83,10 +92,6 @@ private:
     uint callerUid() const;
     /// PID do remetente D-Bus (o daemon, quando ele repassa a chamada).
     uint senderPid() const;
-    /// PID que o polkit deve autorizar: o informado pelo chamador, validado
-    /// contra o `uid` dele, ou o do próprio remetente quando não há nenhum.
-    /// Retorna false (falha fechada) quando o PID informado é de outro usuário.
-    bool authorizationPid(uint callerPid, uint *pid, QString *error) const;
 
     static QVariantMap result(bool ok, const QString &message);
     static QVariantMap updateFailure(const Error &error);

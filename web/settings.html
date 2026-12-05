@@ -508,7 +508,7 @@ não para mudar o comportamento em runtime.</p>
 </tr>
 </tbody></table></div>
 <p>Como todas as chaves <code>docker.*</code> estão marcadas como <code>hidden</code>, a categoria
-<strong>Docker</strong> aparece sem linhas no diálogo. Elas não têm efeito no app 0.1.6; use
+<strong>Docker</strong> aparece sem linhas no diálogo. Elas não têm efeito no app 0.1.7; use
 <code>podstack config get docker.&lt;chave&gt;</code> ou o schema apenas para inspeção.</p>
 <h2 id="geral">Geral</h2><h3 id="updates">Atualizações</h3>
 <p>Não existe aba <strong>Updates</strong>. O bloco <strong>Atualizações do PodStack</strong> fica no
@@ -563,7 +563,7 @@ As chaves <code>machines.forwardPorts</code>, <code>machines.exposePortsToLan</c
 <code>ssh.*</code> estão ocultos na GUI e disponíveis no schema/CLI.</p>
 <p>A retenção de jobs e logs de build é representada por
 <code>advanced.jobRetentionDays</code> (7) e <code>advanced.buildLogRetentionDays</code> (30),
-também ocultas na GUI e sem efeito no app 0.1.6. O cache de imagens cloud usa
+também ocultas na GUI e sem efeito no app 0.1.7. O cache de imagens cloud usa
 <code>advanced.cloudImageCacheBytes</code> (20 GiB). Consulte os valores com
 <code>podstack config get</code>; não conte com eles para mudar a retenção nesta versão.</p>
 <div class="table-wrap">
@@ -681,7 +681,7 @@ podstack config reset --all --yes</code></pre><h2 id="referencia-rapida">Referê
 <ul>
   <li>A categoria <strong>Docker</strong> aparece vazia na GUI porque todas as chaves <code>docker.*</code> estão ocultas; use a CLI/schema.</li>
   <li>Não existe aba <strong>Updates</strong>; o controle está em <strong>Geral</strong> e as chaves <code>updates.*</code> são internas/CLI.</li>
-  <li>Chaves ocultas (retenção, log level, subnet, IPv6, SSH, telemetria etc.) aparecem no schema/CLI, mas não têm efeito no app 0.1.6.</li>
+  <li>Chaves ocultas (retenção, log level, subnet, IPv6, SSH, telemetria etc.) aparecem no schema/CLI, mas não têm efeito no app 0.1.7.</li>
   <li>Chaves com <code>restartRequired</code> só valem depois de reiniciar o PodStack.</li>
   <li>O reset total não está na GUI; use a CLI e revise o que será preservado (<code>setup.*</code>).</li>
 </ul>

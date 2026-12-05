@@ -56,6 +56,10 @@ Rectangle {
             Layout.alignment: Qt.AlignVCenter
         }
 
+        // O toast carrega evento curto do engine, em uma linha. Erro de ação
+        // vai para AppErrorBanner, que quebra em até 3 linhas.
+        // shortcut: mensagem longa aqui é elidida, migrar para o banner quando
+        // houver um caso real de 2+ linhas.
         Text {
             text: toast.message
             color: Theme.textPrimary

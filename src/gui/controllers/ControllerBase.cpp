@@ -159,13 +159,14 @@ void ControllerBase::runAction(const QString &method, const QJsonObject &params,
 }
 
 void ControllerBase::runJob(const QString &label, const QJsonObject &params, Job job, Callback done,
-                            int timeoutMs)
+                            int timeoutMs, const QStringList &targets)
 {
     PendingAction action;
     action.method = label;
     action.params = params;
     action.timeoutMs = timeoutMs;
     action.job = std::move(job);
+    action.targets = targets;
     if (m_actionActive) {
         // Jobs de lote não têm um alvo único; a fila continua valendo.
         m_actionQueue.enqueue(action);
@@ -180,12 +181,20 @@ void ControllerBase::runJob(const QString &label, const QJsonObject &params, Job
 void ControllerBase::startAction(const PendingAction &action, Callback done)
 {
     m_currentAction = action;
-    const QString target = actionTarget(action.params);
-    if (!target.isEmpty()) {
+    QStringList targets = action.targets;
+    if (targets.isEmpty()) {
+        const QString target = actionTarget(action.params);
+        if (!target.isEmpty()) {
+            targets.append(target);
+        }
+    }
+    for (const QString &target : targets) {
         m_runningTargets.insert(target, action.method);
+    }
+    if (!targets.isEmpty()) {
         emit runningTargetsChanged();
     }
-    auto finish = [this, action, target, done = std::move(done)](const QJsonObject &result) {
+    auto finish = [this, action, targets, done = std::move(done)](const QJsonObject &result) {
         onActionFinished(action.method, action.params, result);
         if (done) {
             done(result);
@@ -193,8 +202,14 @@ void ControllerBase::startAction(const PendingAction &action, Callback done)
         const QString summary = batchSummary(result);
         emit actionSettled(action.method, summary.isEmpty() && !isErrorResult(result),
                            isErrorResult(result) ? errorMessage(result) : summary);
-        if (!target.isEmpty() && m_runningTargets.value(target).toString() == action.method) {
-            m_runningTargets.remove(target);
+        bool cleared = false;
+        for (const QString &target : targets) {
+            if (m_runningTargets.value(target).toString() == action.method) {
+                m_runningTargets.remove(target);
+                cleared = true;
+            }
+        }
+        if (cleared) {
             emit runningTargetsChanged();
         }
         if (!m_actionQueue.isEmpty()) {

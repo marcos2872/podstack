@@ -17,7 +17,7 @@ ColumnLayout {
         Layout.rightMargin: 22
         Layout.topMargin: 20
         Layout.bottomMargin: 16
-        title: qsTr("Networks")
+        title: qsTr("Redes")
         subtitle: backend.networks.items.length + qsTr(" redes")
 
         AppButton {

@@ -479,7 +479,9 @@ QJsonArray collectReportLogs(const QString &directory, HelperClient *helper)
     if (helper) {
         QVariantMap reply;
         QString helperError;
-        if (helper->callMap(QStringLiteral("GetLogs"), {}, &reply, &helperError, 60000)) {
+        // GetLogs(jobId, callerPid): jobId vazio devolve os logs de todos os jobs
+        // do uid. Sem ele a chamada não casa com nenhum slot do helper.
+        if (helper->callMap(QStringLiteral("GetLogs"), {QString()}, &reply, &helperError, 60000)) {
             for (const QVariant &line : reply.value(QStringLiteral("lines")).toList()) {
                 append(line.toString(), QStringLiteral("helper"));
             }

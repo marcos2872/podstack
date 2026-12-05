@@ -22,6 +22,16 @@ constexpr int kMaxLineBytes = 8 * 1024 * 1024;
 constexpr int kParseError = -32700;
 constexpr int kInvalidRequest = -32600;
 constexpr int kInternalError = -32603;
+
+#ifdef Q_OS_LINUX
+/// Credenciais do outro lado do socket Unix (UID e PID do cliente).
+bool peerCredentials(QLocalSocket *socket, struct ucred *credentials)
+{
+    socklen_t length = sizeof(*credentials);
+    return getsockopt(static_cast<int>(socket->socketDescriptor()), SOL_SOCKET, SO_PEERCRED,
+                      credentials, &length) == 0;
+}
+#endif
 } // namespace
 
 RpcServer::RpcServer(Daemon *daemon, QObject *parent) : QObject(parent), m_daemon(daemon)
@@ -42,6 +52,7 @@ RpcServer::~RpcServer()
     }
     m_buffers.clear();
     m_connections.clear();
+    m_peerPids.clear();
 }
 
 void RpcServer::close()
@@ -195,12 +206,7 @@ bool RpcServer::authenticate(QLocalSocket *socket) const
 {
 #ifdef Q_OS_LINUX
     struct ucred credentials{};
-    socklen_t length = sizeof(credentials);
-    if (getsockopt(static_cast<int>(socket->socketDescriptor()), SOL_SOCKET, SO_PEERCRED,
-                   &credentials, &length) != 0) {
-        return false;
-    }
-    return credentials.uid == ::getuid();
+    return peerCredentials(socket, &credentials) && credentials.uid == ::getuid();
 #else
     Q_UNUSED(socket);
     return true;
@@ -211,12 +217,7 @@ uint RpcServer::peerPid(QLocalSocket *socket) const
 {
 #ifdef Q_OS_LINUX
     struct ucred credentials{};
-    socklen_t length = sizeof(credentials);
-    if (getsockopt(static_cast<int>(socket->socketDescriptor()), SOL_SOCKET, SO_PEERCRED,
-                   &credentials, &length) != 0) {
-        return 0;
-    }
-    return static_cast<uint>(credentials.pid);
+    return peerCredentials(socket, &credentials) ? static_cast<uint>(credentials.pid) : 0;
 #else
     Q_UNUSED(socket);
     return 0;

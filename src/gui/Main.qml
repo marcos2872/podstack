@@ -49,10 +49,21 @@ Rectangle {
         }
         const scale = Number(backend.settings.values["app.fontScale"] || 100)
         Theme.fontScale = (isFinite(scale) && scale >= 80 && scale <= 150) ? scale / 100 : 1.0
+        // As superfícies desenhadas pelo Qt (decoração, dock do terminal,
+        // menus e diálogos nativos) seguem o mesmo tema do QML.
+        appWindow.applyQtTheme(Theme.dark)
     }
 
     function reveal() {
         appWindow.reveal()
+    }
+
+    /// system → escuro → claro, sempre gravando a escolha.
+    function cycleTheme() {
+        const current = backend.settings.values["app.theme"] || "system"
+        const next = current === "system" ? "dark"
+                   : current === "dark" ? "light" : "system"
+        backend.settings.setSetting("app.theme", next)
     }
 
     function openSection(section) {
@@ -116,35 +127,76 @@ Rectangle {
         id: activityWindow
     }
 
+    // Ctrl+K: dá nome e atalho ao que a janela sabe fazer. Os atalhos existiam
+    // desde o M3 e não havia onde descobri-los.
+    CommandPalette {
+        id: commandPalette
+        commands: window.paletteCommands
+        onRunRequested: function(key) {
+            if (key === "new-container") {
+                window.section = "containers"
+                containersPage.openCreate()
+            } else if (key === "refresh") {
+                window.refreshCurrent()
+            } else if (key === "settings") {
+                settingsDialog.open()
+            } else if (key === "logs") {
+                systemLogsDialog.open()
+            } else if (key === "setup") {
+                setupWindow.openSetup(true)
+            } else if (key === "theme") {
+                window.cycleTheme()
+            } else if (key === "sidebar") {
+                window.sidebarVisible = !window.sidebarVisible
+            } else if (key === "activity") {
+                activityWindow.open()
+            } else if (key.indexOf("go:") === 0) {
+                window.section = key.substring(3)
+            }
+        }
+    }
+
+    readonly property var paletteCommands: {
+        const rows = [
+            { key: "new-container", label: qsTr("Novo container"), shortcut: "Ctrl+N" },
+            { key: "refresh", label: qsTr("Atualizar a seção atual"), shortcut: "F5" },
+            { key: "settings", label: qsTr("Abrir configurações"), shortcut: "Ctrl+," },
+            { key: "logs", label: qsTr("Abrir logs do app") },
+            { key: "activity", label: qsTr("Abrir monitor de atividade") },
+            { key: "theme", label: qsTr("Alternar tema") },
+            { key: "sidebar", label: qsTr("Mostrar ou ocultar a barra lateral"), shortcut: "Ctrl+B" },
+            { key: "setup", label: qsTr("Executar configuração do ambiente") }
+        ]
+        for (let group = 0; group < sections.length; ++group) {
+            for (let item = 0; item < sections[group].items.length; ++item) {
+                const entry = sections[group].items[item]
+                if (entry.disabled === true) {
+                    continue
+                }
+                rows.push({ key: "go:" + entry.key,
+                            label: qsTr("Ir para %1").arg(entry.label) })
+            }
+        }
+        return rows
+    }
+
     readonly property var sections: {
         var engine = { group: "Engine", items: [
             { key: "containers", label: qsTr("Containers"), icon: "containers" },
-            { key: "images", label: qsTr("Images"), icon: "images" },
+            { key: "images", label: qsTr("Imagens"), icon: "images" },
             { key: "volumes", label: qsTr("Volumes"), icon: "volumes" },
-            { key: "networks", label: qsTr("Networks"), icon: "networks" },
+            { key: "networks", label: qsTr("Redes"), icon: "networks" },
             { key: "compose", label: qsTr("Compose"), icon: "compose" },
             { key: "builds", label: qsTr("Builds"), icon: "builds" },
             { key: "pods", label: qsTr("Pods"), icon: "pods" }
         ] }
         var linux = { group: "Linux", items: [
-            { key: "machines", label: qsTr("Machines"), icon: "machines" },
-            { key: "devices", label: qsTr("Devices"), icon: "devices", disabled: true }
+            { key: "machines", label: qsTr("Máquinas"), icon: "machines" },
+            { key: "devices", label: qsTr("Dispositivos"), icon: "devices", disabled: true }
         ] }
         return [engine, { group: "Kubernetes", items: [
             { key: "kubernetes", label: qsTr("Kubernetes"), icon: "pods" }
         ] }, linux]
-    }
-
-    readonly property string sectionTitle: {
-        for (let group = 0; group < sections.length; ++group) {
-            const items = sections[group].items
-            for (let item = 0; item < items.length; ++item) {
-                if (items[item].key === section) {
-                    return items[item].label
-                }
-            }
-        }
-        return "Containers"
     }
 
     readonly property string engineMode: {
@@ -353,8 +405,6 @@ Rectangle {
                                     font.family: Theme.fontFamily
                                     font.pixelSize: Theme.fontMeta
                                     font.weight: Font.DemiBold
-                                    font.capitalization: Font.AllUppercase
-                                    font.letterSpacing: 0.9
                                 }
 
                                 Repeater {
@@ -387,7 +437,7 @@ Rectangle {
                 AppNavItem {
                     Layout.fillWidth: true
                     iconName: "settings"
-                    label: qsTr("Settings")
+                    label: qsTr("Configurações")
                     onClicked: settingsDialog.open()
                 }
 
@@ -426,26 +476,6 @@ Rectangle {
                     anchors.rightMargin: 20
                     spacing: 12
 
-                    Text {
-                        text: "PodStack"
-                        color: Theme.textTertiary
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.fontBody
-                    }
-                    Text {
-                        text: "/"
-                        color: Theme.textDisabled
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.fontBody
-                    }
-                    Text {
-                        text: window.sectionTitle
-                        color: Theme.textPrimary
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.fontBody
-                        font.weight: Font.DemiBold
-                    }
-
                     Item { Layout.fillWidth: true }
 
                     // Busca
@@ -462,26 +492,42 @@ Rectangle {
                     AppButton {
                         variant: "ghost"
                         iconName: Theme.dark ? "sun" : "moon"
-                        onClicked: {
-                            // Ciclo system → dark → light: antes o primeiro
-                            // clique gravava dark/light e o app deixava de
-                            // seguir o tema do desktop para sempre.
+                        tooltip: {
                             const current = backend.settings.values["app.theme"] || "system"
-                            const next = current === "system" ? "dark"
-                                       : current === "dark" ? "light" : "system"
-                            backend.settings.setSetting("app.theme", next)
+                            if (current === "system") {
+                                return qsTr("Tema: seguindo o sistema — clique para fixar escuro")
+                            }
+                            return current === "dark" ? qsTr("Tema escuro — clique para fixar claro")
+                                                      : qsTr("Tema claro — clique para seguir o sistema")
                         }
+                        onClicked: window.cycleTheme()
                         Accessible.name: qsTr("Alternar tema")
                     }
 
                     // Engine pill
                     Rectangle {
+                        id: enginePill
                         implicitWidth: engineRow.implicitWidth + 20
                         implicitHeight: 28
                         radius: 999
                         color: Theme.bgSurface2
                         border.width: 1
                         border.color: Theme.border
+
+                        Accessible.name: window.engineMode === "rootful"
+                                         ? qsTr("Engine do Podman como root")
+                                         : qsTr("Engine do Podman sem root")
+
+                        MouseArea {
+                            anchors.fill: parent
+                            acceptedButtons: Qt.NoButton
+                            hoverEnabled: true
+                            ToolTip.visible: containsMouse
+                            ToolTip.delay: 700
+                            ToolTip.text: window.engineMode === "rootful"
+                                          ? qsTr("Containers rodam como root e ficam isolados do seu usuário.")
+                                          : qsTr("Containers rodam com o seu usuário, sem privilégios de root.")
+                        }
 
                         RowLayout {
                             id: engineRow
@@ -554,6 +600,9 @@ Rectangle {
                         compact: window.compactLayout
                         onExpandRequested: function(id) {
                             appWindow.openContainerDetail(id)
+                        }
+                        onDetailTabRequested: function(id, tab) {
+                            appWindow.openContainerDetailTab(id, tab)
                         }
                     }
                 }
@@ -697,7 +746,8 @@ Rectangle {
 
                     Text {
                         text: containersPage.runningCount + "/" + containersPage.containerCount
-                              + qsTr(" containers")
+                              + (containersPage.containerCount === 1 ? qsTr(" container")
+                                                                     : qsTr(" containers"))
                         color: Theme.textTertiary
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.fontMicro
@@ -713,7 +763,9 @@ Rectangle {
 
                     Text {
                         visible: !window.compactStatus
-                        text: backend.images.items.length + qsTr(" imagens")
+                        text: backend.images.items.length
+                              + (backend.images.items.length === 1 ? qsTr(" imagem")
+                                                                   : qsTr(" imagens"))
                         color: Theme.textTertiary
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.fontMicro
@@ -729,7 +781,9 @@ Rectangle {
 
                     Text {
                         visible: !window.compactStatus
-                        text: backend.volumes.items.length + qsTr(" volumes")
+                        text: backend.volumes.items.length
+                              + (backend.volumes.items.length === 1 ? qsTr(" volume")
+                                                                    : qsTr(" volumes"))
                         color: Theme.textTertiary
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.fontMicro
@@ -745,7 +799,9 @@ Rectangle {
 
                     Text {
                         visible: !window.compactStatus
-                        text: backend.machines.items.length + qsTr(" machines")
+                        text: backend.machines.items.length
+                              + (backend.machines.items.length === 1 ? qsTr(" máquina")
+                                                                     : qsTr(" máquinas"))
                         color: Theme.textTertiary
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.fontMicro
@@ -787,14 +843,24 @@ Rectangle {
             const severity = (kind === "die" || kind === "stop" || kind === "remove")
                              ? "warning"
                              : (kind === "start" || kind === "create") ? "success" : "info"
-            backend.feedback.show(backend.eventMessage, severity, 3000)
+            // Paradas e mortes do engine são o que o usuário pode ter perdido:
+            // ficam mais tempo na tela que um start.
+            backend.feedback.show(backend.eventMessage, severity,
+                                  severity === "warning" ? 7000 : 3000)
         }
     }
 
     Shortcut {
         sequences: [ StandardKey.Find ]
         enabled: !setupWindow.visible && window.section === "containers"
-        onActivated: searchField.forceActiveFocus()
+        onActivated: searchField.focusInput()
+    }
+
+    Shortcut {
+        objectName: "shortcutCommandPalette"
+        sequences: [ "Ctrl+K" ]
+        enabled: !setupWindow.visible
+        onActivated: commandPalette.open()
     }
 
     Shortcut {
@@ -806,7 +872,7 @@ Rectangle {
 
     Shortcut {
         objectName: "shortcutSettings"
-        sequence: StandardKey.Preferences
+        sequences: [ StandardKey.Preferences ]
         enabled: !setupWindow.visible
         onActivated: settingsDialog.open()
     }
@@ -827,7 +893,7 @@ Rectangle {
 
     Shortcut {
         objectName: "shortcutQuit"
-        sequence: StandardKey.Quit
+        sequences: [ StandardKey.Quit ]
         onActivated: appWindow.quitApp()
     }
 
@@ -836,6 +902,7 @@ Rectangle {
         sequences: [ "Ctrl+Shift+L" ]
         enabled: !setupWindow.visible && window.section === "containers"
                  && containersPage.currentId.length > 0
+        // 1 = aba Logs do detalhe (ContainerDetail.qml: logsTabIndex).
         onActivated: appWindow.openContainerDetailTab(containersPage.currentId, 1)
     }
 
@@ -844,7 +911,8 @@ Rectangle {
         sequences: [ "Ctrl+Shift+T" ]
         enabled: !setupWindow.visible && window.section === "containers"
                  && containersPage.currentId.length > 0
-        onActivated: appWindow.openContainerDetailTab(containersPage.currentId, 7)
+        // 8 = aba Terminal (ContainerDetail.qml: terminalTabIndex).
+        onActivated: appWindow.openContainerDetailTab(containersPage.currentId, 8)
     }
 
     Shortcut {

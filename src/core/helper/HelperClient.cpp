@@ -75,11 +75,12 @@ bool HelperClient::callMap(const QString &method, const QVariantList &arguments,
     }
 
     interface.setTimeout(timeoutMs);
-    // Todos os métodos que autorizam recebem `callerPid` como último argumento;
-    // os que não recebem ignoram o valor extra e o D-Bus os rejeitaria, então só
-    // anexamos quando quem chamou definiu um PID.
+    // Todo método que autoriza declara `callerPid` como último parâmetro e o
+    // D-Bus casa a assinatura exata: só anexamos quando há PID (chamada vinda do
+    // daemon). Sem PID, GUI/CLI dentro da sessão mantêm a assinatura antiga e
+    // continuam funcionando com um helper mais velho.
     QVariantList effectiveArguments = arguments;
-    const uint callerPid = this->callerPid();
+    const uint callerPid = helperCallerPid();
     if (callerPid != 0) {
         effectiveArguments.append(QVariant::fromValue<uint>(callerPid));
     }

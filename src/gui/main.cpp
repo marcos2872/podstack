@@ -16,6 +16,7 @@
 #include <QCommandLineParser>
 #include <QIcon>
 #include <QQuickStyle>
+#include <QStyleFactory>
 
 #include <QtQml/qqmlextensionplugin.h>
 #include <qqml.h>
@@ -25,6 +26,9 @@ Q_IMPORT_QML_PLUGIN(PodStackPlugin)
 int main(int argc, char *argv[])
 {
     QApplication app(argc, argv);
+    // Fusion: a decoração, os menus e os diálogos nativos passam a seguir a
+    // paleta do app em vez do estilo do desktop (Adwaita abria a janela clara).
+    QApplication::setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
     QGuiApplication::setApplicationName(QStringLiteral("PodStack"));
     QGuiApplication::setOrganizationName(QStringLiteral("PodStack"));
     QGuiApplication::setApplicationVersion(QStringLiteral(PODSTACK_VERSION));

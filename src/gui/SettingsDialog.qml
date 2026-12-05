@@ -18,6 +18,7 @@ AppModal {
     bottomPadding: 0
     onOpened: {
         backend.settings.refresh()
+        filterText = ""
         rebuildSettingsRows()
     }
     onAutoCheckUpdatesChanged: autoCheckBox.checked = autoCheckUpdates
@@ -26,6 +27,10 @@ AppModal {
     // misturam string, número e bool, e o ListModel fixa o tipo no
     // primeiro append (String -> Bool falhava ao trocar de categoria).
     property var settingsRows: []
+
+    /// Busca global: com texto, ignora a categoria e filtra por chave,
+    /// descrição e categoria — as 88 chaves estão espalhadas em 10 abas.
+    property string filterText: ""
 
     // Atualizações são internas do app: o diálogo expõe só o interruptor
     // (updates.mode) e a verificação manual na aba Geral. O restante
@@ -80,13 +85,23 @@ AppModal {
         const rows = []
         const schema = backend.settings.schema
         const category = categoryBox.currentValue
+        const needle = filterText.toLowerCase()
         const updateMode = backend.settings.values["updates.mode"] || "check"
         settingsDialog.autoCheckUpdates = updateMode !== "off"
         for (let index = 0; index < schema.length; ++index) {
             const definition = schema[index]
             // `hidden` = chave ainda sem efeito no app; o schema/CLI continua
             // expondo, mas o diálogo não promete o que não funciona.
-            if (definition.category !== category || definition.hidden === true) {
+            if (definition.hidden === true) {
+                continue
+            }
+            if (needle.length > 0) {
+                const haystack = (definition.key + " " + (definition.description || "")
+                                  + " " + definition.category).toLowerCase()
+                if (haystack.indexOf(needle) < 0) {
+                    continue
+                }
+            } else if (definition.category !== category) {
                 continue
             }
             const value = backend.settings.values[definition.key]
@@ -132,6 +147,18 @@ AppModal {
             }
 
             Item { Layout.fillWidth: true }
+
+            AppSearchField {
+                id: filterField
+                Layout.preferredWidth: 260
+                Layout.preferredHeight: 32
+                placeholderText: qsTr("Buscar em todas as categorias…")
+                accessibleName: qsTr("Buscar configuração")
+                onTextChanged: {
+                    settingsDialog.filterText = text
+                    settingsDialog.rebuildSettingsRows()
+                }
+            }
 
             Text {
                 text: qsTr("%1 chaves").arg(settingsDialog.settingsRows.length)
@@ -332,7 +359,9 @@ AppModal {
                     width: parent.width
                     text: backend.settings.schema.length === 0
                           ? qsTr("Carregando schema de configurações…")
-                          : qsTr("Nenhuma configuração nesta categoria.")
+                          : settingsDialog.filterText.length > 0
+                            ? qsTr("Nenhuma configuração corresponde à busca.")
+                            : qsTr("Nenhuma configuração nesta categoria.")
                     color: Theme.textTertiary
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontBody

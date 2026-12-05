@@ -58,19 +58,25 @@
 | Grupo | Item | Contador | Ação primária |
 |---|---|---|---|
 | **Engine** | Containers | running/total | criar container |
-| | Images | total | pull/importar |
+| | Imagens | total | baixar/importar |
 | | Volumes | total | criar/importar |
-| | Networks | total | criar rede |
-| | Compose | projetos/ativos | up por diretório |
+| | Redes | total | criar rede |
+| | Compose | projetos/ativos | subir por diretório |
 | | Builds | ativos/histórico | novo build |
 | | Pods | running/total | criar pod |
 | **Kubernetes** (só com cluster habilitado) | Kubernetes | pods + services | atualizar |
-| **Linux** | Machines | running/total | criar máquina |
-| | Devices | conectados | anexar/desanexar |
+| **Linux** | Máquinas | running/total | criar máquina |
+| | Dispositivos | conectados | anexar/desanexar |
 | **General** | Activity Monitor | — | abrir |
 | | Commands | — | abrir referência |
-| **Rodapé** | Settings | — | abrir preferências |
+| **Rodapé** | Configurações | — | abrir preferências |
+| | Logs | — | abrir logs do app |
 
+- **Idioma da UI:** pt-BR é a língua-fonte das strings visíveis. `en-US` é catálogo de tradução
+  (`translations/podstack_en_US.ts`), não vocabulário misturado no código.
+- **Valor cru do engine não é texto de UI.** Estados (`running`, `exited`, `stopped`) e
+  políticas aparecem traduzidos via `Theme.stateLabel()` / `Theme.machineStateLabel()`; o valor
+  original fica para o Inspect e para o tooltip.
 - **Pods do Podman ficam em Engine**; K8s Pods aparecem no contexto do cluster (M5), não como o mesmo item.
 - **Seleção usa fundo `accent.soft`**, sem barra vertical ou outline de acento.
 - Grupos colapsáveis; estado persistido.
@@ -95,12 +101,12 @@
 
 | Seção | Colunas principais (implementado) | Ações de toolbar |
 |---|---|---|
-| Containers | nome, status, imagem, portas | criar, start/stop all, lote por seleção, expandir (overlay com terminal) |
-| Images | repositório:tag, digest, tamanho, uso | pull, importar, tag, untag, prune (prévia), remover, lote por seleção |
+| Containers | agrupado por projeto Compose (cabeçalho recolhível; containers sem projeto no fim), nome, status, imagem, portas | criar, start/stop all, filtro de status + filtro de projeto, ações por projeto (iniciar/parar, reiniciar, remover o projeto inteiro), expandir (overlay com terminal) |
+| Images | repositório:tag, digest, tamanho, uso | baixar, importar, tag, untag, prune (prévia), remover, lote por seleção |
 | Volumes | nome, driver, tamanho, links | criar, clone, importar do host, prune (prévia), remover, lote por seleção |
 | Networks | nome, driver, subnet, containers | criar, conectar, desconectar, remover, lote por seleção |
 | Pods (Podman) | nome, status, containers, ID | criar, start, stop, restart, remover, lote por seleção |
-| Compose | projeto, status, serviços, diretório | up, down, restart, logs, abrir YAML/diretório, lote por seleção |
+| Compose | projeto, status, serviços, diretório | subir, derrubar, reiniciar, logs, abrir YAML/diretório, lote por seleção |
 | Builds | imagem, status, duração, origem, plataformas | novo build, cancelar, remover, log, lote por seleção |
 | Services (K8s) | planejado (M5) | — |
 | Machines | nome, distro, estado, SSH | criar, importar, exportar, start/stop/restart, excluir, lote por seleção |
@@ -124,13 +130,19 @@ quando vazia, mostra uma mensagem. Nenhum mountpoint/path é exposto na prévia.
 
 ## 5. Inspector
 
+Hierarquia de ações (padrão do card lateral e do overlay): **uma primária + uma secundária
+no corpo + `⋯` com o resto**. Em Machines ficam expostos iniciar/parar, SSH e expandir; o menu
+agrupa ciclo de vida, acesso (portas, serial, USB, áudio), armazenamento (recursos, snapshots),
+arquivo (clonar, exportar, renomear) e a ação destrutiva. Em Containers a única porta de remoção
+é o painel de lote; `Parar todos` pede confirmação com a contagem.
+
 Abas por tipo (estado do M4 após o redesenho do detalhe):
 
 | Aba | Container | Machine | Volume | Image | Observação |
 |---|---|---|---|---|---|
 | **Info** | ✅ card lateral | ✅ | planejado | planejado | nome, imagem, portas, estado, health, ações |
 | **Logs** | ✅ overlay (Detalhes) | ✅ | — | — | container: streaming/follow; machine: one-shot + Atualizar |
-| **Stats** | ✅ overlay (Visão geral) | ✅ | — | — | CPU, memória, rede, disco/PIDs + gráfico; machine via SSH (2 s) |
+| **Stats** | ✅ overlay (aba Stats) | ✅ | — | — | CPU, memória, rede, disco/PIDs + gráfico; machine via SSH (2 s) |
 | **Files** | ✅ overlay (Detalhes) | planejado | planejado | — | enviar, baixar e navegar via `FilesView` no detalhe; saiu do card lateral |
 | **Terminal** | ✅ aba interna do detalhe | ✅ aba interna do detalhe | — | — | `TerminalView`/QTermWidget em placeholder do QML; **Nova sessão em janela** via `ExternalTerminal` |
 | **Inspect** | ✅ overlay | — | — | — | JSON completo via `containers.inspect` |
@@ -155,7 +167,7 @@ serviço), **CRIADO** e o ID. A remoção em lote (multi-seleção) pede confirm
 Sem lista: a página distingue **Carregando…**, **Nenhum container encontrado** (com o botão
 *Novo container*) e **daemon inacessível**, com *Tentar novamente* e *Reiniciar daemon*.
 
-Ações da GUI no M3: criar container (diálogo), start/stop/restart/pause/unpause/kill/remove, renomear, duplicar, abrir porta, abrir terminal, `Start all`/`Stop all`, multi-seleção (`Ctrl`/`Shift` + lote) em Containers, Images, Volumes, Networks, Pods, Compose, Builds e Machines, upload para containers, e Settings dirigido pelo schema (88 chaves, T7-01). O catálogo tem seções navegáveis para Images (pull/importar/tag/untag/prune/remover), Volumes (criar/clone/importar do host/prune/remover), Networks (criar/conectar/desconectar/remover) e Pods (criar/start/stop/restart/remover). **Compose** agrupa projetos por labels, sobe/derruba via provider, abre YAML/diretório e assina logs por serviço ou agregados. **Builds** inicia builds via Libpod (uma ou nenhuma plataforma) ou uma manifest list via CLI do Podman (duas ou mais), exibe as plataformas no diálogo e na coluna `PLATAFORMAS` do catálogo quando há dados, mostra progresso/log (sem steps no fluxo multi-plataforma) e mantém histórico em SQLite. **Machines** (M4) lista NOME/DISTRO/ESTADO/SSH, mostra Info (incluindo os mounts virtiofs source → target e o toggle **Encaminhar SSH agent** com aviso de segurança), Logs do `console.log` (com seleção de texto, copiar e horário da captura) e Stats (cards e sparklines de CPU, RAM, disco, rede e I/O) e permite criar (com senha opcional só em hash, mounts `origem:destino[:ro]` e o checkbox **Modo isolado**, que desabilita mounts/agent e força a rede restrita), importar/exportar `.tar.zst` (com progresso e cancelamento), start/stop/restart, expandir o detalhe em overlay, abrir SSH na aba Terminal desse detalhe (com `-A` quando o agent está encaminhado), gerenciar arquivos na aba Files (listar, baixar para `~/Downloads` e enviar), gerenciar snapshots do disco (criar/restaurar/remover com confirmação) e excluir com confirmação. **Eventos globais** aparecem como toasts no topo. A barra de status mostra a conexão com o daemon, contagens de containers/imagens/volumes/machines e a licença. Services e Devices permanecem desabilitados até os marcos seguintes.
+Ações da GUI no M3: criar container (diálogo), start/stop/restart/pause/unpause/kill/remove, renomear, duplicar, abrir porta, abrir terminal, `Iniciar todos`/`Parar todos`, ações por projeto (parar/reiniciar/remover o grupo) e logs/stats do container selecionado no inspetor, multi-seleção (`Ctrl`/`Shift` + lote) em Images, Volumes, Networks, Pods, Compose, Builds e Machines, upload para containers, e Settings dirigido pelo schema (88 chaves, T7-01). O catálogo tem seções navegáveis para Images (pull/importar/tag/untag/prune/remover), Volumes (criar/clone/importar do host/prune/remover), Networks (criar/conectar/desconectar/remover) e Pods (criar/start/stop/restart/remover). **Compose** agrupa projetos por labels, sobe/derruba via provider, abre YAML/diretório e assina logs por serviço ou agregados. **Builds** inicia builds via Libpod (uma ou nenhuma plataforma) ou uma manifest list via CLI do Podman (duas ou mais), exibe as plataformas no diálogo e na coluna `PLATAFORMAS` do catálogo quando há dados, mostra progresso/log (sem steps no fluxo multi-plataforma) e mantém histórico em SQLite. **Machines** (M4) lista NOME/DISTRO/ESTADO/SSH, mostra Info (incluindo os mounts virtiofs source → target e o toggle **Encaminhar SSH agent** com aviso de segurança), Logs do `console.log` (com seleção de texto, copiar e horário da captura) e Stats (cards e sparklines de CPU, RAM, disco, rede e I/O) e permite criar (com senha opcional só em hash, mounts `origem:destino[:ro]` e o checkbox **Modo isolado**, que desabilita mounts/agent e força a rede restrita), importar/exportar `.tar.zst` (com progresso e cancelamento), start/stop/restart, expandir o detalhe em overlay, abrir SSH na aba Terminal desse detalhe (com `-A` quando o agent está encaminhado), gerenciar arquivos na aba Files (listar, baixar para `~/Downloads` e enviar), gerenciar snapshots do disco (criar/restaurar/remover com confirmação) e excluir com confirmação. **Eventos globais** aparecem como toasts no topo. A barra de status mostra a conexão com o daemon, contagens de containers/imagens/volumes/machines e a licença. Services e Devices permanecem desabilitados até os marcos seguintes.
 
 ### 5.1 Info
 
@@ -251,11 +263,15 @@ Ações da GUI no M3: criar container (diálogo), start/stop/restart/pause/unpau
   externo** do `TerminalView` continua no dock e na `TerminalWindow`.
 - Cabeçalho do detalhe: nome, status, imagem, start/stop/restart, remover com
   confirmação e **x** para fechar. O terminal não fica mais no cabeçalho.
-- Abas de Detalhes (9):
+  O inspetor lateral tem atalhos **Logs** e **Stats** que abrem este detalhe já na
+  aba correspondente.
+- Abas de Detalhes (10):
   - **Visão geral** — cards de CPU, RAM (usado/total), rede ↓/↑ e disco R/W com sparklines
     de 60 amostras; stats em stream próprio (`containerDetailStats`), ~1 s.
   - **Logs** — `LogsView` em `TextArea` único (seleção multi-linha, Ctrl+C, Copiar, busca,
     wrap, timestamps, seguir e limpar) alimentado por `containerDetailLogLines`.
+  - **Stats** — os mesmos cards de CPU, RAM, rede ↓/↑ e disco R/W em uma coluna
+    (gráficos empilhados), com aviso de amostras ausentes e do erro do stream.
   - **Info** — estado, PID/exit, health, criado/iniciado, restart policy, imagem/digest,
     entrypoint/comando, workdir, usuário, portas publicadas e labels.
   - **Ambiente** — todas as `Config.Env` (`KEY=VALUE`); chaves com token/password/secret/
@@ -354,7 +370,8 @@ Todos com: foco inicial no campo primário, `Esc` cancela, `Enter` confirma quan
 ## 7. Settings
 
 Diálogo modal (`AppDialog`, `Ctrl+,`) dirigido pelo schema do daemon (`settings.schema`), com
-`AppSelect` de categoria e uma lista rolável de linhas. Cada linha é gerada a partir de
+`AppSelect` de categoria, **busca global** (`AppSearchField` filtra por chave, descrição e
+categoria em todas as categorias de uma vez) e uma lista rolável de linhas. Cada linha é gerada a partir de
 `SettingsRow.qml`: chave, descrição, valor padrão, `AppBadge` de **reinício**/segredo, controle
 adequado ao tipo (`FormCheck` para bool, `AppSelect` para enum, `FormField` para string/int/
 int64/lista; `echoMode: Password` em `network.proxy`), botões **Salvar** e **Restaurar** e erro
@@ -450,6 +467,13 @@ indisponível); fechar a janela esconde para a bandeja; a segunda instância foc
 
 ## 10. Design tokens
 
+Fonte da verdade: `src/gui/qml/ds/Theme.qml`. `src/gui/app/AppPalette.{h,cpp}` espelha os
+mesmos valores em `QPalette` para as superfícies desenhadas pelo Qt — decoração da janela,
+dock do terminal, menus, diálogos nativos e o *clear color* do `QQuickWidget`. Sem essa
+paleta o Qt seguia o tema do desktop e a decoração aparecia como moldura clara em volta de
+uma janela escura. O estilo do app é `Fusion` (widgets) e `Basic` (Qt Quick Controls), para
+não depender do estilo do desktop.
+
 ### 10.1 Cores (dark)
 
 | Token | Valor | Uso |
@@ -510,13 +534,12 @@ src/gui/qml/
 ├── Main.qml                 # shell, atalhos, overlays; módulo PodStack
 ├── ds/                      # PodStack.Design (não importa Pages/Features)
 │   ├── Theme.qml            # singleton de tokens
-│   ├── primitives/          # AppButton, AppModal, AppInput, AppCheck, AppSelect,
-│   │                        # AppTabs, AppConfirmDialog, AppToast, AppSpinner,
-│   │                        # AppTooltip, AppSwitch, AppIconButton, AppSearchField...
+│   ├── primitives/          # AppButton, AppMenu, FocusRing, AppModal, AppInput,
+│   │                        # AppCheck, AppSelect, AppTabs, AppConfirmDialog,
+│   │                        # AppToast, AppSpinner, AppSearchField...
 │   └── patterns/            # AppViewHeader, AppFooter, AppNavItem, AppSettingsRow,
 │                            # AppCatalogList, AppInspector, AppLogView, AppFileList,
-│                            # AppEmptyState, AppErrorBanner, AppStatCard, AppSection,
-│                            # SelectionState
+│                            # AppErrorBanner, AppScreenState, SelectionState
 ├── pages/                   # PodStack.Pages (consome só PodStack.Design)
 │   ├── containers/          # ContainersPage + detail/ContainerDetail
 │   ├── images/ volumes/ networks/ pods/
@@ -525,7 +548,8 @@ src/gui/qml/
 ├── features/                # PodStack.Features
 │   ├── setup/               # SetupWindow, SetupRail, SetupCheckRow
 │   ├── system-logs/         # SystemLogsDialog
-│   └── activity/            # ActivityMonitorWindow
+│   ├── activity/            # ActivityMonitorWindow
+│   └── palette/             # CommandPalette (Ctrl+K)
 └── shell/                   # reservado ao shell do app
 ```
 
@@ -558,7 +582,8 @@ src/gui/qml/
 | `Ctrl+B` | alternar sidebar | ✅ implementado |
 | `Ctrl+Shift+B` | alternar inspector | não aplicável (inspector é por página) |
 | `Ctrl+F` | buscar na seção | ✅ implementado (Containers) |
-| `Ctrl+Shift+F` | busca global | planejado |
+| `Ctrl+K` | paleta de comandos | ✅ implementado (todos os comandos e seções) |
+| `Ctrl+Shift+F` | busca global | substituído pela paleta (`Ctrl+K`) |
 | `F5` | atualizar | ✅ implementado |
 | `Delete` | remover com confirmação | planejado (exige diálogo consistente) |
 | `Ctrl+Delete` | remover sem confirmação (se permitido) | planejado |
@@ -574,6 +599,10 @@ Atalhos configuráveis (P2); conflitos com o desktop são resolvidos pelo usuár
 
 - As listas do catálogo (`CatalogList.qml`) e de Containers participam do Tab (`activeFocusOnTab`) e respondem a setas, Enter e Esc; o clique devolve o foco ao `ListView`.
 - Controles principais expõem `Accessible.name`/`Accessible.role` (busca, itens, listas e cabeçalhos); o detalhe/props seguem como pendência da auditoria WCAG (TX-14).
+- Foco por teclado é visível em todos os controles: `AppButton`, `AppNavItem`, `AppTabs`,
+  `AppCheck` desenham o anel de `FocusRing` (2 px accent), com o mesmo tratamento de `AppInput`.
+- Botões só de ícone usam a ação como nome acessível (`tooltip`), nunca o nome do arquivo do
+  ícone; segmentos de `AppTabs` expõem `Accessible.checked`.
 
 ---
 

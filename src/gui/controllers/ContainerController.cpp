@@ -386,7 +386,7 @@ void ContainerController::batchIds(const QStringList &ids, const QString &action
             }
             return result;
         },
-        {}, 60000);
+        {}, 60000, ids);
 }
 
 void ContainerController::listFiles(const QString &id, const QString &path)

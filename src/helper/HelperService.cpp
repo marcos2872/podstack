@@ -196,17 +196,17 @@ HelperService::HelperService(QObject *parent)
 {
 }
 
-bool HelperService::authorizationPid(uint callerPid, uint *pid, QString *error) const
+bool resolveAuthorizationPid(uint callerPid, uint senderPid, uint senderUid, uint *pid,
+                             QString *error)
 {
-    const uint sender = senderPid();
-    if (callerPid == 0 || callerPid == sender) {
-        if (sender == 0) {
+    if (callerPid == 0 || callerPid == senderPid) {
+        if (senderPid == 0) {
             if (error) {
                 *error = QStringLiteral("Não foi possível identificar o processo chamador.");
             }
             return false;
         }
-        *pid = sender;
+        *pid = senderPid;
         return true;
     }
 
@@ -218,7 +218,7 @@ bool HelperService::authorizationPid(uint callerPid, uint *pid, QString *error) 
     // Falha fechada, sem cair para o remetente: um PID alheio é tentativa de
     // autorizar outra sessão, e insistir com o subject do remetente esconderia
     // o problema atrás de uma recusa genérica do polkit.
-    if (!ownsProcess(callerPid, callerUid(), error)) {
+    if (!ownsProcess(callerPid, senderUid, error)) {
         return false;
     }
     *pid = callerPid;
@@ -242,7 +242,7 @@ bool HelperService::authorize(const QString &actionId, uint callerPid, QString *
     }
 
     uint pid = 0;
-    if (!authorizationPid(callerPid, &pid, error)) {
+    if (!resolveAuthorizationPid(callerPid, senderPid(), callerUid(), &pid, error)) {
         if (error && error->isEmpty()) {
             *error = QStringLiteral("Não foi possível identificar o processo chamador.");
         }

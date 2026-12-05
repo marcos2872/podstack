@@ -8,7 +8,7 @@ Item {
 
     property int currentStep: 0
     property var steps: [
-        { title: qsTr("Boas-vindas"), hint: qsTr("o que será feito") },
+        { title: qsTr("Boas-vindas"), hint: qsTr("visão geral") },
         { title: qsTr("Diagnóstico"), hint: qsTr("detecção read-only") },
         { title: qsTr("Podman"), hint: qsTr("engine e socket") },
         { title: qsTr("QEMU/KVM"), hint: qsTr("máquinas Linux") },

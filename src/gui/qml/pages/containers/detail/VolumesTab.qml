@@ -67,23 +67,23 @@ ScrollView {
                     }
 
                     DetailInfoRow {
-                        label: qsTr("NOME")
+                        label: qsTr("Nome")
                         value: String(modelData.Name || "—")
                     }
                     DetailInfoRow {
-                        label: qsTr("ORIGEM")
+                        label: qsTr("Origem")
                         value: String(modelData.Source || "—")
                     }
                     DetailInfoRow {
-                        label: qsTr("DESTINO")
+                        label: qsTr("Destino")
                         value: String(modelData.Destination || "—")
                     }
                     DetailInfoRow {
-                        label: qsTr("DRIVER")
+                        label: qsTr("Driver")
                         value: String(modelData.Driver || "—")
                     }
                     DetailInfoRow {
-                        label: qsTr("PROPAGAÇÃO")
+                        label: qsTr("Propagação")
                         value: String(modelData.Propagation || "—")
                     }
                 }

@@ -36,4 +36,10 @@ CheckBox {
         leftPadding: control.indicator.width + control.spacing
         verticalAlignment: Text.AlignVCenter
     }
+
+    // O `background` do controle precisa existir para o anel ficar fora das
+    // bordas do indicador (mesmo tratamento de AppInput).
+    background: Item {
+        FocusRing { focused: control.activeFocus }
+    }
 }

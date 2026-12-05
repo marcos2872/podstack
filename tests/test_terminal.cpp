@@ -564,15 +564,21 @@ void TerminalTest::containerDetailDialogQml()
     overlay.openContainer(QStringLiteral("abc123"));
     QCOMPARE(overlay.containerId(), QStringLiteral("abc123"));
 
-    // A aba Terminal (índice 7) informa a área do placeholder e o C++ mostra a
-    // sessão embutida como filha do QQuickWidget; voltar oculta sem destruir.
-    root->setProperty("tabIndex", 7);
+    // A aba Terminal (índice 8, depois da Stats) informa a área do placeholder e
+    // o C++ mostra a sessão embutida como filha do QQuickWidget; voltar oculta
+    // sem destruir.
+    root->setProperty("tabIndex", 8);
     QTest::qWait(50);
     QVERIFY(overlay.terminalView() != nullptr);
     QCOMPARE(overlay.terminalView()->parentWidget(), quick);
     QVERIFY(!overlay.terminalView()->isHidden());
     QVERIFY(overlay.terminalView()->geometry().width() > 0);
     QVERIFY(overlay.terminalView()->geometry().height() > 0);
+
+    // A aba Stats empilha os quatro gráficos e não pode quebrar o overlay.
+    root->setProperty("tabIndex", 2);
+    QTest::qWait(10);
+    QVERIFY(overlay.terminalView()->isHidden());
 
     root->setProperty("tabIndex", 0);
     QTest::qWait(10);

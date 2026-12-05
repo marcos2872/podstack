@@ -17,6 +17,12 @@ Rectangle {
     border.width: 1
     border.color: field.activeFocus ? Theme.indigo500 : Theme.border
 
+    // O foco vive no TextField interno; um forceActiveFocus() no Rectangle não
+    // chega até ele (é o que quebrava o Ctrl+F do topbar).
+    function focusInput() {
+        field.forceActiveFocus()
+    }
+
     RowLayout {
         anchors.fill: parent
         anchors.leftMargin: 10

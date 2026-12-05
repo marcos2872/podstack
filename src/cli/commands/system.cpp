@@ -565,7 +565,7 @@ int commandSystemLogs(const QStringList &args)
         PodStack::HelperClient helper;
         QVariantMap reply;
         QString helperError;
-        if (helper.callMap(QStringLiteral("GetLogs"), {}, &reply, &helperError, 60000)) {
+        if (helper.callMap(QStringLiteral("GetLogs"), {QString()}, &reply, &helperError, 60000)) {
             const int requestedLevel = level.isEmpty() ? 4 : levelRank(level);
             for (const QVariant &rawValue : reply.value(QStringLiteral("lines")).toList()) {
                 const QString raw = rawValue.toString();

@@ -42,12 +42,12 @@ ScrollView {
             title: qsTr("Imagem e comando")
         }
 
-        DetailInfoRow { label: qsTr("IMAGEM"); value: root.imageText.length > 0 ? root.imageText : "—" }
-        DetailInfoRow { label: qsTr("DIGEST"); value: String(root.detail.Image || "—") }
-        DetailInfoRow { label: qsTr("ENTRYPOINT"); value: root.entrypointText }
-        DetailInfoRow { label: qsTr("COMANDO"); value: root.commandText }
-        DetailInfoRow { label: qsTr("WORKDIR"); value: String(root.config.WorkingDir || "—") }
-        DetailInfoRow { label: qsTr("USUÁRIO"); value: String(root.config.User || "—") }
+        DetailInfoRow { label: qsTr("Imagem"); value: root.imageText.length > 0 ? root.imageText : "—" }
+        DetailInfoRow { label: qsTr("Digest"); value: String(root.detail.Image || "—") }
+        DetailInfoRow { label: qsTr("Entrypoint"); value: root.entrypointText }
+        DetailInfoRow { label: qsTr("Comando"); value: root.commandText }
+        DetailInfoRow { label: qsTr("Workdir"); value: String(root.config.WorkingDir || "—") }
+        DetailInfoRow { label: qsTr("Usuário"); value: String(root.config.User || "—") }
         DetailInfoRow { label: qsTr("ID"); value: root.containerId }
 
         DetailSectionTitle {
@@ -64,7 +64,7 @@ ScrollView {
         Repeater {
             model: root.portLines
             delegate: DetailInfoRow {
-                label: qsTr("PORTA")
+                label: qsTr("Porta")
                 value: modelData
             }
         }

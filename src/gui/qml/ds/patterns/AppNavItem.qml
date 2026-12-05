@@ -24,6 +24,7 @@ ItemDelegate {
     hoverEnabled: true
     Accessible.role: Accessible.Button
     Accessible.name: label
+    Accessible.selected: root.current
 
     background: Rectangle {
         radius: Theme.radiusSm
@@ -32,6 +33,8 @@ ItemDelegate {
                : root.hovered
                  ? Qt.rgba(Theme.textPrimary.r, Theme.textPrimary.g, Theme.textPrimary.b, 0.05)
                  : "transparent"
+
+        FocusRing { focused: root.activeFocus }
     }
 
     contentItem: RowLayout {

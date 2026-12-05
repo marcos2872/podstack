@@ -124,12 +124,12 @@ ColumnLayout {
         }
 
         AppButton {
-            text: qsTr("Reset")
+            text: qsTr("Redefinir")
             variant: "danger"
             visible: backend.k8s.enabled
             enabled: !backend.k8s.jobActive
             onClicked: page.openClusterAction("reset")
-            Accessible.name: qsTr("Resetar cluster Kubernetes")
+            Accessible.name: qsTr("Redefinir cluster Kubernetes")
         }
 
         AppButton {

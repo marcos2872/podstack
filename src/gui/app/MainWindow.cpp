@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "gui/app/MainWindow.h"
 
+#include "gui/app/AppPalette.h"
 #include "gui/app/SingleInstance.h"
 #include "gui/app/UiState.h"
 #include "gui/app/notifications/Notifications.h"
@@ -111,6 +112,10 @@ void MainWindow::loadMainQml()
     m_quickWidget->setSource(QUrl(QStringLiteral("qrc:/qt/qml/PodStack/Main.qml")));
 #endif
     setCentralWidget(m_quickWidget);
+
+    // A decoração, o dock do terminal e os diálogos nativos seguem a paleta do
+    // Qt; resolvê-la aqui evita a moldura clara antes do QML montar o tema.
+    applyQtTheme(resolveInitialDarkTheme());
 }
 
 void MainWindow::createTerminalDock()
@@ -218,6 +223,16 @@ void MainWindow::openSection(const QString &section)
 void MainWindow::hideToTray()
 {
     hide();
+}
+
+void MainWindow::applyQtTheme(bool dark)
+{
+    const QPalette pal = buildAppPalette(dark);
+    qApp->setPalette(pal);
+    if (m_quickWidget) {
+        m_quickWidget->setClearColor(pal.color(QPalette::Window));
+    }
+    qCDebug(lcGui) << "paleta do Qt:" << (dark ? "escura" : "clara");
 }
 
 ContainerDetailDialog *MainWindow::ensureDetailDialog()

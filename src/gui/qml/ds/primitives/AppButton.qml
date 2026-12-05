@@ -128,5 +128,10 @@ Button {
         border.color: control.variant === "danger" ? Qt.rgba(Theme.danger.r, Theme.danger.g,
                                                              Theme.danger.b, 0.35)
                                                    : Theme.border
+
+        FocusRing {
+            focused: control.activeFocus
+            radiusBase: control.compact ? Theme.radiusXs : Theme.radiusSm
+        }
     }
 }

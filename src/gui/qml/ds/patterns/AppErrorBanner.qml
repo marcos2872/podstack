@@ -16,7 +16,7 @@ Rectangle {
     readonly property color toneSoft: tone === "warning" ? Theme.warningSoft : Theme.dangerSoft
     signal actionClicked()
 
-    implicitHeight: 40
+    implicitHeight: Math.max(40, bannerRow.implicitHeight + 2 * Theme.spacingSm)
     radius: Theme.radiusSm
     color: root.toneSoft
     border.width: 1
@@ -24,6 +24,8 @@ Rectangle {
     visible: message.length > 0
 
     RowLayout {
+        id: bannerRow
+
         anchors.fill: parent
         anchors.leftMargin: Theme.spacingMd
         anchors.rightMargin: Theme.spacingSm
@@ -41,6 +43,9 @@ Rectangle {
             color: root.toneColor
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontBody
+            // Erro elidido em uma linha escondia o motivo da falha.
+            wrapMode: Text.WordWrap
+            maximumLineCount: 3
             elide: Text.ElideRight
         }
 

@@ -2,6 +2,7 @@
 # GUI: shell Qt Widgets + backend + módulo QML
 # ---------------------------------------------------------------------------
 add_library(podstack_gui_lib STATIC
+    app/AppPalette.cpp
     app/Autostart.cpp
     app/Feedback.cpp
     app/MainWindow.cpp
