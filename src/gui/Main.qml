@@ -601,6 +601,9 @@ Rectangle {
                         onExpandRequested: function(id) {
                             appWindow.openContainerDetail(id)
                         }
+                        onDetailTabRequested: function(id, tab) {
+                            appWindow.openContainerDetailTab(id, tab)
+                        }
                     }
                 }
 
@@ -899,6 +902,7 @@ Rectangle {
         sequences: [ "Ctrl+Shift+L" ]
         enabled: !setupWindow.visible && window.section === "containers"
                  && containersPage.currentId.length > 0
+        // 1 = aba Logs do detalhe (ContainerDetail.qml: logsTabIndex).
         onActivated: appWindow.openContainerDetailTab(containersPage.currentId, 1)
     }
 
@@ -907,7 +911,8 @@ Rectangle {
         sequences: [ "Ctrl+Shift+T" ]
         enabled: !setupWindow.visible && window.section === "containers"
                  && containersPage.currentId.length > 0
-        onActivated: appWindow.openContainerDetailTab(containersPage.currentId, 7)
+        // 8 = aba Terminal (ContainerDetail.qml: terminalTabIndex).
+        onActivated: appWindow.openContainerDetailTab(containersPage.currentId, 8)
     }
 
     Shortcut {

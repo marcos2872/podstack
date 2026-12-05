@@ -142,7 +142,7 @@ Abas por tipo (estado do M4 após o redesenho do detalhe):
 |---|---|---|---|---|---|
 | **Info** | ✅ card lateral | ✅ | planejado | planejado | nome, imagem, portas, estado, health, ações |
 | **Logs** | ✅ overlay (Detalhes) | ✅ | — | — | container: streaming/follow; machine: one-shot + Atualizar |
-| **Stats** | ✅ overlay (Visão geral) | ✅ | — | — | CPU, memória, rede, disco/PIDs + gráfico; machine via SSH (2 s) |
+| **Stats** | ✅ overlay (aba Stats) | ✅ | — | — | CPU, memória, rede, disco/PIDs + gráfico; machine via SSH (2 s) |
 | **Files** | ✅ overlay (Detalhes) | planejado | planejado | — | enviar, baixar e navegar via `FilesView` no detalhe; saiu do card lateral |
 | **Terminal** | ✅ aba interna do detalhe | ✅ aba interna do detalhe | — | — | `TerminalView`/QTermWidget em placeholder do QML; **Nova sessão em janela** via `ExternalTerminal` |
 | **Inspect** | ✅ overlay | — | — | — | JSON completo via `containers.inspect` |
@@ -167,7 +167,7 @@ serviço), **CRIADO** e o ID. A remoção em lote (multi-seleção) pede confirm
 Sem lista: a página distingue **Carregando…**, **Nenhum container encontrado** (com o botão
 *Novo container*) e **daemon inacessível**, com *Tentar novamente* e *Reiniciar daemon*.
 
-Ações da GUI no M3: criar container (diálogo), start/stop/restart/pause/unpause/kill/remove, renomear, duplicar, abrir porta, abrir terminal, `Iniciar todos`/`Parar todos`, multi-seleção (`Ctrl`/`Shift` + lote) em Containers, Images, Volumes, Networks, Pods, Compose, Builds e Machines, upload para containers, e Settings dirigido pelo schema (88 chaves, T7-01). O catálogo tem seções navegáveis para Images (pull/importar/tag/untag/prune/remover), Volumes (criar/clone/importar do host/prune/remover), Networks (criar/conectar/desconectar/remover) e Pods (criar/start/stop/restart/remover). **Compose** agrupa projetos por labels, sobe/derruba via provider, abre YAML/diretório e assina logs por serviço ou agregados. **Builds** inicia builds via Libpod (uma ou nenhuma plataforma) ou uma manifest list via CLI do Podman (duas ou mais), exibe as plataformas no diálogo e na coluna `PLATAFORMAS` do catálogo quando há dados, mostra progresso/log (sem steps no fluxo multi-plataforma) e mantém histórico em SQLite. **Machines** (M4) lista NOME/DISTRO/ESTADO/SSH, mostra Info (incluindo os mounts virtiofs source → target e o toggle **Encaminhar SSH agent** com aviso de segurança), Logs do `console.log` (com seleção de texto, copiar e horário da captura) e Stats (cards e sparklines de CPU, RAM, disco, rede e I/O) e permite criar (com senha opcional só em hash, mounts `origem:destino[:ro]` e o checkbox **Modo isolado**, que desabilita mounts/agent e força a rede restrita), importar/exportar `.tar.zst` (com progresso e cancelamento), start/stop/restart, expandir o detalhe em overlay, abrir SSH na aba Terminal desse detalhe (com `-A` quando o agent está encaminhado), gerenciar arquivos na aba Files (listar, baixar para `~/Downloads` e enviar), gerenciar snapshots do disco (criar/restaurar/remover com confirmação) e excluir com confirmação. **Eventos globais** aparecem como toasts no topo. A barra de status mostra a conexão com o daemon, contagens de containers/imagens/volumes/machines e a licença. Services e Devices permanecem desabilitados até os marcos seguintes.
+Ações da GUI no M3: criar container (diálogo), start/stop/restart/pause/unpause/kill/remove, renomear, duplicar, abrir porta, abrir terminal, `Iniciar todos`/`Parar todos`, ações por projeto (parar/reiniciar/remover o grupo) e logs/stats do container selecionado no inspetor, multi-seleção (`Ctrl`/`Shift` + lote) em Images, Volumes, Networks, Pods, Compose, Builds e Machines, upload para containers, e Settings dirigido pelo schema (88 chaves, T7-01). O catálogo tem seções navegáveis para Images (pull/importar/tag/untag/prune/remover), Volumes (criar/clone/importar do host/prune/remover), Networks (criar/conectar/desconectar/remover) e Pods (criar/start/stop/restart/remover). **Compose** agrupa projetos por labels, sobe/derruba via provider, abre YAML/diretório e assina logs por serviço ou agregados. **Builds** inicia builds via Libpod (uma ou nenhuma plataforma) ou uma manifest list via CLI do Podman (duas ou mais), exibe as plataformas no diálogo e na coluna `PLATAFORMAS` do catálogo quando há dados, mostra progresso/log (sem steps no fluxo multi-plataforma) e mantém histórico em SQLite. **Machines** (M4) lista NOME/DISTRO/ESTADO/SSH, mostra Info (incluindo os mounts virtiofs source → target e o toggle **Encaminhar SSH agent** com aviso de segurança), Logs do `console.log` (com seleção de texto, copiar e horário da captura) e Stats (cards e sparklines de CPU, RAM, disco, rede e I/O) e permite criar (com senha opcional só em hash, mounts `origem:destino[:ro]` e o checkbox **Modo isolado**, que desabilita mounts/agent e força a rede restrita), importar/exportar `.tar.zst` (com progresso e cancelamento), start/stop/restart, expandir o detalhe em overlay, abrir SSH na aba Terminal desse detalhe (com `-A` quando o agent está encaminhado), gerenciar arquivos na aba Files (listar, baixar para `~/Downloads` e enviar), gerenciar snapshots do disco (criar/restaurar/remover com confirmação) e excluir com confirmação. **Eventos globais** aparecem como toasts no topo. A barra de status mostra a conexão com o daemon, contagens de containers/imagens/volumes/machines e a licença. Services e Devices permanecem desabilitados até os marcos seguintes.
 
 ### 5.1 Info
 
@@ -263,11 +263,15 @@ Ações da GUI no M3: criar container (diálogo), start/stop/restart/pause/unpau
   externo** do `TerminalView` continua no dock e na `TerminalWindow`.
 - Cabeçalho do detalhe: nome, status, imagem, start/stop/restart, remover com
   confirmação e **x** para fechar. O terminal não fica mais no cabeçalho.
-- Abas de Detalhes (9):
+  O inspetor lateral tem atalhos **Logs** e **Stats** que abrem este detalhe já na
+  aba correspondente.
+- Abas de Detalhes (10):
   - **Visão geral** — cards de CPU, RAM (usado/total), rede ↓/↑ e disco R/W com sparklines
     de 60 amostras; stats em stream próprio (`containerDetailStats`), ~1 s.
   - **Logs** — `LogsView` em `TextArea` único (seleção multi-linha, Ctrl+C, Copiar, busca,
     wrap, timestamps, seguir e limpar) alimentado por `containerDetailLogLines`.
+  - **Stats** — os mesmos cards de CPU, RAM, rede ↓/↑ e disco R/W em uma coluna
+    (gráficos empilhados), com aviso de amostras ausentes e do erro do stream.
   - **Info** — estado, PID/exit, health, criado/iniciado, restart policy, imagem/digest,
     entrypoint/comando, workdir, usuário, portas publicadas e labels.
   - **Ambiente** — todas as `Config.Env` (`KEY=VALUE`); chaves com token/password/secret/

@@ -29,6 +29,7 @@ Item {
     property var removeProjectIds: []
 
     signal expandRequested(string id)
+    signal detailTabRequested(string id, int tab)
 
     readonly property int containerCount: allItems.length
     readonly property int runningCount: {
@@ -871,38 +872,6 @@ Item {
                                         size: 14
                                         Layout.alignment: Qt.AlignVCenter
                                     }
-
-                                    RowLayout {
-                                        spacing: 4
-                                        // Ações da linha aparecem no hover, na
-                                        // seleção e na linha atual: antes só no
-                                        // hover, o que as tirava do foco por
-                                        // teclado.
-                                        visible: containerRow.hovered
-                                                 || containersPage.selectedIds[modelData.id]
-                                                 || index === containerList.currentIndex
-
-                                        AppButton {
-                                            size: "sm"
-                                            variant: "ghost"
-                                            iconName: modelData.state === "running" ? "stop" : "play"
-                                            enabled: !containersPage.isBusy(modelData.id)
-                                            onClicked: backend.containers.lifecycle(
-                                                           modelData.state === "running" ? "stop" : "start",
-                                                           modelData.id)
-                                            Accessible.name: modelData.state === "running"
-                                                             ? qsTr("Parar") : qsTr("Iniciar")
-                                        }
-
-                                        AppButton {
-                                            size: "sm"
-                                            variant: "ghost"
-                                            iconName: "rotate"
-                                            enabled: !containersPage.isBusy(modelData.id)
-                                            onClicked: backend.containers.lifecycle("restart", modelData.id)
-                                            Accessible.name: qsTr("Reiniciar")
-                                        }
-                                    }
                                 }
                             }
                             }
@@ -951,6 +920,9 @@ Item {
                 selected: containersPage.currentItem()
                 onExpandRequested: function(id) {
                     containersPage.expandRequested(id)
+                }
+                onTabRequested: function(id, tab) {
+                    containersPage.detailTabRequested(id, tab)
                 }
             }
         }

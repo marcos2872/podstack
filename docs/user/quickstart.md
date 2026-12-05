@@ -40,8 +40,8 @@ Agora crie o container:
 4. Clique em **Criar e iniciar**.
 
 A criação usa a imagem local; se ela não existir, o Podman retorna um erro. O container aparece na
-lista com o estado `running`; o painel de detalhe abre as abas **Visão geral**, **Logs**, **Info**,
-**Ambiente**, **Redes**, **Volumes**, **Arquivos**, **Terminal** e **Inspect**.
+lista com o estado `running`; o painel de detalhe abre as abas **Visão geral**, **Logs**, **Stats**,
+**Info**, **Ambiente**, **Redes**, **Volumes**, **Arquivos**, **Terminal** e **Inspect**.
 
 Pelo CLI, o pull equivalente é:
 
@@ -75,9 +75,11 @@ use a label `dev.podstack.http-port` no container (por exemplo, `3000` ou `8080`
 
 ## 4. Logs, terminal e arquivos
 
-Na GUI, selecione o container e use as abas:
+Na GUI, selecione o container e use as abas (o inspetor lateral tem os botões **Logs** e **Stats**
+que abrem direto na aba):
 
-- **Logs** — stream ao vivo; busca e cópia.
+- **Logs** — stream ao vivo; busca, seguir, wrap e cópia.
+- **Stats** — gráficos de CPU, RAM, rede e disco, um abaixo do outro.
 - **Terminal** — shell dentro do container.
 - **Arquivos** — lista, envio e download de arquivos.
 - **Inspect** — JSON completo do Libpod.

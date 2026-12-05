@@ -9,6 +9,8 @@ Rectangle {
     property var selected: null
 
     signal expandRequested(string id)
+    /// Abre o detalhe expandido numa aba específica (1 = logs, 2 = stats).
+    signal tabRequested(string id, int tab)
 
     color: Theme.bgSurface
     radius: Theme.radiusLg
@@ -186,6 +188,22 @@ Rectangle {
                     size: "sm"
                     onClicked: inspector.expandRequested(inspector.selected.id)
                     Accessible.name: qsTr("Expandir detalhe do container")
+                }
+
+                AppButton {
+                    iconName: "file"
+                    size: "sm"
+                    tooltip: qsTr("Logs")
+                    onClicked: inspector.tabRequested(inspector.selected.id, 1)
+                    Accessible.name: qsTr("Logs do container")
+                }
+
+                AppButton {
+                    iconName: "activity"
+                    size: "sm"
+                    tooltip: qsTr("Stats")
+                    onClicked: inspector.tabRequested(inspector.selected.id, 2)
+                    Accessible.name: qsTr("Stats do container")
                 }
 
                 Item { Layout.fillWidth: true }

@@ -14,8 +14,16 @@ versionamento segue [SemVer](https://semver.org/lang/pt-BR/).
   inclusive os que estão parados; containers sem projeto ficam no grupo “Sem projeto”. O cabeçalho
   concentra as ações do grupo — iniciar/parar, reiniciar e remover o projeto inteiro (com
   confirmação, mostrando progresso no cabeçalho e em cada container enquanto o lote roda) —, que
-  substituem os botões de lote da seleção no topo da lista. As ações por
-  container continuam na linha (hover) e no inspetor.
+  substituem os botões de lote da seleção no topo da lista.
+- **Logs e Stats no inspetor:** o card lateral do container ganhou os botões **Logs** e **Stats**,
+  que abrem o detalhe expandido já na aba certa. A aba **Stats** (nova) empilha os quatro gráficos
+  de CPU, RAM, rede ↓/↑ e disco R/W, um abaixo do outro.
+
+### Alterado
+
+- **Containers: as ações saíram da linha.** Iniciar/parar e reiniciar por container ficam no
+  cabeçalho do inspetor (além das ações do projeto, no cabeçalho do grupo); a linha mostra só
+  estado, imagem, portas e idade, com o spinner quando há ação do grupo em andamento.
 
 ### Corrigido
 

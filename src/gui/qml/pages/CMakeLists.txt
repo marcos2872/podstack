@@ -15,7 +15,9 @@ qt_add_qml_module(podstack_qml_pages
         containers/detail/DetailSectionTitle.qml
         containers/detail/DetailInfoRow.qml
         containers/detail/DetailMetricCard.qml
+        containers/detail/ContainerMetricsGrid.qml
         containers/detail/OverviewTab.qml
+        containers/detail/StatsTab.qml
         containers/detail/LogsTab.qml
         containers/detail/InfoTab.qml
         containers/detail/EnvironmentTab.qml

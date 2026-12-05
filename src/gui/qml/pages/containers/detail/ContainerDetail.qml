@@ -14,7 +14,12 @@ Rectangle {
     color: Theme.bgBase
     clip: true
 
-    readonly property int terminalTabIndex: 7
+    // Abas do detalhe, na ordem do `AppTabs`/`StackLayout` abaixo. Main.qml
+    // abre direto em Logs/Stats/Terminal pelos atalhos e pelos botões do inspetor.
+    readonly property int logsTabIndex: 1
+    readonly property int statsTabIndex: 2
+    readonly property int filesTabIndex: 7
+    readonly property int terminalTabIndex: 8
 
     property string containerId: ""
     property int tabIndex: 0
@@ -210,7 +215,7 @@ Rectangle {
     }
 
     onTabIndexChanged: {
-        if (root.tabIndex === 6 && root.containerId.length > 0) {
+        if (root.tabIndex === root.filesTabIndex && root.containerId.length > 0) {
             backend.containers.listFiles(root.containerId, "/")
         }
         if (root.containerId.length > 0) {
@@ -443,9 +448,9 @@ Rectangle {
             Layout.leftMargin: 20
             Layout.rightMargin: 20
             Layout.topMargin: 10
-            model: [qsTr("Visão geral"), qsTr("Logs"), qsTr("Informações"), qsTr("Ambiente"),
-                    qsTr("Redes"), qsTr("Volumes"), qsTr("Arquivos"), qsTr("Terminal"),
-                    qsTr("Inspect")]
+            model: [qsTr("Visão geral"), qsTr("Logs"), qsTr("Stats"), qsTr("Informações"),
+                    qsTr("Ambiente"), qsTr("Redes"), qsTr("Volumes"), qsTr("Arquivos"),
+                    qsTr("Terminal"), qsTr("Inspect")]
             currentIndex: root.tabIndex
             onActivated: function(index) { root.tabIndex = index }
         }
@@ -506,6 +511,8 @@ Rectangle {
             }
 
             LogsTab {}
+
+            StatsTab {}
 
             InfoTab {
                 infoFields: root.infoFields
