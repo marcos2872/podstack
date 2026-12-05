@@ -282,7 +282,7 @@ QVariantMap HelperService::result(bool ok, const QString &message)
 }
 
 bool HelperService::installedPackages(const QStringList &packages, QStringList *installed,
-                                       QString *error)
+                                      QString *error)
 {
     if (installed) {
         installed->clear();

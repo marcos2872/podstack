@@ -422,8 +422,7 @@ void SetupTest::helperRejectsCallerPidItCannotVerify()
     // /proc que o processo existe e pertence ao UID do remetente. Sem isso,
     // qualquer processo faria o polkit autorizar a sessão de outro usuário
     // (ameaça T15 em docs/engineering/security.md).
-    const uint ownUid =
-        ::geteuid() != 0 ? static_cast<uint>(::geteuid()) : static_cast<uint>(1001);
+    const uint ownUid = ::geteuid() != 0 ? static_cast<uint>(::geteuid()) : static_cast<uint>(1001);
     const uint ownPid = static_cast<uint>(QCoreApplication::applicationPid());
     QString error;
     uint pid = 0;

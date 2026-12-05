@@ -98,7 +98,7 @@ private:
     /// Consulta distro-aware (rpm/dpkg-query/pacman). Retorna false e preenche
     /// `error` se a ferramenta não existir ou falhar; pacote ausente não é erro.
     static bool installedPackages(const QStringList &packages, QStringList *installed,
-                                   QString *error);
+                                  QString *error);
 
     std::unique_ptr<UpdateService> m_updateService;
 };
