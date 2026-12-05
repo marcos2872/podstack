@@ -94,7 +94,7 @@ void SystemController::onLogsFinished()
         HelperClient helper;
         QVariantMap reply;
         QString helperError;
-        if (helper.callMap(QStringLiteral("GetLogs"), {}, &reply, &helperError, 60000)) {
+        if (helper.callMap(QStringLiteral("GetLogs"), {QString()}, &reply, &helperError, 60000)) {
             for (const QVariant &rawValue : reply.value(QStringLiteral("lines")).toList()) {
                 const QString raw = rawValue.toString();
                 const QJsonObject object = QJsonDocument::fromJson(raw.toUtf8()).object();

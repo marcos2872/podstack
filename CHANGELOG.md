@@ -5,6 +5,17 @@ Todas as mudanças relevantes deste projeto são documentadas neste arquivo.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o
 versionamento segue [SemVer](https://semver.org/lang/pt-BR/).
 
+## [Não lançado]
+
+### Corrigido
+
+- **Logs do helper não apareciam em `podstack system logs` nem em `podstack report
+  --include-logs`:** GUI, CLI e o relatório chamavam `GetLogs` sem o `jobId`, e o D-Bus casa a
+  assinatura exata — a chamada não chegava ao método. Pior, o daemon anexa o PID do cliente no fim
+  da lista, então o relatório mandava o PID no lugar do `jobId`, pedia autorização de admin no
+  polkit e falhava com "jobId inválido". Agora a chamada passa `jobId` vazio (todos os jobs do uid),
+  como descrito em `docs/engineering/security.md`, e os logs do helper voltam a aparecer.
+
 ## [0.1.7] - 2026-11-18
 
 ### Corrigido
