@@ -2,6 +2,7 @@
 #include "MockPodmanServer.h"
 #include "UpdateTestUtils.h"
 
+#include "core/helper/HelperClient.h"
 #include "machines/model/MachineStore.h"
 
 #include <QCoreApplication>
@@ -2325,9 +2326,16 @@ void CliTest::reportCommand()
                  .isEmpty());
     QVERIFY(document.object().value(QStringLiteral("settings")).isObject());
 
-    result = run({QStringLiteral("report"), QStringLiteral("--include-logs")}, env);
-    QCOMPARE(result.code, 0);
-    QVERIFY(result.out.contains(QStringLiteral("Relatório PodStack")));
+    // `--include-logs` lê os logs root via helper (`GetLogs`, `auth_admin` no
+    // polkit): numa máquina com o helper instalado isso espera autenticação e
+    // não termina num teste sem agente. O CI, que não tem helper, cobre o caso.
+    if (PodStack::HelperClient().available()) {
+        qInfo("helper instalado: `report --include-logs` fica para execução manual");
+    } else {
+        result = run({QStringLiteral("report"), QStringLiteral("--include-logs")}, env);
+        QCOMPARE(result.code, 0);
+        QVERIFY(result.out.contains(QStringLiteral("Relatório PodStack")));
+    }
 
     result = run({QStringLiteral("report"), QStringLiteral("--bogus")}, env);
     QVERIFY(result.code != 0);
