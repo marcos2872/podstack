@@ -42,13 +42,6 @@ class HelperClient {
 public:
     bool available() const;
 
-    /// PID do processo interativo (a GUI) que pediu a ação, quando quem chama o
-    /// helper é o daemon. Zero significa "use o remetente D-Bus" — correto para
-    /// chamadas feitas de dentro da sessão. O helper revalida que o PID
-    /// pertence ao mesmo UID do remetente.
-    void setCallerPid(uint pid) { m_callerPid = pid; }
-    uint callerPid() const { return m_callerPid != 0 ? m_callerPid : helperCallerPid(); }
-
     /// Chama um método do helper e devolve `true` apenas quando `{ok:true}`.
     ///
     /// `error` recebe a mensagem devolvida pelo helper ou pelo barramento.
@@ -58,9 +51,6 @@ public:
     /// Igual a `call`, mas devolve o mapa completo (jobId, estado, etc.).
     bool callMap(const QString &method, const QVariantList &arguments, QVariantMap *reply,
                  QString *error = nullptr, int timeoutMs = 120000) const;
-
-private:
-    uint m_callerPid = 0;
 };
 
 } // namespace PodStack
