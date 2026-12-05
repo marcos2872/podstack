@@ -29,6 +29,8 @@
 #include <QTest>
 #include <QThreadPool>
 
+#include <unistd.h>
+
 #include "MockPodmanServer.h"
 
 namespace {
@@ -213,6 +215,7 @@ private slots:
     void helperForwardsCallerPidToPolkit();
     void helperCallerPidScopeIsScoped();
     void helperAcceptsCallsWithAndWithoutPid();
+    void helperRejectsCallerPidItCannotVerify();
     void firewallAvailablePrefersFirewalld();
     void firewallOpensAndClosesWithFirewalld();
     void firewallUsesUfw();
@@ -377,9 +380,9 @@ void SetupTest::demarshalsHelperReply()
 void SetupTest::helperAcceptsCallsWithAndWithoutPid()
 {
     // A GUI e a CLI leem os logs do helper chamando `GetLogs(jobId)` direto,
-    // sem PID; o daemon passou a chamar `GetLogs(jobId, callerPid)`. As duas
-    // formas precisam continuar válidas no barramento — o slot tem argumento
-    // com valor padrão, e o QDBus precisa aceitar a chamada sem ele.
+    // sem PID; o daemon chama `GetLogs(jobId, callerPid)`. As duas formas
+    // precisam continuar válidas no barramento — o slot tem argumento com valor
+    // padrão, e o QDBus precisa aceitar a chamada sem ele.
     QDBusConnection bus = QDBusConnection::sessionBus();
     if (!bus.isConnected()) {
         QSKIP("Barramento de sessão indisponível");
@@ -411,6 +414,44 @@ void SetupTest::helperAcceptsCallsWithAndWithoutPid()
                        QVariant::fromValue<uint>(QCoreApplication::applicationPid()));
     QCOMPARE(twoArguments.type(), QDBusMessage::ReplyMessage);
     QVERIFY(!twoArguments.errorMessage().contains(QStringLiteral("argument")));
+}
+
+void SetupTest::helperRejectsCallerPidItCannotVerify()
+{
+    // O helper confia no PID repassado pelo daemon, mas só depois de conferir em
+    // /proc que o processo existe e pertence ao UID do remetente. Sem isso,
+    // qualquer processo faria o polkit autorizar a sessão de outro usuário
+    // (ameaça T15 em docs/engineering/security.md).
+    const uint ownUid =
+        ::geteuid() != 0 ? static_cast<uint>(::geteuid()) : static_cast<uint>(1001);
+    const uint ownPid = static_cast<uint>(QCoreApplication::applicationPid());
+    QString error;
+    uint pid = 0;
+
+    // Sem PID informado, o subject é o próprio remetente D-Bus.
+    QVERIFY(PodStack::resolveAuthorizationPid(0, 4242, ownUid, &pid, &error));
+    QCOMPARE(pid, 4242u);
+
+    // PID igual ao do remetente: idem, sem ler /proc.
+    QVERIFY(PodStack::resolveAuthorizationPid(4242, 4242, ownUid, &pid, &error));
+    QCOMPARE(pid, 4242u);
+
+    // PID real do mesmo usuário (a GUI): aceito. Rodando como root todo processo
+    // tem uid 0 e o guard de uid recusa, então esse caso só vale fora do root.
+    if (::geteuid() != 0) {
+        QVERIFY(PodStack::resolveAuthorizationPid(ownPid, 4242, ownUid, &pid, &error));
+        QCOMPARE(pid, ownPid);
+    }
+
+    // PID de outro usuário (1 é do root): recusado, sem cair para o remetente.
+    error.clear();
+    QVERIFY(!PodStack::resolveAuthorizationPid(1, 4242, ownUid, &pid, &error));
+    QVERIFY2(error.contains(QStringLiteral("não pertence ao chamador")), qPrintable(error));
+
+    // PID que não existe mais: recusado.
+    error.clear();
+    QVERIFY(!PodStack::resolveAuthorizationPid(4000000000u, 4242, ownUid, &pid, &error));
+    QVERIFY2(error.contains(QStringLiteral("não existe mais")), qPrintable(error));
 }
 
 void SetupTest::polkitRequestSignature()
@@ -447,11 +488,6 @@ void SetupTest::helperCallerPidScopeIsScoped()
     {
         const PodStack::HelperCallerScope scope(4242);
         QCOMPARE(PodStack::helperCallerPid(), 4242u);
-        PodStack::HelperClient client;
-        QCOMPARE(client.callerPid(), 4242u);
-        // Um PID explícito no cliente vence o escopo da thread.
-        client.setCallerPid(777);
-        QCOMPARE(client.callerPid(), 777u);
     }
     QCOMPARE(PodStack::helperCallerPid(), 0u);
 }
