@@ -308,11 +308,9 @@ Item {
                 }
 
                 Text {
-                    text: containersPage.containerCount + qsTr(" containers · ")
-                          + "<font color=\"" + Theme.success + "\">"
-                          + containersPage.runningCount + qsTr(" em execução</font> · ")
-                          + containersPage.stoppedCount + qsTr(" parados")
-                    textFormat: Text.StyledText
+                    text: containersPage.containerCount
+                          + (containersPage.containerCount === 1 ? qsTr(" container")
+                                                                 : qsTr(" containers"))
                     color: Theme.textTertiary
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontBody
@@ -329,17 +327,18 @@ Item {
             }
 
             AppButton {
-                text: containersPage.compact ? "" : qsTr("Start all")
+                text: containersPage.compact ? "" : qsTr("Iniciar todos")
                 iconName: "play"
                 onClicked: backend.containers.batchAll("start")
-                Accessible.name: qsTr("Start all")
+                Accessible.name: qsTr("Iniciar todos")
             }
 
             AppButton {
-                text: containersPage.compact ? "" : qsTr("Stop all")
+                text: containersPage.compact ? "" : qsTr("Parar todos")
                 iconName: "stop"
-                onClicked: backend.containers.batchAll("stop")
-                Accessible.name: qsTr("Stop all")
+                enabled: containersPage.runningCount > 0
+                onClicked: stopAllDialog.open()
+                Accessible.name: qsTr("Parar todos")
             }
 
             AppButton {
@@ -417,17 +416,29 @@ Item {
             }
         }
 
-        // Lista + inspector
-        RowLayout {
+        // Lista + inspector: o divisor é arrastável (antes a largura era fixa).
+        SplitView {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            spacing: containersPage.compact ? 12 : 16
+            spacing: 0
+
+            handle: Item {
+                implicitWidth: containersPage.compact ? 12 : 16
+
+                Rectangle {
+                    anchors.centerIn: parent
+                    width: 1
+                    height: parent.height - 24
+                    color: SplitHandle.hovered || SplitHandle.pressed ? Theme.borderStrong
+                                                                   : Theme.border
+                }
+            }
 
             Rectangle {
                 id: listPanel
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                Layout.minimumWidth: containersPage.compact ? 278 : 380
+                SplitView.fillWidth: true
+                SplitView.fillHeight: true
+                SplitView.minimumWidth: containersPage.compact ? 278 : 380
                 color: Theme.bgSurface
                 radius: Theme.radiusLg
                 border.width: 1
@@ -437,7 +448,8 @@ Item {
                     anchors.fill: parent
                     spacing: 0
 
-                    // Cabeçalho do painel
+                    // Cabeçalho do painel: as ações em lote. O título e as
+                    // contagens já estão no H1 e nas abas acima.
                     RowLayout {
                         Layout.fillWidth: true
                         Layout.preferredHeight: 44
@@ -445,26 +457,13 @@ Item {
                         Layout.rightMargin: 14
                         spacing: 10
 
-                        Text {
-                            text: qsTr("Containers")
-                            color: Theme.textPrimary
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.fontBody
-                            font.weight: Font.DemiBold
-                        }
-
-                        Text {
-                            text: qsTr("ordem do engine")
-                            color: Theme.textTertiary
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.fontMeta
-                        }
-
                         Item { Layout.fillWidth: true }
 
                         Text {
                             visible: containersPage.selectedCount > 0 && listPanel.width > 560
-                            text: containersPage.selectedCount + qsTr(" selecionados")
+                            text: containersPage.selectedCount
+                                  + (containersPage.selectedCount === 1 ? qsTr(" selecionado")
+                                                                       : qsTr(" selecionados"))
                             color: Theme.indigo400
                             font.family: Theme.fontFamily
                             font.pixelSize: Theme.fontMeta
@@ -631,19 +630,19 @@ Item {
 
                                         AppBadge {
                                             visible: modelData.health === "healthy"
-                                            text: qsTr("healthy")
+                                            text: qsTr("saudável")
                                             tone: "success"
                                         }
 
                                         AppBadge {
                                             visible: modelData.health === "unhealthy"
-                                            text: qsTr("unhealthy")
+                                            text: qsTr("não saudável")
                                             tone: "danger"
                                         }
 
                                         AppBadge {
                                             visible: modelData.health === "starting"
-                                            text: qsTr("starting")
+                                            text: qsTr("iniciando")
                                             tone: "warning"
                                         }
                                     }
@@ -668,8 +667,11 @@ Item {
                                     spacing: 7
 
                                     Text {
-                                        text: (modelData.status || "").length > 0
-                                              ? modelData.status : modelData.state
+                                        text: Theme.stateLabel(modelData.state)
+                                        ToolTip.visible: containerRow.hovered
+                                                         && (modelData.status || "").length > 0
+                                        ToolTip.text: modelData.status
+                                        ToolTip.delay: 700
                                         color: modelData.state === "running"
                                                ? (modelData.health === "unhealthy" ? Theme.danger
                                                   : modelData.health === "starting" ? Theme.warning
@@ -755,8 +757,8 @@ Item {
             }
 
             AppInspector {
-                Layout.preferredWidth: containersPage.compact ? 320 : 480
-                Layout.minimumWidth: containersPage.compact ? 280 : 360
+                SplitView.preferredWidth: containersPage.compact ? 320 : 480
+                SplitView.minimumWidth: containersPage.compact ? 280 : 360
                 Layout.fillHeight: true
                 selected: containerList.currentIndex >= 0
                           && containerList.currentIndex < containersPage.visibleItems.length
@@ -853,7 +855,10 @@ Item {
         }
         contentItem: Text {
             Layout.fillWidth: true
-            text: qsTr("%1 container(s) serão removidos permanentemente.").arg(containersPage.selectedCount)
+            text: containersPage.selectedCount === 1
+                  ? qsTr("1 container será removido permanentemente.")
+                  : qsTr("%1 containers serão removidos permanentemente.")
+                        .arg(containersPage.selectedCount)
             color: Theme.textPrimary
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontBody
@@ -875,6 +880,50 @@ Item {
                 enabled: !batchRemoveDialog.busy
                 onClicked: batchRemoveDialog.runAction(function() {
                     backend.containers.batchIds(Object.keys(containersPage.selectedIds), "remove")
+                }, "containers.batch")
+            }
+        }
+    }
+
+    AppModal {
+        id: stopAllDialog
+        title: qsTr("Parar todos os containers?")
+        modal: true
+        width: 440
+        anchors.centerIn: parent
+        actionController: backend.containers
+        background: Rectangle {
+            color: Theme.bgSurface
+            radius: Theme.radiusLg
+            border.width: 1
+            border.color: Theme.border
+        }
+        contentItem: Text {
+            Layout.fillWidth: true
+            text: containersPage.runningCount === 1
+                  ? qsTr("1 container será parado.")
+                  : qsTr("%1 containers serão parados.").arg(containersPage.runningCount)
+            color: Theme.textPrimary
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontBody
+            wrapMode: Text.WordWrap
+        }
+        footer: AppFooter {
+            Item { Layout.fillWidth: true }
+            AppButton {
+                text: qsTr("Cancelar")
+                variant: "secondary"
+                enabled: !stopAllDialog.busy
+                onClicked: stopAllDialog.close()
+            }
+            AppButton {
+                text: qsTr("Parar")
+                variant: "danger"
+                busy: stopAllDialog.busy
+                busyText: qsTr("Parando…")
+                enabled: !stopAllDialog.busy
+                onClicked: stopAllDialog.runAction(function() {
+                    backend.containers.batchAll("stop")
                 }, "containers.batch")
             }
         }
@@ -987,7 +1036,7 @@ Item {
                             currentIndex: 0
                         }
 
-                        Text { text: qsTr("Restart"); color: Theme.textSecondary; font.family: Theme.fontFamily; font.pixelSize: Theme.fontMeta }
+                        Text { text: qsTr("Reinício"); color: Theme.textSecondary; font.family: Theme.fontFamily; font.pixelSize: Theme.fontMeta }
                         AppSelect {
                             id: createRestart
                             Layout.fillWidth: true

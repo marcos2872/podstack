@@ -12,6 +12,8 @@ qt_add_qml_module(podstack_qml_design
     QML_FILES
         Theme.qml
         primitives/AppButton.qml
+        primitives/AppMenu.qml
+        primitives/FocusRing.qml
         primitives/AppText.qml
         primitives/AppIcon.qml
         primitives/AppBadge.qml
@@ -25,9 +27,6 @@ qt_add_qml_module(podstack_qml_design
         primitives/AppTabs.qml
         primitives/AppConfirmDialog.qml
         primitives/AppSpinner.qml
-        primitives/AppTooltip.qml
-        primitives/AppSwitch.qml
-        primitives/AppIconButton.qml
         primitives/AppSearchField.qml
         patterns/AppViewHeader.qml
         patterns/AppFooter.qml
@@ -38,11 +37,8 @@ qt_add_qml_module(podstack_qml_design
         patterns/AppLogView.qml
         patterns/AppFileList.qml
         patterns/SelectionState.qml
-        patterns/AppEmptyState.qml
         patterns/AppErrorBanner.qml
         patterns/AppScreenState.qml
-        patterns/AppStatCard.qml
-        patterns/AppSection.qml
 )
 
 target_link_libraries(podstack_qml_design PUBLIC Qt6::Qml Qt6::Quick)

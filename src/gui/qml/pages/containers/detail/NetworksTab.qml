@@ -96,10 +96,10 @@ ScrollView {
                     }
 
                     DetailInfoRow { label: qsTr("IP"); value: modelData.ip }
-                    DetailInfoRow { label: qsTr("GATEWAY"); value: modelData.gateway }
+                    DetailInfoRow { label: qsTr("Gateway"); value: modelData.gateway }
                     DetailInfoRow { label: qsTr("MAC"); value: modelData.mac }
-                    DetailInfoRow { label: qsTr("ALIASES"); value: modelData.aliases }
-                    DetailInfoRow { label: qsTr("NETWORK ID"); value: modelData.id }
+                    DetailInfoRow { label: qsTr("Aliases"); value: modelData.aliases }
+                    DetailInfoRow { label: qsTr("ID da rede"); value: modelData.id }
                 }
             }
         }

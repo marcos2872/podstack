@@ -100,16 +100,16 @@ Rectangle {
         return Array.isArray(entrypoint) && entrypoint.length > 0 ? entrypoint.join(" ") : "—"
     }
     readonly property var infoFields: [
-        { label: qsTr("ESTADO"), value: root.stateText.length > 0 ? root.stateText : "—" },
-        { label: qsTr("HEALTH"), value: root.healthText },
+        { label: qsTr("Estado"), value: root.stateText.length > 0 ? root.stateText : "—" },
+        { label: qsTr("Saúde"), value: root.healthText },
         { label: qsTr("PID"), value: String(root.detailState.Pid || "—") },
-        { label: qsTr("EXIT CODE"), value: String(root.detailState.ExitCode !== undefined
+        { label: qsTr("Código de saída"), value: String(root.detailState.ExitCode !== undefined
                                                    ? root.detailState.ExitCode : "—") },
-        { label: qsTr("CRIADO"), value: String(root.detail.Created || root.summary.created || "—") },
-        { label: qsTr("INICIADO"), value: String(root.detailState.StartedAt || "—") },
-        { label: qsTr("FINALIZADO"), value: String(root.detailState.FinishedAt || "—") },
-        { label: qsTr("RESTART"), value: root.restartPolicyText },
-        { label: qsTr("OOM KILLED"), value: root.detailState.OOMKilled === true ? qsTr("sim")
+        { label: qsTr("Criado"), value: Theme.formatTimestamp(root.detail.Created || root.summary.created) },
+        { label: qsTr("Iniciado"), value: Theme.formatTimestamp(root.detailState.StartedAt) },
+        { label: qsTr("Finalizado"), value: Theme.formatTimestamp(root.detailState.FinishedAt) },
+        { label: qsTr("Reinício"), value: root.restartPolicyText },
+        { label: qsTr("Morto por OOM"), value: root.detailState.OOMKilled === true ? qsTr("sim")
                                                                             : qsTr("não") }
     ]
     readonly property var portLines: {
@@ -443,7 +443,7 @@ Rectangle {
             Layout.leftMargin: 20
             Layout.rightMargin: 20
             Layout.topMargin: 10
-            model: [qsTr("Visão geral"), qsTr("Logs"), qsTr("Info"), qsTr("Ambiente"),
+            model: [qsTr("Visão geral"), qsTr("Logs"), qsTr("Informações"), qsTr("Ambiente"),
                     qsTr("Redes"), qsTr("Volumes"), qsTr("Arquivos"), qsTr("Terminal"),
                     qsTr("Inspect")]
             currentIndex: root.tabIndex

@@ -22,15 +22,15 @@ Rectangle {
     readonly property int filesTabIndex: 4
     readonly property var tabs: {
         const items = [
-            { key: "info", label: qsTr("Info") },
+            { key: "info", label: qsTr("Informações") },
             { key: "logs", label: qsTr("Logs") },
-            { key: "stats", label: qsTr("Stats") }
+            { key: "stats", label: qsTr("Uso") }
         ]
         if (root.showTerminalTab) {
             items.push({ key: "terminal", label: qsTr("Terminal") })
         }
         if (root.showFilesTab) {
-            items.push({ key: "files", label: qsTr("Files") })
+            items.push({ key: "files", label: qsTr("Arquivos") })
         }
         return items
     }
@@ -158,28 +158,7 @@ Rectangle {
     }
 
     function stateLabel(state) {
-        if (state === "running") {
-            return qsTr("em execução")
-        }
-        if (state === "starting") {
-            return qsTr("iniciando")
-        }
-        if (state === "stopping") {
-            return qsTr("parando")
-        }
-        if (state === "stopped") {
-            return qsTr("parada")
-        }
-        if (state === "provisioning") {
-            return qsTr("provisionando")
-        }
-        if (state === "deleting" || state === "deleted") {
-            return qsTr("removendo")
-        }
-        if (state === "error") {
-            return qsTr("erro")
-        }
-        return state.length > 0 ? state : qsTr("desconhecida")
+        return Theme.machineStateLabel(state)
     }
 
     function stateTone(state) {
@@ -264,36 +243,27 @@ Rectangle {
             }
         }
 
-        // A barra de ações cresceu com o M4; um RowLayout estourava a largura
-        // do card em janelas estreitas e cortava os botões da direita. O Flow
-        // quebra em quantas linhas forem necessárias.
-        Flow {
+        // Hierarquia: o que se usa toda hora (ciclo de vida, SSH, expandir)
+        // fica exposto; o resto vive no menu. Antes eram 15 botões do mesmo
+        // tamanho, e a ação principal afundava no meio deles.
+        RowLayout {
             Layout.fillWidth: true
             Layout.leftMargin: 14
             Layout.rightMargin: 14
             Layout.bottomMargin: 10
             spacing: 7
-            flow: Flow.LeftToRight
 
             AppButton {
-                text: qsTr("Start")
                 size: "sm"
-                enabled: root.machineId.length > 0 && root.machineState !== "running"
-                         && root.machineState !== "starting"
-                         && !root.machineBusy
+                readonly property bool active: root.machineState === "running"
+                                               || root.machineState === "starting"
+                text: active ? qsTr("Parar") : qsTr("Iniciar")
+                variant: active ? "secondary" : "primary"
+                enabled: root.machineId.length > 0 && !root.machineBusy
+                         && root.machineState !== "provisioning"
+                         && root.machineState !== "deleting"
                          && backend.machines.createActive === false
-                onClicked: backend.machines.lifecycle("start", root.machineId)
-            }
-
-            AppButton {
-                text: qsTr("Stop")
-                size: "sm"
-                enabled: root.machineId.length > 0
-                         && (root.machineState === "running"
-                             || root.machineState === "starting")
-                         && !root.machineBusy
-                         && backend.machines.createActive === false
-                onClicked: backend.machines.lifecycle("stop", root.machineId, false)
+                onClicked: backend.machines.lifecycle(active ? "stop" : "start", root.machineId)
             }
 
             // No card lateral o SSH abre o detalhe da machine já na aba
@@ -303,6 +273,7 @@ Rectangle {
                 text: qsTr("SSH")
                 iconName: "terminal"
                 size: "sm"
+                variant: "primary"
                 enabled: root.machineId.length > 0 && root.machineState === "running"
                          && !root.machineBusy
                 onClicked: root.expandRequested(root.machineId, root.terminalTabIndex)
@@ -318,133 +289,89 @@ Rectangle {
                 Accessible.name: qsTr("Expandir detalhe da machine")
             }
 
-            AppButton {
-                text: qsTr("Restart")
-                size: "sm"
-                enabled: root.machineId.length > 0
-                         && root.machineState !== "provisioning"
-                         && root.machineState !== "deleting"
-                         && !root.machineBusy
-                         && backend.machines.createActive === false
-                onClicked: backend.machines.lifecycle("restart", root.machineId)
-            }
+            Item { Layout.fillWidth: true }
 
             AppButton {
-                visible: root.showPageActions
-                text: qsTr("Exportar")
+                id: moreActionsButton
+                iconName: "more"
                 size: "sm"
+                tooltip: qsTr("Mais ações")
                 enabled: root.machineId.length > 0
-                         && root.machineState !== "provisioning"
-                         && root.machineState !== "deleting"
-                         && backend.machines.createActive === false
-                onClicked: root.exportRequested(root.machineId)
+                onClicked: moreActions.open()
             }
+        }
 
-            AppButton {
-                visible: root.showPageActions
-                text: qsTr("Renomear")
-                size: "sm"
-                enabled: root.machineId.length > 0
-                         && root.machineState !== "provisioning"
-                         && root.machineState !== "deleting"
-                         && backend.machines.createActive === false
-                onClicked: root.renameRequested(root.machineId)
+        AppMenu {
+            id: moreActions
+            parent: moreActionsButton
+            x: parent.width - width
+            y: parent.height + 6
+            onTriggered: function(key) {
+                if (key === "restart") {
+                    backend.machines.lifecycle("restart", root.machineId)
+                } else if (key === "ports") {
+                    root.portsRequested(root.machineId)
+                } else if (key === "serial") {
+                    root.serialRequested(root.machineId)
+                } else if (key === "usb") {
+                    root.usbRequested(root.machineId)
+                } else if (key === "audio") {
+                    backend.machines.setAudio(root.machineId,
+                                              !(root.machine && root.machine.audioEnabled))
+                } else if (key === "resources") {
+                    root.resourcesRequested(root.machineId)
+                } else if (key === "snapshots") {
+                    root.snapshotsRequested(root.machineId)
+                } else if (key === "clone") {
+                    root.cloneRequested(root.machineId)
+                } else if (key === "export") {
+                    root.exportRequested(root.machineId)
+                } else if (key === "rename") {
+                    root.renameRequested(root.machineId)
+                } else if (key === "delete") {
+                    root.deleteRequested(root.machineId)
+                }
             }
-
-            AppButton {
-                visible: root.showPageActions
-                text: qsTr("Clonar")
-                size: "sm"
-                enabled: root.machineId.length > 0
-                         && root.machineState !== "provisioning"
-                         && root.machineState !== "deleting"
-                         && backend.machines.createActive === false
-                onClicked: root.cloneRequested(root.machineId)
-            }
-
-            AppButton {
-                visible: root.showPageActions
-                text: qsTr("Portas")
-                size: "sm"
-                enabled: root.machineId.length > 0
-                         && root.machineState !== "provisioning"
-                         && root.machineState !== "deleting"
-                         && !root.machineBusy
-                onClicked: root.portsRequested(root.machineId)
-                Accessible.name: qsTr("Gerenciar portas encaminhadas da machine")
-            }
-
-            AppButton {
-                text: qsTr("Serial")
-                size: "sm"
-                visible: root.showPageActions && !root.showTerminalTab
-                enabled: root.machineId.length > 0
-                         && root.machineState !== "provisioning"
-                         && root.machineState !== "deleting"
-                         && !root.machineBusy
-                onClicked: root.serialRequested(root.machineId)
-                Accessible.name: qsTr("Gerenciar portas seriais da machine")
-            }
-
-            AppButton {
-                text: qsTr("USB")
-                size: "sm"
-                visible: root.showPageActions && !root.showTerminalTab
-                enabled: root.machineId.length > 0
-                         && root.machineState !== "provisioning"
-                         && root.machineState !== "deleting"
-                         && !root.machineBusy
-                onClicked: root.usbRequested(root.machineId)
-                Accessible.name: qsTr("Gerenciar dispositivos USB da machine")
-            }
-
-            AppButton {
-                text: root.machine && root.machine.audioEnabled ? qsTr("Desativar áudio")
-                                                               : qsTr("Ativar áudio")
-                size: "sm"
-                visible: !root.showTerminalTab
-                enabled: root.machineId.length > 0
-                         && root.machineState !== "provisioning"
-                         && root.machineState !== "deleting"
-                         && !root.machineBusy
-                onClicked: backend.machines.setAudio(root.machineId,
-                                                   !(root.machine
-                                                     && root.machine.audioEnabled))
-                Accessible.name: qsTr("Alternar áudio da machine")
-            }
-
-            AppButton {
-                text: qsTr("Snapshots")
-                size: "sm"
-                // O diálogo vive na MachinesPage; no overlay (detalhe) as demais
-                // ações do inspetor também não têm handler.
-                visible: root.showPageActions && !root.showTerminalTab
-                enabled: root.machineId.length > 0
-                         && root.machineState !== "provisioning"
-                         && root.machineState !== "deleting"
-                         && !root.machineBusy
-                onClicked: root.snapshotsRequested(root.machineId)
-                Accessible.name: qsTr("Gerenciar snapshots do disco da machine")
-            }
-
-            AppButton {
-                visible: root.showPageActions
-                text: qsTr("Recursos")
-                size: "sm"
-                enabled: root.machineId.length > 0
-                         && root.machineState !== "provisioning"
-                         && root.machineState !== "deleting"
-                         && !root.machineBusy
-                onClicked: root.resourcesRequested(root.machineId)
-            }
-
-            AppButton {
-                text: qsTr("Excluir")
-                variant: "danger"
-                size: "sm"
-                enabled: root.machineId.length > 0 && !root.machineBusy
-                         && backend.machines.createActive === false
-                onClicked: root.deleteRequested(root.machineId)
+            actions: {
+                const busy = root.machineId.length === 0 || root.machineBusy
+                             || backend.machines.createActive
+                const settling = root.machineState === "provisioning"
+                                 || root.machineState === "deleting"
+                const rows = [
+                    { key: "restart", text: qsTr("Reiniciar"), icon: "rotate",
+                      enabled: !busy && !settling },
+                    { key: "sep1", separator: true },
+                    { key: "ports", text: qsTr("Portas"), icon: "networks",
+                      enabled: !busy && !settling },
+                    { key: "serial", text: qsTr("Porta serial"), icon: "terminal",
+                      enabled: !busy && !settling },
+                    { key: "usb", text: qsTr("Dispositivos USB"), icon: "devices",
+                      enabled: !busy && !settling },
+                    { key: "audio", text: qsTr("Áudio"), icon: "volume",
+                      enabled: !busy && !settling,
+                      checked: root.machine !== undefined && root.machine !== null
+                               && root.machine.audioEnabled === true },
+                    { key: "sep2", separator: true },
+                    { key: "resources", text: qsTr("Recursos"), icon: "cpu",
+                      enabled: !busy && !settling },
+                    { key: "snapshots", text: qsTr("Snapshots"), icon: "restore",
+                      enabled: !busy && !settling },
+                    { key: "sep3", separator: true },
+                    { key: "clone", text: qsTr("Clonar"), icon: "copy",
+                      enabled: !busy && !settling },
+                    { key: "export", text: qsTr("Exportar"), icon: "download",
+                      enabled: !busy && !settling },
+                    { key: "rename", text: qsTr("Renomear"), icon: "file",
+                      enabled: !busy && !settling },
+                    { key: "sep4", separator: true },
+                    { key: "delete", text: qsTr("Excluir machine…"), icon: "trash",
+                      danger: true, enabled: !busy }
+                ]
+                // No overlay do detalhe só as ações que a página sabe honrar.
+                return root.showPageActions ? rows : rows.filter(function(entry) {
+                    return entry.key !== "clone" && entry.key !== "export"
+                           && entry.key !== "rename" && entry.key !== "snapshots"
+                })
             }
         }
 

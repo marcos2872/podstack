@@ -132,7 +132,7 @@ ColumnLayout {
             columns: {
                 const base = [
                     { key: "imageRef", label: "IMAGEM", width: 0 },
-                    { key: "status", label: "STATUS", width: compact ? 54 : 80 },
+                    { key: "status", label: "STATUS", width: compact ? 54 : 80, format: Theme.stateLabel },
                     { key: "duration", label: "DURAÇÃO", width: compact ? 52 : 70 },
                     { key: "trigger", label: "ORIGEM", width: compact ? 50 : 60 }
                 ]
@@ -273,7 +273,7 @@ ColumnLayout {
                     placeholderText: qsTr("minha-imagem:latest")
                 }
 
-                Text { text: qsTr("Build args"); color: Theme.textSecondary; font.family: Theme.fontFamily; font.pixelSize: Theme.fontMeta }
+                Text { text: qsTr("Argumentos de build"); color: Theme.textSecondary; font.family: Theme.fontFamily; font.pixelSize: Theme.fontMeta }
                 AppInput {
                     id: buildArgs
                     Layout.fillWidth: true

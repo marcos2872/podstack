@@ -13,7 +13,7 @@ AppCatalogList {
     columns: [
         { key: "name", label: "NOME", width: 0 },
         { key: "distroLabel", label: "DISTRO", width: 110 },
-        { key: "state", label: "ESTADO", width: 90 },
+        { key: "state", label: "ESTADO", width: 90, format: Theme.machineStateLabel },
         { key: "ssh", label: "SSH", width: 150, mono: true }
     ]
 }

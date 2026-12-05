@@ -46,7 +46,7 @@ ColumnLayout {
         }
 
         AppButton {
-            text: qsTr("Clone")
+            text: qsTr("Clonar")
             enabled: volumesList.currentRow >= 0
             onClicked: {
                 cloneSource.text = backend.volumes.items[volumesList.currentRow].name

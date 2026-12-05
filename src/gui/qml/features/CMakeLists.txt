@@ -25,6 +25,7 @@ qt_add_qml_module(podstack_qml_features
         setup/SetupJobPanel.qml
         system-logs/SystemLogsDialog.qml
         activity/ActivityMonitorWindow.qml
+        palette/CommandPalette.qml
 )
 
 target_link_libraries(podstack_qml_features PUBLIC podstack_qml_design)

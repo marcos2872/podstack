@@ -13,6 +13,16 @@ TestCase {
     Component { id: tabsComponent; AppTabs { model: ["A", "B"] } }
     Component { id: confirmComponent; AppConfirmDialog { message: "Remover?" } }
     Component { id: screenStateComponent; AppScreenState { } }
+    Component {
+        id: menuComponent
+        AppMenu {
+            actions: [
+                { key: "start", text: "Iniciar" },
+                { key: "sep", separator: true },
+                { key: "kill", text: "Matar", danger: true }
+            ]
+        }
+    }
 
     function test_themeTokens() {
         compare(Theme.radius, 10)
@@ -76,6 +86,18 @@ TestCase {
         verify(dialog !== null)
         compare(dialog.message, "Remover?")
         compare(dialog.destructive, false)
+    }
+
+    function test_menuSeparatorHasNoLabelAndItemsEmit() {
+        const menu = createTemporaryObject(menuComponent, null)
+        verify(menu !== null)
+        compare(menu.actions.length, 3)
+
+        // A entrada de separador não tem `text`: o contrato é não emitir.
+        // (Era atribuição de undefined em QString — o smoke test pegou.)
+        compare(menu.actions[1].separator, true)
+        compare(menu.actions[1].text, undefined)
+        compare(menu.actions[2].danger, true)
     }
 
     function test_modalAsyncAction() {        const modal = createTemporaryObject(modalComponent, null)

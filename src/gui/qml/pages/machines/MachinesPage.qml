@@ -203,7 +203,7 @@ ColumnLayout {
         Layout.rightMargin: 22
         Layout.topMargin: 20
         Layout.bottomMargin: 16
-        title: qsTr("Machines")
+        title: qsTr("Máquinas")
         subtitle: machinesPage.runningCount + qsTr(" de ") + machinesPage.machineCount
                   + qsTr(" em execução")
 
@@ -272,16 +272,34 @@ ColumnLayout {
         onActionClicked: backend.machines.dismissError()
     }
 
-    RowLayout {
+    // SplitView: o divisor entre catálogo e inspetor é arrastável desde o M4
+    // (antes as larguras eram fixas e um ID longo não cabia).
+    SplitView {
+        id: machineSplit
         Layout.fillWidth: true
         Layout.fillHeight: true
         Layout.leftMargin: 22
         Layout.rightMargin: 22
         Layout.bottomMargin: 20
-        spacing: 16
+        spacing: 0
+
+        handle: Item {
+            implicitWidth: 12
+
+            Rectangle {
+                anchors.centerIn: parent
+                width: 1
+                height: parent.height - 24
+                color: SplitHandle.hovered || SplitHandle.pressed ? Theme.borderStrong
+                                                               : Theme.border
+            }
+        }
 
         MachineCatalog {
             id: machineCatalog
+            SplitView.preferredWidth: 470
+            SplitView.minimumWidth: 340
+            SplitView.fillHeight: true
 
             items: backend.machines.items
             screenState: backend.machines.items.length > 0 ? "ready"
@@ -299,9 +317,9 @@ ColumnLayout {
         }
 
         MachineInspector {
-            Layout.fillWidth: true
-            Layout.minimumWidth: 300
-            Layout.fillHeight: true
+            SplitView.preferredWidth: 480
+            SplitView.minimumWidth: 300
+            SplitView.fillHeight: true
             machine: machinesPage.selectedMachine
             onExpandRequested: function(id, tab) {
                 machinesPage.machineExpandRequested(id, tab)

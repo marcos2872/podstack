@@ -23,12 +23,14 @@ QtObject {
     // Texto
     readonly property color textPrimary: dark ? "#e7eaf0" : "#171a22"
     readonly property color textSecondary: dark ? "#9aa3b5" : "#5b6475"
-    readonly property color textTertiary: dark ? "#6b7488" : "#8a92a4"
+    readonly property color textTertiary: dark ? "#7a8396" : "#667085"
     readonly property color textDisabled: dark ? "#4d5668" : "#aab1c0"
 
     // Marca e acentos
     readonly property color indigo700: "#3730a3"
-    readonly property color indigo500: dark ? "#6366f1" : "#5b5ee8"
+    // #5b5ee8 nos dois temas: com #6366f1 o texto branco do botão primário
+    // ficava em 4.47:1, abaixo de AA para 12 px.
+    readonly property color indigo500: "#5b5ee8"
     readonly property color indigo400: dark ? "#818cf8" : "#4f46e5"
     readonly property color accentSoft: dark ? Qt.rgba(99 / 255, 102 / 255, 241 / 255, 0.12)
                                             : Qt.rgba(91 / 255, 94 / 255, 232 / 255, 0.10)
@@ -55,9 +57,9 @@ QtObject {
     // Tipografia
     readonly property string fontFamily: "Inter"
     readonly property string monoFamily: "JetBrains Mono"
-    readonly property real fontMicro: 10.5 * root.fontScale
-    readonly property real fontMeta: 11 * root.fontScale
-    readonly property real fontBody: 12 * root.fontScale
+    readonly property real fontMicro: 11 * root.fontScale
+    readonly property real fontMeta: 11.5 * root.fontScale
+    readonly property real fontBody: 12.5 * root.fontScale
     readonly property real fontUi: 13 * root.fontScale
     readonly property real fontTitle: 15 * root.fontScale
     readonly property real fontHeading: 19 * root.fontScale
@@ -86,4 +88,53 @@ QtObject {
     readonly property int controlHeight: 32
     readonly property int controlHeightSm: 27
     readonly property int duration: 160
+
+    // Timestamp do engine vem em ISO com nanossegundos. A UI mostra data local
+    // curta e mantém o valor cru quando não dá para interpretar.
+    function formatTimestamp(value) {
+        if (!value) {
+            return "—"
+        }
+        const date = new Date(value)
+        return isNaN(date.getTime()) ? String(value)
+                                     : Qt.formatDateTime(date, "dd/MM/yyyy HH:mm")
+    }
+
+    // Estados vêm do engine em inglês; a UI mostra o rótulo traduzido e deixa
+    // o valor cru para o Inspect/tooltip.
+    function stateLabel(state) {
+        // O engine varia a caixa ("Running" em pods, "running" em containers).
+        switch (String(state).toLowerCase()) {
+        case "running": return qsTr("em execução")
+        case "created": return qsTr("criado")
+        case "exited": return qsTr("finalizado")
+        case "paused": return qsTr("pausado")
+        case "restarting": return qsTr("reiniciando")
+        case "removing": return qsTr("removendo")
+        case "dead": return qsTr("morto")
+        case "degraded": return qsTr("degradado")
+        case "success": return qsTr("concluído")
+        case "failed": return qsTr("falhou")
+        case "cancelled": return qsTr("cancelado")
+        case "queued": return qsTr("na fila")
+        case "starting": return qsTr("iniciando")
+        case "stopping": return qsTr("parando")
+        default: return state ? String(state) : qsTr("desconhecido")
+        }
+    }
+
+    // Machines são substantivo feminino ("a machine está parada").
+    function machineStateLabel(state) {
+        switch (state) {
+        case "running": return qsTr("em execução")
+        case "starting": return qsTr("iniciando")
+        case "stopping": return qsTr("parando")
+        case "stopped": return qsTr("parada")
+        case "provisioning": return qsTr("provisionando")
+        case "deleting": return qsTr("removendo")
+        case "deleted": return qsTr("removida")
+        case "error": return qsTr("erro")
+        default: return state ? String(state) : qsTr("desconhecida")
+        }
+    }
 }

@@ -50,7 +50,7 @@ ColumnLayout {
         Layout.rightMargin: 22
         Layout.topMargin: 20
         Layout.bottomMargin: 16
-        title: qsTr("Images")
+        title: qsTr("Imagens")
         subtitle: backend.images.items.length + qsTr(" imagens")
 
         Text {
@@ -64,7 +64,7 @@ ColumnLayout {
         }
 
         AppButton {
-            text: qsTr("Pull")
+            text: qsTr("Baixar imagem")
             variant: "primary"
             iconName: "download"
             onClicked: {
@@ -163,7 +163,7 @@ ColumnLayout {
         Layout.rightMargin: 22
         Layout.bottomMargin: 20
         emptyIcon: "images"
-            emptyText: qsTr("Nenhuma imagem.\nUse Pull para baixar uma imagem.")
+            emptyText: qsTr("Nenhuma imagem.\nUse Baixar imagem para obter uma.")
         items: backend.images.items
         screenState: backend.images.loading ? "loading"
                      : backend.images.items.length > 0 ? "ready"
@@ -188,7 +188,7 @@ ColumnLayout {
 
     AppModal {
         id: pullDialog
-        title: qsTr("Pull de imagem")
+        title: qsTr("Baixar imagem")
         modal: true
         width: 460
         background: Rectangle {
@@ -250,7 +250,7 @@ ColumnLayout {
                 }
             }
             AppButton {
-                text: qsTr("Pull")
+                text: qsTr("Baixar")
                 enabled: pullReference.text.length > 0 && !backend.images.pullActive
                 onClicked: {
                     backend.images.pullImage(pullReference.text,

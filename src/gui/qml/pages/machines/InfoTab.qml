@@ -101,7 +101,7 @@ Flickable {
             Text { text: qsTr("Distro"); color: Theme.textTertiary; font.family: Theme.fontFamily; font.pixelSize: Theme.fontMicro }
             Text { Layout.fillWidth: true; text: root.machine.distroLabel || "-"; color: Theme.textSecondary; font.family: Theme.fontFamily; font.pixelSize: Theme.fontMeta; elide: Text.ElideRight }
 
-            Text { text: qsTr("Arch"); color: Theme.textTertiary; font.family: Theme.fontFamily; font.pixelSize: Theme.fontMicro }
+            Text { text: qsTr("Arquitetura"); color: Theme.textTertiary; font.family: Theme.fontFamily; font.pixelSize: Theme.fontMicro }
             Text { Layout.fillWidth: true; text: root.machine.arch || "-"; color: Theme.textSecondary; font.family: Theme.fontFamily; font.pixelSize: Theme.fontMeta }
 
             Text { text: qsTr("CPUs"); color: Theme.textTertiary; font.family: Theme.fontFamily; font.pixelSize: Theme.fontMicro }
@@ -117,13 +117,19 @@ Flickable {
             Text { Layout.fillWidth: true; text: root.machine.ssh || "-"; color: Theme.textSecondary; font.family: Theme.monoFamily; font.pixelSize: Theme.fontMeta; elide: Text.ElideRight }
 
             Text { text: qsTr("Criada"); color: Theme.textTertiary; font.family: Theme.fontFamily; font.pixelSize: Theme.fontMicro }
-            Text { Layout.fillWidth: true; text: root.machine.createdAt || "-"; color: Theme.textSecondary; font.family: Theme.fontFamily; font.pixelSize: Theme.fontMeta; elide: Text.ElideRight }
+            Text { Layout.fillWidth: true; text: Theme.formatTimestamp(root.machine.createdAt); color: Theme.textSecondary; font.family: Theme.fontFamily; font.pixelSize: Theme.fontMeta; elide: Text.ElideRight }
 
             Text { text: qsTr("Último boot"); color: Theme.textTertiary; font.family: Theme.fontFamily; font.pixelSize: Theme.fontMicro }
-            Text { Layout.fillWidth: true; text: root.machine.lastBootAt || "-"; color: Theme.textSecondary; font.family: Theme.fontFamily; font.pixelSize: Theme.fontMeta; elide: Text.ElideRight }
+            Text { Layout.fillWidth: true; text: Theme.formatTimestamp(root.machine.lastBootAt); color: Theme.textSecondary; font.family: Theme.fontFamily; font.pixelSize: Theme.fontMeta; elide: Text.ElideRight }
 
+            // Estado, não dado de tabela: "sim/não" numa grade de chave/valor
+            // lia como campo editável.
             Text { text: qsTr("Rede isolada"); color: Theme.textTertiary; font.family: Theme.fontFamily; font.pixelSize: Theme.fontMicro }
-            Text { Layout.fillWidth: true; text: root.machine.isolateNetwork ? qsTr("sim") : qsTr("não"); color: Theme.textSecondary; font.family: Theme.fontFamily; font.pixelSize: Theme.fontMeta }
+            AppBadge {
+                Layout.alignment: Qt.AlignLeft
+                text: root.machine.isolateNetwork ? qsTr("isolada") : qsTr("compartilhada")
+                tone: root.machine.isolateNetwork ? "warning" : "muted"
+            }
         }
 
         AppCheck {

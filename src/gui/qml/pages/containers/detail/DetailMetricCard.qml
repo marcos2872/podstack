@@ -33,8 +33,6 @@ Rectangle {
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontMicro
             font.weight: Font.DemiBold
-            font.capitalization: Font.AllUppercase
-            font.letterSpacing: 0.8
         }
 
         Text {

@@ -204,7 +204,12 @@ Rectangle {
                                     return ""
                                 }
                                 const value = row.rowData[modelData.key]
-                                return value === undefined || value === null ? "" : String(value)
+                                if (value === undefined || value === null) {
+                                    return ""
+                                }
+                                // A coluna pode traduzir o valor cru do engine
+                                // (estado) sem duplicar o mapeamento na página.
+                                return String(modelData.format ? modelData.format(value) : value)
                             }
                             color: index === 0 ? Theme.textPrimary : Theme.textSecondary
                             font.family: modelData.mono ? Theme.monoFamily : Theme.fontFamily
