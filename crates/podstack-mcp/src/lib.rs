@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Servidor MCP (Model Context Protocol) do PodStack sobre stdio.
 //!
-//! **STUB da fundação:** [`run_stdio`] já lê JSON-RPC NDJSON do stdin e
-//! responde `server/discover`, `initialize`, `tools/list` (vazio) e `ping`;
-//! o restante retorna `METHOD_NOT_FOUND`. O agente de MCP implementa o catálogo
-//! de tools, a tradução schema→argv e a execução in-process do CLI em
-//! [`crate::catalog`] / [`crate::server`].
+//! Implementa JSON-RPC NDJSON em stdin/stdout nas eras `2026-07-28`
+//! (`server/discover`, stateless) e legado (`initialize` 2025-11-25/2025-06-18),
+//! expõe as 69 tools do catálogo ([`crate::catalog`]) e executa cada uma pelo
+//! runner do CLI in-process ([`crate::exec`]) ou em subprocesso com ambiente
+//! mínimo. stdout é reservado ao protocolo; diagnóstico vai para stderr.
 
 pub mod catalog;
+pub mod exec;
 pub mod server;
 
 /// Roda o servidor MCP em stdio até o EOF do stdin.
