@@ -1,0 +1,1865 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Cliente RPC actor rodando em thread/tokio próprios; a UI só recebe eventos
+//! pelo canal e nunca bloqueia em I/O.
+
+use crate::backend::view_models::{
+    parse_approvals, parse_audit_events, parse_connections, parse_container_inspect,
+    parse_containers, parse_files, parse_images, parse_logs, parse_machine_detail,
+    parse_machine_ports, parse_machines, parse_networks, parse_settings, parse_settings_values,
+    parse_snapshots, parse_stats_result, parse_volumes, ApprovalVm, AuditEventVm, ConnectionVm,
+    ContainerInspectVm, ContainerVm, FileEntryVm, ImageVm, LogLine, MachineDetailVm, MachinePortVm,
+    MachineVm, NetworkVm, PolicyVm, SettingVm, SnapshotVm, StatsVm, VolumeVm,
+};
+use crate::components::toast::ToastKind;
+use podstack_core::policy::ApprovalDecision;
+use podstack_core::Settings;
+use podstack_protocol::{code_name, codes, RpcClient, RpcError};
+use serde_json::{json, Map, Value};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
+
+/// Identifica o recurso cuja carga/ação gerou o evento (para limpar `inflight`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ResourceKind {
+    System,
+    Containers,
+    Images,
+    Volumes,
+    Networks,
+    Machines,
+    MachineDetail,
+    Inspect,
+    Logs,
+    Stats,
+    Files,
+    Agents,
+    Connections,
+    Approvals,
+    Audit,
+    Settings,
+    Terminal,
+}
+
+/// Erro RPC já mapeado para a UI (código estável + mensagem + remediação).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ErrorInfo {
+    pub method: String,
+    pub code: String,
+    pub rpc_code: i32,
+    pub message: String,
+    pub remediation: Option<String>,
+    pub retryable: bool,
+}
+
+impl ErrorInfo {
+    pub fn from_rpc(method: &str, err: &RpcError) -> Self {
+        let remediation = err
+            .data
+            .as_ref()
+            .and_then(|d| {
+                d.get("remediation")
+                    .or_else(|| d.get("hint"))
+                    .or_else(|| d.get("detail"))
+                    .and_then(Value::as_str)
+            })
+            .map(str::to_string);
+        let retryable = err
+            .data
+            .as_ref()
+            .and_then(|d| d.get("retryable"))
+            .and_then(Value::as_bool)
+            .unwrap_or(matches!(
+                err.code,
+                codes::PODSTACK_DAEMON_UNAVAILABLE | codes::PODSTACK_TIMEOUT
+            ));
+        Self {
+            method: method.to_string(),
+            code: code_name(err.code).to_string(),
+            rpc_code: err.code,
+            message: err.message.clone(),
+            remediation,
+            retryable,
+        }
+    }
+
+    pub fn is_unavailable(&self) -> bool {
+        self.rpc_code == codes::JSONRPC_METHOD_NOT_FOUND
+            || self.rpc_code == codes::PODSTACK_NOT_IMPLEMENTED
+    }
+
+    pub fn is_offline(&self) -> bool {
+        self.rpc_code == codes::PODSTACK_DAEMON_UNAVAILABLE
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContainerActionKind {
+    Start,
+    Stop,
+    Restart,
+    Pause,
+    Unpause,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MachineActionKind {
+    Start,
+    Stop,
+    Restart,
+}
+
+#[derive(Clone, Debug)]
+pub struct ContainerCreateSpec {
+    pub image: String,
+    pub name: String,
+    pub ports: Vec<String>,
+    pub volumes: Vec<String>,
+    pub env: Vec<String>,
+    pub command: Option<String>,
+    pub workdir: Option<String>,
+    pub user: Option<String>,
+    pub restart_policy: Option<String>,
+    pub cpus: Option<f32>,
+    pub memory_mb: Option<u64>,
+}
+
+impl ContainerCreateSpec {
+    pub fn to_params(&self) -> Value {
+        let mut map = Map::new();
+        map.insert("image".into(), json!(self.image));
+        if !self.name.trim().is_empty() {
+            map.insert("name".into(), json!(self.name.trim()));
+        }
+        if !self.ports.is_empty() {
+            map.insert("ports".into(), json!(self.ports));
+        }
+        if !self.volumes.is_empty() {
+            map.insert("mounts".into(), json!(self.volumes));
+        }
+        if !self.env.is_empty() {
+            map.insert("env".into(), json!(self.env));
+        }
+        if let Some(command) = self.command.as_ref().filter(|s| !s.trim().is_empty()) {
+            map.insert("command".into(), json!(shell_split(command)));
+        }
+        if let Some(workdir) = self.workdir.as_ref().filter(|s| !s.is_empty()) {
+            map.insert("workDir".into(), json!(workdir));
+        }
+        if let Some(user) = self.user.as_ref().filter(|s| !s.is_empty()) {
+            map.insert("user".into(), json!(user));
+        }
+        if let Some(policy) = self.restart_policy.as_ref().filter(|s| !s.is_empty()) {
+            map.insert("restartPolicy".into(), json!(policy));
+        }
+        if let Some(cpus) = self.cpus {
+            map.insert("cpus".into(), json!(cpus));
+        }
+        if let Some(memory_mb) = self.memory_mb {
+            map.insert("memoryMb".into(), json!(memory_mb));
+        }
+        Value::Object(map)
+    }
+}
+
+pub fn shell_split(input: &str) -> Vec<String> {
+    input
+        .split_whitespace()
+        .map(str::to_string)
+        .collect::<Vec<_>>()
+}
+
+#[derive(Clone, Debug)]
+pub struct NetworkCreateSpec {
+    pub name: String,
+    pub driver: String,
+    pub subnet: Option<String>,
+    pub gateway: Option<String>,
+}
+
+impl NetworkCreateSpec {
+    pub fn to_params(&self) -> Value {
+        let mut map = Map::new();
+        map.insert("name".into(), json!(self.name));
+        map.insert("driver".into(), json!(self.driver));
+        if let Some(s) = self.subnet.as_ref().filter(|s| !s.is_empty()) {
+            map.insert("subnet".into(), json!(s));
+        }
+        if let Some(g) = self.gateway.as_ref().filter(|s| !s.is_empty()) {
+            map.insert("gateway".into(), json!(g));
+        }
+        Value::Object(map)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct MachineCreateSpec {
+    pub name: String,
+    pub distro: String,
+    pub cpus: u32,
+    pub memory_mib: u64,
+    pub disk_gib: u64,
+    pub user: String,
+    pub ssh: bool,
+    pub forward_ssh_agent: bool,
+    pub isolated: bool,
+    pub cloud_init: Option<String>,
+    pub ports: Vec<String>,
+    pub mounts: Vec<String>,
+}
+
+impl MachineCreateSpec {
+    pub fn to_params(&self) -> Value {
+        let mut map = Map::new();
+        map.insert("distro".into(), json!(self.distro));
+        map.insert("name".into(), json!(self.name));
+        map.insert("cpus".into(), json!(self.cpus));
+        map.insert("memoryMiB".into(), json!(self.memory_mib));
+        map.insert("diskGiB".into(), json!(self.disk_gib));
+        map.insert("user".into(), json!(self.user));
+        map.insert("ssh".into(), json!(self.ssh));
+        map.insert("forwardSshAgent".into(), json!(self.forward_ssh_agent));
+        map.insert("isolated".into(), json!(self.isolated));
+        if let Some(cloud_init) = self.cloud_init.as_ref().filter(|s| !s.trim().is_empty()) {
+            map.insert("cloudInit".into(), json!(cloud_init));
+        }
+        if !self.ports.is_empty() {
+            map.insert("ports".into(), json!(self.ports));
+        }
+        if !self.mounts.is_empty() {
+            map.insert("mounts".into(), json!(self.mounts));
+        }
+        Value::Object(map)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum TerminalTarget {
+    ContainerExec {
+        id: String,
+    },
+    MachineSsh {
+        host: String,
+        port: u16,
+        user: String,
+    },
+}
+
+impl TerminalTarget {
+    pub fn argv(&self) -> Vec<String> {
+        match self {
+            TerminalTarget::ContainerExec { id } => {
+                let bin =
+                    std::env::var("PODSTACK_CLI_BIN").unwrap_or_else(|_| "podstack".to_string());
+                vec![
+                    bin,
+                    "container".into(),
+                    "exec".into(),
+                    "-it".into(),
+                    id.clone(),
+                ]
+            }
+            TerminalTarget::MachineSsh { host, port, user } => vec![
+                "ssh".into(),
+                "-p".into(),
+                port.to_string(),
+                format!("{user}@{host}"),
+            ],
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum BackendCommand {
+    SystemStatus,
+    ContainersList,
+    ImagesList,
+    VolumesList,
+    NetworksList,
+    MachinesList,
+    MachineDetail {
+        id: String,
+    },
+    MachineLogs {
+        id: String,
+    },
+    MachineSnapshots {
+        id: String,
+    },
+    MachinePorts {
+        id: String,
+    },
+    MachineFiles {
+        id: String,
+        path: String,
+    },
+    ContainerInspect {
+        id: String,
+    },
+    ContainerLogs {
+        id: String,
+        tail: u32,
+    },
+    ContainerStats {
+        id: String,
+        previous: Option<StatsVm>,
+    },
+    ContainerFiles {
+        id: String,
+        path: String,
+    },
+    ContainerAction {
+        id: String,
+        name: String,
+        action: ContainerActionKind,
+    },
+    RemoveContainers {
+        ids: Vec<String>,
+        volumes: bool,
+    },
+    CreateContainer(ContainerCreateSpec),
+    PullImage {
+        reference: String,
+    },
+    RemoveImage {
+        id: String,
+        reference: String,
+        force: bool,
+    },
+    PruneImages,
+    CreateVolume {
+        name: String,
+        driver: String,
+    },
+    RemoveVolume {
+        name: String,
+    },
+    PruneVolumes,
+    CreateNetwork(NetworkCreateSpec),
+    RemoveNetwork {
+        id: String,
+        name: String,
+    },
+    CreateMachine(MachineCreateSpec),
+    MachineAction {
+        id: String,
+        name: String,
+        action: MachineActionKind,
+    },
+    DeleteMachine {
+        id: String,
+        name: String,
+    },
+    CloneMachine {
+        id: String,
+        source_name: String,
+        name: String,
+    },
+    UpdateMachine {
+        id: String,
+        name: String,
+        cpus: u32,
+        memory_mib: u64,
+        disk_gib: u64,
+    },
+    SnapshotCreate {
+        id: String,
+        name: String,
+        snapshot: String,
+    },
+    SnapshotRestore {
+        id: String,
+        name: String,
+        snapshot: String,
+    },
+    SnapshotRemove {
+        id: String,
+        snapshot: String,
+    },
+    SetPorts {
+        id: String,
+        name: String,
+        ports: Vec<MachinePortVm>,
+    },
+    SettingsLoad,
+    SettingsSet {
+        key: String,
+        value: Value,
+    },
+    AgentsLoad,
+    ConnectionsLoad,
+    ApprovalsLoad,
+    DecideApproval {
+        id: String,
+        decision: ApprovalDecision,
+    },
+    RevokeConnection {
+        id: String,
+    },
+    RevokeAllConnections,
+    AuditQuery {
+        since: Option<String>,
+        actor: Option<String>,
+        result: Option<String>,
+    },
+    OpenTerminal {
+        target: TerminalTarget,
+        label: String,
+    },
+}
+
+impl BackendCommand {
+    pub fn resource(&self) -> ResourceKind {
+        match self {
+            BackendCommand::SystemStatus => ResourceKind::System,
+            BackendCommand::ContainersList
+            | BackendCommand::ContainerAction { .. }
+            | BackendCommand::RemoveContainers { .. }
+            | BackendCommand::CreateContainer(_) => ResourceKind::Containers,
+            BackendCommand::ImagesList
+            | BackendCommand::PullImage { .. }
+            | BackendCommand::RemoveImage { .. }
+            | BackendCommand::PruneImages => ResourceKind::Images,
+            BackendCommand::VolumesList
+            | BackendCommand::CreateVolume { .. }
+            | BackendCommand::RemoveVolume { .. }
+            | BackendCommand::PruneVolumes => ResourceKind::Volumes,
+            BackendCommand::NetworksList
+            | BackendCommand::CreateNetwork(_)
+            | BackendCommand::RemoveNetwork { .. } => ResourceKind::Networks,
+            BackendCommand::MachinesList
+            | BackendCommand::CreateMachine(_)
+            | BackendCommand::MachineAction { .. }
+            | BackendCommand::DeleteMachine { .. }
+            | BackendCommand::CloneMachine { .. }
+            | BackendCommand::UpdateMachine { .. } => ResourceKind::Machines,
+            BackendCommand::MachineDetail { .. } => ResourceKind::MachineDetail,
+            BackendCommand::MachineLogs { .. } => ResourceKind::Logs,
+            BackendCommand::MachineSnapshots { .. } => ResourceKind::MachineDetail,
+            BackendCommand::MachinePorts { .. } | BackendCommand::SetPorts { .. } => {
+                ResourceKind::MachineDetail
+            }
+            BackendCommand::MachineFiles { .. } | BackendCommand::ContainerFiles { .. } => {
+                ResourceKind::Files
+            }
+            BackendCommand::ContainerInspect { .. } => ResourceKind::Inspect,
+            BackendCommand::ContainerLogs { .. } => ResourceKind::Logs,
+            BackendCommand::ContainerStats { .. } => ResourceKind::Stats,
+            BackendCommand::SnapshotCreate { .. }
+            | BackendCommand::SnapshotRestore { .. }
+            | BackendCommand::SnapshotRemove { .. } => ResourceKind::MachineDetail,
+            BackendCommand::SettingsLoad | BackendCommand::SettingsSet { .. } => {
+                ResourceKind::Settings
+            }
+            BackendCommand::AgentsLoad => ResourceKind::Agents,
+            BackendCommand::ConnectionsLoad
+            | BackendCommand::RevokeConnection { .. }
+            | BackendCommand::RevokeAllConnections => ResourceKind::Connections,
+            BackendCommand::ApprovalsLoad | BackendCommand::DecideApproval { .. } => {
+                ResourceKind::Approvals
+            }
+            BackendCommand::AuditQuery { .. } => ResourceKind::Audit,
+            BackendCommand::OpenTerminal { .. } => ResourceKind::Terminal,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ToastInfo {
+    pub kind: ToastKind,
+    pub title: String,
+    pub body: Option<String>,
+}
+
+/// Conclusão de uma ação mutável (a UI gera o toast localizado).
+#[derive(Clone, Debug)]
+pub struct Completed {
+    pub resource: ResourceKind,
+    pub action: String,
+    pub target: String,
+}
+
+#[derive(Clone, Debug)]
+pub enum BackendEvent {
+    System {
+        daemon_version: String,
+        engine_mode: String,
+        engine_socket: String,
+        engine_reachable: bool,
+        rootful: bool,
+        agent_policy: String,
+        agent_running: bool,
+    },
+    Containers {
+        items: Vec<ContainerVm>,
+    },
+    ContainerInspect {
+        id: String,
+        inspect: ContainerInspectVm,
+    },
+    ContainerLogs {
+        id: String,
+        lines: Vec<LogLine>,
+    },
+    ContainerStats {
+        id: String,
+        stats: StatsVm,
+    },
+    ContainerFiles {
+        id: String,
+        path: String,
+        entries: Vec<FileEntryVm>,
+    },
+    Images {
+        items: Vec<ImageVm>,
+    },
+    Volumes {
+        items: Vec<VolumeVm>,
+    },
+    Networks {
+        items: Vec<NetworkVm>,
+    },
+    Machines {
+        items: Vec<MachineVm>,
+    },
+    MachineDetail {
+        id: String,
+        detail: MachineDetailVm,
+    },
+    MachineLogs {
+        id: String,
+        lines: Vec<LogLine>,
+    },
+    MachineSnapshots {
+        id: String,
+        snapshots: Vec<SnapshotVm>,
+    },
+    MachinePorts {
+        id: String,
+        ports: Vec<MachinePortVm>,
+    },
+    MachineFiles {
+        id: String,
+        path: String,
+        entries: Vec<FileEntryVm>,
+    },
+    Settings {
+        settings: Vec<SettingVm>,
+        local_fallback: bool,
+    },
+    Agent {
+        policy: PolicyVm,
+        connections: Vec<ConnectionVm>,
+        approvals: Vec<ApprovalVm>,
+    },
+    Connections {
+        items: Vec<ConnectionVm>,
+    },
+    Approvals {
+        items: Vec<ApprovalVm>,
+    },
+    Audit {
+        events: Vec<AuditEventVm>,
+    },
+    ApprovalDecided {
+        id: String,
+        decision: ApprovalDecision,
+    },
+    Completed(Completed),
+    Toast(ToastInfo),
+    /// Método ainda não existe no daemon: estado esvaziado + aviso.
+    MethodUnavailable {
+        resource: ResourceKind,
+        method: String,
+    },
+    Offline {
+        resource: ResourceKind,
+        message: String,
+    },
+    ActionError {
+        resource: ResourceKind,
+        action: Option<String>,
+        error: ErrorInfo,
+    },
+}
+
+/// Handle clonável para enviar comandos ao ator de backend.
+#[derive(Clone)]
+pub struct BackendHandle {
+    tx: UnboundedSender<BackendCommand>,
+}
+
+impl BackendHandle {
+    pub fn send(&self, command: BackendCommand) -> bool {
+        self.tx.send(command).is_ok()
+    }
+
+    /// Cria o par handle + stream de eventos e inicia a thread do runtime.
+    pub fn spawn(socket: PathBuf) -> (Self, UnboundedReceiver<BackendEvent>) {
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<BackendCommand>();
+        let (ev_tx, ev_rx) = mpsc::unbounded_channel::<BackendEvent>();
+        let socket = Arc::new(socket);
+        std::thread::Builder::new()
+            .name("podstack-gui-rpc".into())
+            .spawn(move || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build();
+                let Ok(runtime) = runtime else {
+                    let _ = ev_tx.send(BackendEvent::Offline {
+                        resource: ResourceKind::System,
+                        message: "falha ao iniciar runtime tokio do backend".into(),
+                    });
+                    return;
+                };
+                runtime.block_on(async move {
+                    while let Some(command) = cmd_rx.recv().await {
+                        let socket = socket.clone();
+                        let ev_tx = ev_tx.clone();
+                        tokio::spawn(async move {
+                            execute_command(socket, command, ev_tx).await;
+                        });
+                    }
+                });
+            })
+            .ok();
+        (Self { tx: cmd_tx }, ev_rx)
+    }
+}
+
+async fn rpc_call(socket: &Path, method: &str, params: Value) -> Result<Value, RpcError> {
+    let mut client = RpcClient::connect(socket).await?;
+    client = client.with_timeout(Some(Duration::from_secs(20)));
+    client.call(method, params).await
+}
+
+fn emit_error(
+    tx: &UnboundedSender<BackendEvent>,
+    resource: ResourceKind,
+    method: &str,
+    action: Option<String>,
+    err: RpcError,
+) {
+    let info = ErrorInfo::from_rpc(method, &err);
+    if info.is_offline() {
+        let _ = tx.send(BackendEvent::Offline {
+            resource,
+            message: info.message,
+        });
+    } else if info.is_unavailable() {
+        let _ = tx.send(BackendEvent::MethodUnavailable {
+            resource,
+            method: method.to_string(),
+        });
+        // Ação sobre método inexistente também é reportada para não ficar em loading.
+        if let Some(action) = action {
+            let _ = tx.send(BackendEvent::ActionError {
+                resource,
+                action: Some(action),
+                error: info,
+            });
+        }
+    } else {
+        let _ = tx.send(BackendEvent::ActionError {
+            resource,
+            action,
+            error: info,
+        });
+    }
+}
+
+async fn list_call(
+    socket: &Path,
+    tx: &UnboundedSender<BackendEvent>,
+    resource: ResourceKind,
+    method: &str,
+    params: Value,
+) -> Option<Value> {
+    match rpc_call(socket, method, params).await {
+        Ok(value) => Some(value),
+        Err(err) => {
+            emit_error(tx, resource, method, None, err);
+            None
+        }
+    }
+}
+
+async fn execute_command(
+    socket: Arc<PathBuf>,
+    command: BackendCommand,
+    tx: UnboundedSender<BackendEvent>,
+) {
+    let socket = socket.as_path();
+    let resource = command.resource();
+    match command {
+        BackendCommand::SystemStatus => {
+            let Some(value) = list_call(socket, &tx, resource, "system.status", json!({})).await
+            else {
+                return;
+            };
+            let engine = value.get("engine").cloned().unwrap_or(Value::Null);
+            let agent = value.get("agent").cloned().unwrap_or(Value::Null);
+            let daemon_version = value
+                .get("daemonVersion")
+                .and_then(Value::as_str)
+                .unwrap_or("—")
+                .to_string();
+            let engine_mode = engine
+                .get("mode")
+                .and_then(Value::as_str)
+                .unwrap_or("rootless")
+                .to_string();
+            let engine_socket = engine
+                .get("socket")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let engine_reachable = engine
+                .get("reachable")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let agent_policy = agent
+                .get("policy")
+                .and_then(Value::as_str)
+                .unwrap_or("trusted")
+                .to_string();
+            let agent_running = agent
+                .get("mcpRunning")
+                .or_else(|| agent.get("running"))
+                .and_then(Value::as_bool)
+                .unwrap_or_else(|| {
+                    agent
+                        .get("enabled")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
+                });
+            let _ = tx.send(BackendEvent::System {
+                daemon_version,
+                engine_mode: engine_mode.clone(),
+                engine_socket,
+                engine_reachable,
+                rootful: engine_mode == "rootful",
+                agent_policy,
+                agent_running,
+            });
+        }
+        BackendCommand::ContainersList => {
+            if let Some(value) = list_call(
+                socket,
+                &tx,
+                resource,
+                "containers.list",
+                json!({"all": true}),
+            )
+            .await
+            {
+                let items = parse_containers(&value);
+                let _ = tx.send(BackendEvent::Containers { items });
+            }
+        }
+        BackendCommand::ImagesList => {
+            if let Some(value) = list_call(socket, &tx, resource, "images.list", json!({})).await {
+                let _ = tx.send(BackendEvent::Images {
+                    items: parse_images(&value),
+                });
+            }
+        }
+        BackendCommand::VolumesList => {
+            if let Some(value) = list_call(socket, &tx, resource, "volumes.list", json!({})).await {
+                let _ = tx.send(BackendEvent::Volumes {
+                    items: parse_volumes(&value),
+                });
+            }
+        }
+        BackendCommand::NetworksList => {
+            if let Some(value) = list_call(socket, &tx, resource, "networks.list", json!({})).await
+            {
+                let _ = tx.send(BackendEvent::Networks {
+                    items: parse_networks(&value),
+                });
+            }
+        }
+        BackendCommand::MachinesList => {
+            if let Some(value) = list_call(socket, &tx, resource, "machines.list", json!({})).await
+            {
+                let _ = tx.send(BackendEvent::Machines {
+                    items: parse_machines(&value),
+                });
+            }
+        }
+        BackendCommand::MachineDetail { id } => {
+            let Some(value) =
+                list_call(socket, &tx, resource, "machines.get", json!({"id": id})).await
+            else {
+                return;
+            };
+            let machine = parse_machines(&value)
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| {
+                    crate::backend::view_models::parse_machine_from_get(&value, &id)
+                });
+            let detail = parse_machine_detail(machine, &value);
+            let _ = tx.send(BackendEvent::MachineDetail { id, detail });
+        }
+        BackendCommand::MachineLogs { id } => {
+            if let Some(value) = list_call(
+                socket,
+                &tx,
+                resource,
+                "machines.console.read",
+                json!({"id": id, "tail": 500}),
+            )
+            .await
+            {
+                let _ = tx.send(BackendEvent::MachineLogs {
+                    id,
+                    lines: parse_logs(&value),
+                });
+            }
+        }
+        BackendCommand::MachineSnapshots { id } => {
+            if let Some(value) = list_call(
+                socket,
+                &tx,
+                resource,
+                "machines.snapshots.list",
+                json!({"id": id}),
+            )
+            .await
+            {
+                let _ = tx.send(BackendEvent::MachineSnapshots {
+                    id,
+                    snapshots: parse_snapshots(&value),
+                });
+            }
+        }
+        BackendCommand::MachinePorts { id } => {
+            if let Some(value) = list_call(
+                socket,
+                &tx,
+                resource,
+                "machines.ports.list",
+                json!({"id": id}),
+            )
+            .await
+            {
+                let _ = tx.send(BackendEvent::MachinePorts {
+                    id,
+                    ports: parse_machine_ports(&value),
+                });
+            }
+        }
+        BackendCommand::MachineFiles { id, path } => {
+            if let Some(value) = list_call(
+                socket,
+                &tx,
+                resource,
+                "machines.files.list",
+                json!({"id": id, "path": path}),
+            )
+            .await
+            {
+                let entries = parse_files(&value, &path);
+                let _ = tx.send(BackendEvent::MachineFiles { id, path, entries });
+            }
+        }
+        BackendCommand::ContainerInspect { id } => {
+            if let Some(value) = list_call(
+                socket,
+                &tx,
+                resource,
+                "containers.inspect",
+                json!({"id": id}),
+            )
+            .await
+            {
+                let inspect = parse_container_inspect(&value);
+                let _ = tx.send(BackendEvent::ContainerInspect { id, inspect });
+            }
+        }
+        BackendCommand::ContainerLogs { id, tail } => {
+            if let Some(value) = list_call(
+                socket,
+                &tx,
+                resource,
+                "containers.logs.subscribe",
+                json!({"id": id, "tail": tail, "follow": false}),
+            )
+            .await
+            {
+                let _ = tx.send(BackendEvent::ContainerLogs {
+                    id,
+                    lines: parse_logs(&value),
+                });
+            }
+        }
+        BackendCommand::ContainerStats { id, previous } => {
+            if let Some(value) = list_call(
+                socket,
+                &tx,
+                resource,
+                "containers.stats.subscribe",
+                json!({"id": id, "follow": false}),
+            )
+            .await
+            {
+                let stats = parse_stats_result(&value, previous.as_ref());
+                let _ = tx.send(BackendEvent::ContainerStats { id, stats });
+            }
+        }
+        BackendCommand::ContainerFiles { id, path } => {
+            if let Some(value) = list_call(
+                socket,
+                &tx,
+                resource,
+                "containers.files.list",
+                json!({"id": id, "path": path}),
+            )
+            .await
+            {
+                let entries = parse_files(&value, &path);
+                let _ = tx.send(BackendEvent::ContainerFiles { id, path, entries });
+            }
+        }
+        BackendCommand::ContainerAction { id, name, action } => {
+            let (method, action_code) = match action {
+                ContainerActionKind::Start => ("containers.start", "container.start"),
+                ContainerActionKind::Stop => ("containers.stop", "container.stop"),
+                ContainerActionKind::Restart => ("containers.restart", "container.restart"),
+                ContainerActionKind::Pause => ("containers.pause", "container.pause"),
+                ContainerActionKind::Unpause => ("containers.unpause", "container.unpause"),
+            };
+            match rpc_call(socket, method, json!({"id": id})).await {
+                Ok(_) => {
+                    let _ = tx.send(BackendEvent::Completed(Completed {
+                        resource: ResourceKind::Containers,
+                        action: action_code.to_string(),
+                        target: name,
+                    }));
+                }
+                Err(err) => emit_error(&tx, resource, method, Some(action_code.to_string()), err),
+            }
+        }
+        BackendCommand::RemoveContainers { ids, volumes } => {
+            let mut failed = false;
+            for id in &ids {
+                match rpc_call(
+                    socket,
+                    "containers.remove",
+                    json!({"id": id, "force": true, "volumes": volumes}),
+                )
+                .await
+                {
+                    Ok(_) => {}
+                    Err(err) => {
+                        failed = true;
+                        emit_error(
+                            &tx,
+                            resource,
+                            "containers.remove",
+                            Some("container.remove".to_string()),
+                            err,
+                        );
+                        break;
+                    }
+                }
+            }
+            if !failed {
+                let _ = tx.send(BackendEvent::Completed(Completed {
+                    resource: ResourceKind::Containers,
+                    action: "container.remove".to_string(),
+                    target: ids.len().to_string(),
+                }));
+            }
+        }
+        BackendCommand::CreateContainer(spec) => {
+            let target = if spec.name.trim().is_empty() {
+                spec.image.clone()
+            } else {
+                spec.name.trim().to_string()
+            };
+            match rpc_call(socket, "containers.create", spec.to_params()).await {
+                Ok(_) => {
+                    let _ = tx.send(BackendEvent::Completed(Completed {
+                        resource: ResourceKind::Containers,
+                        action: "container.create".to_string(),
+                        target,
+                    }));
+                }
+                Err(err) => emit_error(
+                    &tx,
+                    resource,
+                    "containers.create",
+                    Some("container.create".to_string()),
+                    err,
+                ),
+            }
+        }
+        BackendCommand::PullImage { reference } => {
+            match rpc_call(socket, "images.pull", json!({"reference": reference})).await {
+                Ok(_) => {
+                    let _ = tx.send(BackendEvent::Completed(Completed {
+                        resource: ResourceKind::Images,
+                        action: "image.pull".to_string(),
+                        target: reference,
+                    }));
+                }
+                Err(err) => emit_error(
+                    &tx,
+                    resource,
+                    "images.pull",
+                    Some("image.pull".to_string()),
+                    err,
+                ),
+            }
+        }
+        BackendCommand::RemoveImage {
+            id,
+            reference,
+            force,
+        } => match rpc_call(socket, "images.remove", json!({"id": id, "force": force})).await {
+            Ok(_) => {
+                let _ = tx.send(BackendEvent::Completed(Completed {
+                    resource: ResourceKind::Images,
+                    action: "image.remove".to_string(),
+                    target: reference,
+                }));
+            }
+            Err(err) => emit_error(
+                &tx,
+                resource,
+                "images.remove",
+                Some("image.remove".to_string()),
+                err,
+            ),
+        },
+        BackendCommand::PruneImages => match rpc_call(socket, "images.prune", json!({})).await {
+            Ok(value) => {
+                let removed = value
+                    .get("removed")
+                    .or_else(|| value.get("count"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let _ = tx.send(BackendEvent::Completed(Completed {
+                    resource: ResourceKind::Images,
+                    action: "image.prune".to_string(),
+                    target: removed.to_string(),
+                }));
+            }
+            Err(err) => emit_error(
+                &tx,
+                resource,
+                "images.prune",
+                Some("image.prune".to_string()),
+                err,
+            ),
+        },
+        BackendCommand::CreateVolume { name, driver } => {
+            match rpc_call(
+                socket,
+                "volumes.create",
+                json!({"name": name, "driver": driver}),
+            )
+            .await
+            {
+                Ok(_) => {
+                    let _ = tx.send(BackendEvent::Completed(Completed {
+                        resource: ResourceKind::Volumes,
+                        action: "volume.create".to_string(),
+                        target: name,
+                    }));
+                }
+                Err(err) => emit_error(
+                    &tx,
+                    resource,
+                    "volumes.create",
+                    Some("volume.create".to_string()),
+                    err,
+                ),
+            }
+        }
+        BackendCommand::RemoveVolume { name } => {
+            match rpc_call(
+                socket,
+                "volumes.remove",
+                json!({"name": name, "force": true}),
+            )
+            .await
+            {
+                Ok(_) => {
+                    let _ = tx.send(BackendEvent::Completed(Completed {
+                        resource: ResourceKind::Volumes,
+                        action: "volume.remove".to_string(),
+                        target: name,
+                    }));
+                }
+                Err(err) => emit_error(
+                    &tx,
+                    resource,
+                    "volumes.remove",
+                    Some("volume.remove".to_string()),
+                    err,
+                ),
+            }
+        }
+        BackendCommand::PruneVolumes => match rpc_call(socket, "volumes.prune", json!({})).await {
+            Ok(value) => {
+                let removed = value
+                    .get("removed")
+                    .or_else(|| value.get("count"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let _ = tx.send(BackendEvent::Completed(Completed {
+                    resource: ResourceKind::Volumes,
+                    action: "volume.prune".to_string(),
+                    target: removed.to_string(),
+                }));
+            }
+            Err(err) => emit_error(
+                &tx,
+                resource,
+                "volumes.prune",
+                Some("volume.prune".to_string()),
+                err,
+            ),
+        },
+        BackendCommand::CreateNetwork(spec) => {
+            let target = spec.name.clone();
+            match rpc_call(socket, "networks.create", spec.to_params()).await {
+                Ok(_) => {
+                    let _ = tx.send(BackendEvent::Completed(Completed {
+                        resource: ResourceKind::Networks,
+                        action: "network.create".to_string(),
+                        target,
+                    }));
+                }
+                Err(err) => emit_error(
+                    &tx,
+                    resource,
+                    "networks.create",
+                    Some("network.create".to_string()),
+                    err,
+                ),
+            }
+        }
+        BackendCommand::RemoveNetwork { id, name } => {
+            match rpc_call(socket, "networks.remove", json!({"id": id, "name": name})).await {
+                Ok(_) => {
+                    let _ = tx.send(BackendEvent::Completed(Completed {
+                        resource: ResourceKind::Networks,
+                        action: "network.remove".to_string(),
+                        target: name,
+                    }));
+                }
+                Err(err) => emit_error(
+                    &tx,
+                    resource,
+                    "networks.remove",
+                    Some("network.remove".to_string()),
+                    err,
+                ),
+            }
+        }
+        BackendCommand::CreateMachine(spec) => {
+            let name = spec.name.clone();
+            match rpc_call(socket, "machines.create", spec.to_params()).await {
+                Ok(_) => {
+                    let _ = tx.send(BackendEvent::Completed(Completed {
+                        resource: ResourceKind::Machines,
+                        action: "machine.create".to_string(),
+                        target: name,
+                    }));
+                }
+                Err(err) => emit_error(
+                    &tx,
+                    resource,
+                    "machines.create",
+                    Some("machine.create".to_string()),
+                    err,
+                ),
+            }
+        }
+        BackendCommand::MachineAction { id, name, action } => {
+            let (method, code) = match action {
+                MachineActionKind::Start => ("machines.start", "machine.start"),
+                MachineActionKind::Stop => ("machines.stop", "machine.stop"),
+                MachineActionKind::Restart => ("machines.restart", "machine.restart"),
+            };
+            match rpc_call(socket, method, json!({"id": id})).await {
+                Ok(_) => {
+                    let _ = tx.send(BackendEvent::Completed(Completed {
+                        resource: ResourceKind::Machines,
+                        action: code.to_string(),
+                        target: name,
+                    }));
+                }
+                Err(err) => emit_error(&tx, resource, method, Some(code.to_string()), err),
+            }
+        }
+        BackendCommand::DeleteMachine { id, name } => {
+            match rpc_call(socket, "machines.delete", json!({"id": id})).await {
+                Ok(_) => {
+                    let _ = tx.send(BackendEvent::Completed(Completed {
+                        resource: ResourceKind::Machines,
+                        action: "machine.delete".to_string(),
+                        target: name,
+                    }));
+                }
+                Err(err) => emit_error(
+                    &tx,
+                    resource,
+                    "machines.delete",
+                    Some("machine.delete".to_string()),
+                    err,
+                ),
+            }
+        }
+        BackendCommand::CloneMachine {
+            id,
+            source_name,
+            name,
+        } => match rpc_call(socket, "machines.clone", json!({"id": id, "name": name})).await {
+            Ok(_) => {
+                let _ = tx.send(BackendEvent::Completed(Completed {
+                    resource: ResourceKind::Machines,
+                    action: "machine.clone".to_string(),
+                    target: format!("{source_name} → {name}"),
+                }));
+            }
+            Err(err) => emit_error(
+                &tx,
+                resource,
+                "machines.clone",
+                Some("machine.clone".to_string()),
+                err,
+            ),
+        },
+        BackendCommand::UpdateMachine {
+            id,
+            name,
+            cpus,
+            memory_mib,
+            disk_gib,
+        } => {
+            match rpc_call(
+                socket,
+                "machines.update",
+                json!({"id": id, "cpus": cpus, "memoryMiB": memory_mib, "diskGiB": disk_gib}),
+            )
+            .await
+            {
+                Ok(_) => {
+                    let _ = tx.send(BackendEvent::Completed(Completed {
+                        resource: ResourceKind::Machines,
+                        action: "machine.update".to_string(),
+                        target: name,
+                    }));
+                }
+                Err(err) => emit_error(
+                    &tx,
+                    resource,
+                    "machines.update",
+                    Some("machine.update".to_string()),
+                    err,
+                ),
+            }
+        }
+        BackendCommand::SnapshotCreate { id, name, snapshot } => {
+            match rpc_call(
+                socket,
+                "machines.snapshots.create",
+                json!({"id": id, "name": snapshot}),
+            )
+            .await
+            {
+                Ok(_) => {
+                    let _ = tx.send(BackendEvent::Completed(Completed {
+                        resource: ResourceKind::MachineDetail,
+                        action: "snapshot.create".to_string(),
+                        target: format!("{name} · {snapshot}"),
+                    }));
+                }
+                Err(err) => emit_error(
+                    &tx,
+                    resource,
+                    "machines.snapshots.create",
+                    Some("snapshot.create".to_string()),
+                    err,
+                ),
+            }
+        }
+        BackendCommand::SnapshotRestore { id, name, snapshot } => {
+            match rpc_call(
+                socket,
+                "machines.snapshots.restore",
+                json!({"id": id, "name": snapshot}),
+            )
+            .await
+            {
+                Ok(_) => {
+                    let _ = tx.send(BackendEvent::Completed(Completed {
+                        resource: ResourceKind::MachineDetail,
+                        action: "snapshot.restore".to_string(),
+                        target: format!("{name} · {snapshot}"),
+                    }));
+                }
+                Err(err) => emit_error(
+                    &tx,
+                    resource,
+                    "machines.snapshots.restore",
+                    Some("snapshot.restore".to_string()),
+                    err,
+                ),
+            }
+        }
+        BackendCommand::SnapshotRemove { id, snapshot } => {
+            match rpc_call(
+                socket,
+                "machines.snapshots.remove",
+                json!({"id": id, "name": snapshot}),
+            )
+            .await
+            {
+                Ok(_) => {
+                    let _ = tx.send(BackendEvent::Completed(Completed {
+                        resource: ResourceKind::MachineDetail,
+                        action: "snapshot.remove".to_string(),
+                        target: snapshot,
+                    }));
+                }
+                Err(err) => emit_error(
+                    &tx,
+                    resource,
+                    "machines.snapshots.remove",
+                    Some("snapshot.remove".to_string()),
+                    err,
+                ),
+            }
+        }
+        BackendCommand::SetPorts { id, name, ports } => {
+            let payload: Vec<Value> = ports
+                .iter()
+                .map(|p| {
+                    json!({
+                        "hostPort": p.host_port,
+                        "guestPort": p.guest_port,
+                        "protocol": p.protocol,
+                        "bindLan": p.bind_lan,
+                        "label": p.label,
+                    })
+                })
+                .collect();
+            match rpc_call(
+                socket,
+                "machines.ports.set",
+                json!({"id": id, "ports": payload}),
+            )
+            .await
+            {
+                Ok(_) => {
+                    let _ = tx.send(BackendEvent::Completed(Completed {
+                        resource: ResourceKind::MachineDetail,
+                        action: "ports.set".to_string(),
+                        target: name,
+                    }));
+                }
+                Err(err) => emit_error(
+                    &tx,
+                    resource,
+                    "machines.ports.set",
+                    Some("ports.set".to_string()),
+                    err,
+                ),
+            }
+        }
+        BackendCommand::SettingsLoad => {
+            let get = rpc_call(socket, "settings.get", json!({})).await;
+            let schema = rpc_call(socket, "settings.schema", json!({})).await;
+            let mut get_value: Option<Value> = None;
+            let mut schema_value: Option<Value> = None;
+            let mut unavailable_count = 0;
+            match get {
+                Ok(v) => get_value = Some(v),
+                Err(e) => {
+                    let info = ErrorInfo::from_rpc("settings.get", &e);
+                    if info.is_unavailable() {
+                        unavailable_count += 1;
+                    } else {
+                        emit_error(&tx, resource, "settings.get", None, e);
+                        return;
+                    }
+                }
+            }
+            match schema {
+                Ok(v) => schema_value = Some(v),
+                Err(e) => {
+                    let info = ErrorInfo::from_rpc("settings.schema", &e);
+                    if info.is_unavailable() {
+                        unavailable_count += 1;
+                    } else {
+                        emit_error(&tx, resource, "settings.schema", None, e);
+                        return;
+                    }
+                }
+            }
+            let local_fallback = unavailable_count == 2;
+            if unavailable_count > 0 && !local_fallback {
+                let method = if get_value.is_none() {
+                    "settings.get"
+                } else {
+                    "settings.schema"
+                };
+                let _ = tx.send(BackendEvent::MethodUnavailable {
+                    resource,
+                    method: method.to_string(),
+                });
+            }
+            let settings = parse_settings(schema_value.as_ref(), get_value.as_ref());
+            let _ = tx.send(BackendEvent::Settings {
+                settings,
+                local_fallback,
+            });
+        }
+        BackendCommand::SettingsSet { key, value } => {
+            match rpc_call(socket, "settings.set", json!({"key": key, "value": value})).await {
+                Ok(_) => {
+                    let _ = tx.send(BackendEvent::Completed(Completed {
+                        resource: ResourceKind::Settings,
+                        action: "settings.set".to_string(),
+                        target: key,
+                    }));
+                }
+                Err(err) => emit_error(
+                    &tx,
+                    resource,
+                    "settings.set",
+                    Some("settings.set".to_string()),
+                    err,
+                ),
+            }
+        }
+        BackendCommand::AgentsLoad => {
+            let values = match rpc_call(socket, "settings.get", json!({})).await {
+                Ok(v) => parse_settings_values(&v),
+                Err(err) => {
+                    let info = ErrorInfo::from_rpc("settings.get", &err);
+                    if info.is_offline() {
+                        let _ = tx.send(BackendEvent::Offline {
+                            resource,
+                            message: info.message,
+                        });
+                        return;
+                    }
+                    if info.is_unavailable() {
+                        let _ = tx.send(BackendEvent::MethodUnavailable {
+                            resource,
+                            method: "settings.get".to_string(),
+                        });
+                    } else {
+                        emit_error(&tx, resource, "settings.get", None, err);
+                        return;
+                    }
+                    Settings::defaults()
+                        .to_json()
+                        .as_object()
+                        .cloned()
+                        .unwrap_or_default()
+                }
+            };
+            let mut policy = crate::backend::view_models::policy_from_settings(&values);
+            if let Ok(status) = rpc_call(socket, "system.status", json!({})).await {
+                if let Some(agent) = status.get("agent") {
+                    if let Some(running) = agent
+                        .get("mcpRunning")
+                        .or_else(|| agent.get("running"))
+                        .and_then(Value::as_bool)
+                    {
+                        policy.server_running = running;
+                    }
+                    if let Some(enabled) = agent.get("enabled").and_then(Value::as_bool) {
+                        policy.server_enabled = enabled;
+                    }
+                    if let Some(policy_str) = agent.get("policy").and_then(Value::as_str) {
+                        policy.mode = match policy_str {
+                            "read-only" => podstack_core::PolicyMode::ReadOnly,
+                            "ask" => podstack_core::PolicyMode::Ask,
+                            _ => podstack_core::PolicyMode::Trusted,
+                        };
+                    }
+                }
+            }
+            let connections = match rpc_call(socket, "agent.connections.list", json!({})).await {
+                Ok(v) => parse_connections(&v),
+                Err(err) => {
+                    let info = ErrorInfo::from_rpc("agent.connections.list", &err);
+                    if info.is_unavailable() {
+                        let _ = tx.send(BackendEvent::MethodUnavailable {
+                            resource: ResourceKind::Connections,
+                            method: "agent.connections.list".to_string(),
+                        });
+                        Vec::new()
+                    } else if info.is_offline() {
+                        let _ = tx.send(BackendEvent::Offline {
+                            resource,
+                            message: info.message,
+                        });
+                        return;
+                    } else {
+                        emit_error(
+                            &tx,
+                            ResourceKind::Connections,
+                            "agent.connections.list",
+                            None,
+                            err,
+                        );
+                        Vec::new()
+                    }
+                }
+            };
+            let approvals = match rpc_call(socket, "agent.approvals.list", json!({})).await {
+                Ok(v) => parse_approvals(&v, chrono::Utc::now()),
+                Err(err) => {
+                    let info = ErrorInfo::from_rpc("agent.approvals.list", &err);
+                    if info.is_unavailable() {
+                        let _ = tx.send(BackendEvent::MethodUnavailable {
+                            resource: ResourceKind::Approvals,
+                            method: "agent.approvals.list".to_string(),
+                        });
+                        Vec::new()
+                    } else if info.is_offline() {
+                        let _ = tx.send(BackendEvent::Offline {
+                            resource,
+                            message: info.message,
+                        });
+                        return;
+                    } else {
+                        emit_error(
+                            &tx,
+                            ResourceKind::Approvals,
+                            "agent.approvals.list",
+                            None,
+                            err,
+                        );
+                        Vec::new()
+                    }
+                }
+            };
+            let _ = tx.send(BackendEvent::Agent {
+                policy,
+                connections,
+                approvals,
+            });
+        }
+        BackendCommand::ConnectionsLoad => {
+            if let Some(value) =
+                list_call(socket, &tx, resource, "agent.connections.list", json!({})).await
+            {
+                let _ = tx.send(BackendEvent::Connections {
+                    items: parse_connections(&value),
+                });
+            }
+        }
+        BackendCommand::ApprovalsLoad => {
+            if let Some(value) =
+                list_call(socket, &tx, resource, "agent.approvals.list", json!({})).await
+            {
+                let _ = tx.send(BackendEvent::Approvals {
+                    items: parse_approvals(&value, chrono::Utc::now()),
+                });
+            }
+        }
+        BackendCommand::DecideApproval { id, decision } => {
+            let decision_value = serde_json::to_value(decision).unwrap_or_else(|_| json!("deny"));
+            match rpc_call(
+                socket,
+                "agent.approvals.decide",
+                json!({"id": id, "decision": decision_value}),
+            )
+            .await
+            {
+                Ok(_) => {
+                    let _ = tx.send(BackendEvent::ApprovalDecided { id, decision });
+                }
+                Err(err) => emit_error(
+                    &tx,
+                    resource,
+                    "agent.approvals.decide",
+                    Some(if decision == ApprovalDecision::Deny {
+                        "approval.deny".to_string()
+                    } else {
+                        "approval.allow".to_string()
+                    }),
+                    err,
+                ),
+            }
+        }
+        BackendCommand::RevokeConnection { id } => {
+            match rpc_call(
+                socket,
+                "agent.connections.revoke",
+                json!({"id": id, "session": id}),
+            )
+            .await
+            {
+                Ok(_) => {
+                    let _ = tx.send(BackendEvent::Completed(Completed {
+                        resource: ResourceKind::Connections,
+                        action: "connection.revoke".to_string(),
+                        target: id,
+                    }));
+                }
+                Err(err) => emit_error(
+                    &tx,
+                    resource,
+                    "agent.connections.revoke",
+                    Some("connection.revoke".to_string()),
+                    err,
+                ),
+            }
+        }
+        BackendCommand::RevokeAllConnections => {
+            match rpc_call(socket, "agent.connections.revokeAll", json!({})).await {
+                Ok(_) => {
+                    let _ = tx.send(BackendEvent::Completed(Completed {
+                        resource: ResourceKind::Connections,
+                        action: "connection.revokeAll".to_string(),
+                        target: String::new(),
+                    }));
+                }
+                Err(err) => emit_error(
+                    &tx,
+                    resource,
+                    "agent.connections.revokeAll",
+                    Some("connection.revokeAll".to_string()),
+                    err,
+                ),
+            }
+        }
+        BackendCommand::AuditQuery {
+            since,
+            actor,
+            result,
+        } => {
+            let mut params = Map::new();
+            params.insert("limit".into(), json!(500));
+            if let Some(since) = since {
+                params.insert("since".into(), json!(since));
+            }
+            if let Some(actor) = actor {
+                params.insert("actor".into(), json!(actor));
+            }
+            if let Some(result) = result {
+                params.insert("result".into(), json!(result));
+            }
+            if let Some(value) =
+                list_call(socket, &tx, resource, "audit.query", Value::Object(params)).await
+            {
+                let _ = tx.send(BackendEvent::Audit {
+                    events: parse_audit_events(&value),
+                });
+            }
+        }
+        BackendCommand::OpenTerminal { target, label } => {
+            let argv = target.argv();
+            match launch_terminal(&argv) {
+                Ok(()) => {
+                    let _ = tx.send(BackendEvent::Completed(Completed {
+                        resource: ResourceKind::Terminal,
+                        action: "terminal.open".to_string(),
+                        target: label,
+                    }));
+                }
+                Err(message) => {
+                    let _ = tx.send(BackendEvent::Toast(ToastInfo {
+                        kind: ToastKind::Danger,
+                        title: "Não foi possível abrir o terminal".to_string(),
+                        body: Some(message),
+                    }));
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Terminal externo (D5)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TerminalSpec {
+    pub program: String,
+    pub prefix_args: Vec<String>,
+}
+
+/// Escolhe o emulador externo: `$TERMINAL` → `xdg-terminal-exec` → `xterm`.
+pub fn find_terminal(env_terminal: Option<&str>, exists: impl Fn(&str) -> bool) -> TerminalSpec {
+    if let Some(program) = env_terminal.map(str::trim).filter(|p| !p.is_empty()) {
+        return TerminalSpec {
+            program: program.to_string(),
+            prefix_args: prefix_args_for(program),
+        };
+    }
+    if exists("xdg-terminal-exec") {
+        return TerminalSpec {
+            program: "xdg-terminal-exec".to_string(),
+            prefix_args: Vec::new(),
+        };
+    }
+    TerminalSpec {
+        program: "xterm".to_string(),
+        prefix_args: vec!["-e".to_string()],
+    }
+}
+
+fn prefix_args_for(program: &str) -> Vec<String> {
+    let base = program.rsplit('/').next().unwrap_or(program);
+    match base {
+        "xdg-terminal-exec" | "foot" => Vec::new(),
+        "gnome-terminal" | "kgx" | "ptyxis" => vec!["--".to_string()],
+        "wezterm" => vec!["start".to_string(), "--".to_string()],
+        _ => vec!["-e".to_string()],
+    }
+}
+
+pub fn terminal_command_line(
+    program: &str,
+    prefix_args: &[String],
+    argv: &[String],
+) -> Vec<String> {
+    let mut line = Vec::with_capacity(1 + prefix_args.len() + argv.len());
+    line.push(program.to_string());
+    line.extend(prefix_args.iter().cloned());
+    line.extend(argv.iter().cloned());
+    line
+}
+
+fn program_exists(program: &str) -> bool {
+    if program.contains('/') {
+        return Path::new(program).exists();
+    }
+    std::env::var_os("PATH")
+        .map(|paths| std::env::split_paths(&paths).any(|dir| dir.join(program).exists()))
+        .unwrap_or(false)
+}
+
+pub fn launch_terminal(argv: &[String]) -> Result<(), String> {
+    if argv.is_empty() {
+        return Err("comando vazio".to_string());
+    }
+    let env_terminal = std::env::var("TERMINAL").ok();
+    let spec = find_terminal(env_terminal.as_deref(), program_exists);
+    let line = terminal_command_line(&spec.program, &spec.prefix_args, argv);
+    use std::process::{Command, Stdio};
+    let mut command = Command::new(&line[0]);
+    command
+        .args(&line[1..])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    match command.spawn() {
+        Ok(_) => Ok(()),
+        Err(err) => Err(format!("{}: {err}", line.join(" "))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terminal_selection_prefers_env_then_xdg_then_xterm() {
+        let spec = find_terminal(Some("kitty"), |_| true);
+        assert_eq!(spec.program, "kitty");
+        assert_eq!(spec.prefix_args, vec!["-e"]);
+        let spec = find_terminal(None, |p| p == "xdg-terminal-exec");
+        assert_eq!(spec.program, "xdg-terminal-exec");
+        assert!(spec.prefix_args.is_empty());
+        let spec = find_terminal(None, |_| false);
+        assert_eq!(spec.program, "xterm");
+        assert_eq!(spec.prefix_args, vec!["-e"]);
+        let spec = find_terminal(Some("gnome-terminal"), |_| true);
+        assert_eq!(spec.prefix_args, vec!["--"]);
+    }
+
+    #[test]
+    fn terminal_command_lines_for_container_and_machine() {
+        let argv = TerminalTarget::ContainerExec { id: "api".into() }.argv();
+        assert_eq!(argv[1..], ["container", "exec", "-it", "api"]);
+        let line = terminal_command_line("xterm", &["-e".into()], &argv);
+        assert_eq!(line[0], "xterm");
+        assert_eq!(line[1], "-e");
+        assert_eq!(&line[line.len() - 4..], ["container", "exec", "-it", "api"]);
+        let ssh = TerminalTarget::MachineSsh {
+            host: "127.0.0.1".into(),
+            port: 2222,
+            user: "dev".into(),
+        }
+        .argv();
+        assert_eq!(ssh, vec!["ssh", "-p", "2222", "dev@127.0.0.1"]);
+    }
+
+    #[test]
+    fn create_specs_build_rpc_params() {
+        let spec = ContainerCreateSpec {
+            image: "nginx:1.27".into(),
+            name: "api".into(),
+            ports: vec!["8080:80".into()],
+            volumes: vec!["data:/data".into()],
+            env: vec!["PORT=8080".into()],
+            command: Some("nginx -g daemon off;".into()),
+            workdir: Some("/app".into()),
+            user: None,
+            restart_policy: Some("unless-stopped".into()),
+            cpus: Some(1.5),
+            memory_mb: Some(512),
+        };
+        let params = spec.to_params();
+        assert_eq!(params["image"], "nginx:1.27");
+        assert_eq!(params["command"][0], "nginx");
+        assert_eq!(params["ports"][0], "8080:80");
+        assert_eq!(params["user"], Value::Null);
+        let machine = MachineCreateSpec {
+            name: "web-01".into(),
+            distro: "ubuntu:24.04".into(),
+            cpus: 2,
+            memory_mib: 4096,
+            disk_gib: 40,
+            user: "dev".into(),
+            ssh: true,
+            forward_ssh_agent: false,
+            isolated: false,
+            cloud_init: None,
+            ports: vec![],
+            mounts: vec![],
+        };
+        let params = machine.to_params();
+        assert_eq!(params["distro"], "ubuntu:24.04");
+        assert_eq!(params["memoryMiB"], 4096);
+        assert_eq!(params["ssh"], true);
+        assert!(params.get("cloudInit").is_none());
+    }
+
+    #[test]
+    fn maps_rpc_errors_to_actionable_info() {
+        let err = RpcError::method_not_found("containers.list");
+        let info = ErrorInfo::from_rpc("containers.list", &err);
+        assert!(info.is_unavailable());
+        assert!(!info.is_offline());
+        assert_eq!(info.code, "PODSTACK_METHOD_NOT_FOUND");
+        let err = RpcError::daemon_unavailable("socket ausente");
+        let info = ErrorInfo::from_rpc("system.status", &err);
+        assert!(info.is_offline());
+        assert!(info.retryable);
+        let err = RpcError::with_data(
+            codes::PODSTACK_PERMISSION_DENIED,
+            "negado",
+            json!({"remediation": "ajuste a política", "retryable": false}),
+        );
+        let info = ErrorInfo::from_rpc("containers.remove", &err);
+        assert_eq!(info.remediation.as_deref(), Some("ajuste a política"));
+        assert!(!info.retryable);
+        assert_eq!(info.code, "PODSTACK_PERMISSION_DENIED");
+    }
+}

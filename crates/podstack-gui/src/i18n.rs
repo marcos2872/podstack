@@ -1,0 +1,361 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! i18n do app via `rust-i18n` (D13), catálogos isolados em `locales/`
+//! (`pt-BR` fonte, `en-US` tradução completa).
+
+use crate::backend::backend::ErrorInfo;
+use crate::backend::view_models::{MachineState, PolicyVm};
+use crate::components::toast::ToastKind;
+use crate::validation::FieldError;
+use podstack_core::policy::RiskClass;
+use rust_i18n::t;
+
+pub const LOCALES: [&str; 2] = ["pt-BR", "en-US"];
+
+pub fn set_locale(locale: &str) {
+    let locale = if locale == "en-US" { "en-US" } else { "pt-BR" };
+    rust_i18n::set_locale(locale);
+}
+
+pub fn current_locale() -> String {
+    rust_i18n::locale().to_string()
+}
+
+pub fn is_pt_br() -> bool {
+    current_locale().starts_with("pt")
+}
+
+/// Texto de erro de campo (validação inline).
+pub fn field_error_text(err: &FieldError) -> String {
+    match err {
+        FieldError::Required => t!("Campo obrigatório").to_string(),
+        FieldError::NameInvalid => {
+            t!("Nome inválido: use minúsculas, números e hífen (RFC 1123)").to_string()
+        }
+        FieldError::ImageInvalid => t!("Referência de imagem inválida").to_string(),
+        FieldError::PortInvalid => t!("Porta inválida: use host:container").to_string(),
+        FieldError::PortOutOfRange => t!("Porta fora da faixa 1–65535").to_string(),
+        FieldError::PortConflict(port) => {
+            t!("Porta %{port} já está em uso", port = port).to_string()
+        }
+        FieldError::VolumeInvalid => t!("Volume inválido: use origem:destino[:ro]").to_string(),
+        FieldError::CidrInvalid => t!("CIDR inválido (ex.: 10.88.0.0/24)").to_string(),
+        FieldError::GatewayInvalid => t!("Gateway inválido (IPv4)").to_string(),
+        FieldError::CpuRange => t!("CPUs devem estar entre 1 e 256").to_string(),
+        FieldError::MemoryMin => t!("Memória mínima de 1 GiB").to_string(),
+        FieldError::DiskMin => t!("Disco mínimo de 1 GiB").to_string(),
+        FieldError::UserInvalid => t!("Usuário inválido (minúsculas, números, _ e -)").to_string(),
+        FieldError::PhraseMismatch => t!("Frase de confirmação não confere").to_string(),
+        FieldError::SnapshotNameInvalid => t!("Nome de snapshot inválido").to_string(),
+    }
+}
+
+/// Título curto acionável para erros RPC.
+pub fn error_title_for(info: &ErrorInfo) -> String {
+    match info.code.as_str() {
+        "PODSTACK_DAEMON_UNAVAILABLE" => t!("Daemon indisponível").to_string(),
+        "PODSTACK_ENGINE_UNAVAILABLE" => t!("Engine indisponível").to_string(),
+        "PODSTACK_NOT_FOUND" => t!("Recurso não encontrado").to_string(),
+        "PODSTACK_CONFLICT" => t!("Conflito de nome ou porta").to_string(),
+        "PODSTACK_PERMISSION_DENIED" | "PODSTACK_CONSENT_REQUIRED" => {
+            t!("Permissão negada").to_string()
+        }
+        "PODSTACK_TIMEOUT" => t!("Tempo esgotado").to_string(),
+        "PODSTACK_NOT_IMPLEMENTED" | "PODSTACK_METHOD_NOT_FOUND" => {
+            t!("Recurso ainda não suportado pelo daemon").to_string()
+        }
+        "PODSTACK_INVALID_PARAMS" => t!("Parâmetros inválidos").to_string(),
+        "PODSTACK_CANCELLED" => t!("Operação cancelada").to_string(),
+        _ => t!("Falha na operação").to_string(),
+    }
+}
+
+/// Consequência curta de uma ação de agente por classe de risco.
+pub fn risk_consequence(risk: RiskClass, target: &str) -> String {
+    match risk {
+        RiskClass::Read => t!(
+            "Leitura de %{target}: sem efeitos colaterais.",
+            target = target
+        )
+        .to_string(),
+        RiskClass::Mutate => t!(
+            "A ação altera “%{target}”, mas pode ser revertida depois.",
+            target = target
+        )
+        .to_string(),
+        RiskClass::Destructive => t!(
+            "A ação remove “%{target}” permanentemente. Esta ação não pode ser desfeita.",
+            target = target
+        )
+        .to_string(),
+        RiskClass::HighRisk => t!(
+            "Ação de alto risco em “%{target}” (exec/arquivos/rede). Revise os argumentos.",
+            target = target
+        )
+        .to_string(),
+        RiskClass::Privileged => t!(
+            "Ação administrativa nunca deve ser exposta a agentes.",
+            target = target
+        )
+        .to_string(),
+    }
+}
+
+pub fn risk_label(risk: RiskClass) -> String {
+    match risk {
+        RiskClass::Read => t!("Leitura").to_string(),
+        RiskClass::Mutate => t!("Mutação").to_string(),
+        RiskClass::Destructive => t!("Destrutiva").to_string(),
+        RiskClass::HighRisk => t!("Alto risco").to_string(),
+        RiskClass::Privileged => t!("Administração").to_string(),
+    }
+}
+
+pub fn connection_scope_label(scope: crate::backend::view_models::ConnectionScope) -> String {
+    use crate::backend::view_models::ConnectionScope;
+    match scope {
+        ConnectionScope::Read => t!("Leitura").to_string(),
+        ConnectionScope::Confirm => t!("Confirmar").to_string(),
+        ConnectionScope::Full => t!("Total").to_string(),
+    }
+}
+
+pub fn policy_mode_label(policy: &PolicyVm) -> String {
+    match policy.mode {
+        podstack_core::PolicyMode::ReadOnly => t!("Somente leitura").to_string(),
+        podstack_core::PolicyMode::Ask => t!("Confirmar mutações").to_string(),
+        podstack_core::PolicyMode::Trusted => t!("Liberar tudo").to_string(),
+    }
+}
+
+pub fn machine_state_label(state: MachineState) -> String {
+    match state {
+        MachineState::Running => t!("Em execução").to_string(),
+        MachineState::Stopped => t!("Parada").to_string(),
+        MachineState::Starting => t!("Iniciando").to_string(),
+        MachineState::Stopping => t!("Parando…").to_string(),
+        MachineState::Provisioning => t!("Provisionando").to_string(),
+        MachineState::Error => t!("Erro").to_string(),
+        MachineState::Unknown => t!("Desconhecido").to_string(),
+    }
+}
+
+pub fn setting_label(key: &str) -> String {
+    match key {
+        "general.language" => t!("Idioma da interface").to_string(),
+        "appearance.theme" => t!("Tema").to_string(),
+        "engine.mode" => t!("Modo do engine").to_string(),
+        "engine.socket" => t!("Socket do Podman").to_string(),
+        "agent.mcp.enabled" => t!("Servidor MCP local").to_string(),
+        "agent.policy" => t!("Política de permissões").to_string(),
+        "agent.trustDestructive" => t!("Confiar em ações destrutivas").to_string(),
+        "agent.exec.enabled" => t!("Permitir exec por agentes").to_string(),
+        "agent.files.enabled" => t!("Permitir transferência de arquivos").to_string(),
+        "agent.allowedLocalPaths" => t!("Diretórios permitidos").to_string(),
+        "agent.allowTools" => t!("Ferramentas permitidas").to_string(),
+        "agent.denyTools" => t!("Ferramentas bloqueadas").to_string(),
+        "agent.output.maxBytes" => t!("Limite de saída por ferramenta (bytes)").to_string(),
+        "agent.rateLimitPerMinute" => t!("Limite de chamadas por minuto").to_string(),
+        "agent.callTimeoutSeconds" => t!("Timeout de chamada (s)").to_string(),
+        "agent.approval.timeoutSeconds" => t!("Timeout de aprovação (s)").to_string(),
+        "agent.audit.retentionDays" => t!("Retenção da auditoria (dias)").to_string(),
+        "agent.allowRootful" => t!("Permitir mutações com engine rootful").to_string(),
+        "agent.mcp.http.enabled" => t!("MCP via HTTP loopback (v2)").to_string(),
+        "agent.mcp.httpPort" => t!("Porta do MCP HTTP").to_string(),
+        other => other.to_string(),
+    }
+}
+
+pub fn setting_description(key: &str, fallback: &str) -> String {
+    match key {
+        "agent.policy" => t!("Somente leitura, confirmar mutações ou liberar tudo.").to_string(),
+        "agent.mcp.enabled" => {
+            t!("Permite que clientes autorizados controlem containers e VMs via MCP.").to_string()
+        }
+        "appearance.theme" => t!("Segue o sistema, ou força o tema claro/escuro.").to_string(),
+        "general.language" => t!("Idioma da interface (pt-BR ou en-US).").to_string(),
+        _ if !fallback.is_empty() => fallback.to_string(),
+        _ => String::new(),
+    }
+}
+
+pub fn completion_text(action: &str, target: &str) -> (ToastKind, String) {
+    match action {
+        "container.start" => (
+            ToastKind::Success,
+            t!("Container “%{name}” iniciado", name = target).to_string(),
+        ),
+        "container.stop" => (
+            ToastKind::Success,
+            t!("Container “%{name}” parado", name = target).to_string(),
+        ),
+        "container.restart" => (
+            ToastKind::Success,
+            t!("Container “%{name}” reiniciado", name = target).to_string(),
+        ),
+        "container.pause" => (
+            ToastKind::Info,
+            t!("Container “%{name}” pausado", name = target).to_string(),
+        ),
+        "container.unpause" => (
+            ToastKind::Success,
+            t!("Container “%{name}” retomado", name = target).to_string(),
+        ),
+        "container.create" => (
+            ToastKind::Success,
+            t!("Container “%{name}” criado", name = target).to_string(),
+        ),
+        "container.remove" => {
+            if let Ok(count) = target.parse::<usize>() {
+                if count == 1 {
+                    (ToastKind::Success, t!("Container removido").to_string())
+                } else {
+                    (
+                        ToastKind::Success,
+                        t!("%{count} containers removidos", count = count).to_string(),
+                    )
+                }
+            } else {
+                (ToastKind::Success, t!("Container removido").to_string())
+            }
+        }
+        "image.pull" => (
+            ToastKind::Success,
+            t!("Imagem “%{name}” puxada", name = target).to_string(),
+        ),
+        "image.remove" => (
+            ToastKind::Success,
+            t!("Imagem “%{name}” removida", name = target).to_string(),
+        ),
+        "image.prune" => (
+            ToastKind::Success,
+            t!(
+                "Limpeza de imagens concluída (%{count} removidas)",
+                count = target
+            )
+            .to_string(),
+        ),
+        "volume.create" => (
+            ToastKind::Success,
+            t!("Volume “%{name}” criado", name = target).to_string(),
+        ),
+        "volume.remove" => (
+            ToastKind::Success,
+            t!("Volume “%{name}” removido", name = target).to_string(),
+        ),
+        "volume.prune" => (
+            ToastKind::Success,
+            t!(
+                "Limpeza de volumes concluída (%{count} removidos)",
+                count = target
+            )
+            .to_string(),
+        ),
+        "network.create" => (
+            ToastKind::Success,
+            t!("Rede “%{name}” criada", name = target).to_string(),
+        ),
+        "network.remove" => (
+            ToastKind::Success,
+            t!("Rede “%{name}” removida", name = target).to_string(),
+        ),
+        "machine.create" => (
+            ToastKind::Success,
+            t!("Máquina “%{name}” criada", name = target).to_string(),
+        ),
+        "machine.start" => (
+            ToastKind::Success,
+            t!("Máquina “%{name}” iniciada", name = target).to_string(),
+        ),
+        "machine.stop" => (
+            ToastKind::Success,
+            t!("Máquina “%{name}” parada", name = target).to_string(),
+        ),
+        "machine.restart" => (
+            ToastKind::Success,
+            t!("Máquina “%{name}” reiniciada", name = target).to_string(),
+        ),
+        "machine.delete" => (
+            ToastKind::Success,
+            t!("Máquina “%{name}” excluída", name = target).to_string(),
+        ),
+        "machine.clone" => (
+            ToastKind::Success,
+            t!("Máquina clonada: %{name}", name = target).to_string(),
+        ),
+        "machine.update" => (
+            ToastKind::Success,
+            t!("Recursos de “%{name}” atualizados", name = target).to_string(),
+        ),
+        "snapshot.create" => (
+            ToastKind::Success,
+            t!("Snapshot criado: %{name}", name = target).to_string(),
+        ),
+        "snapshot.restore" => (
+            ToastKind::Success,
+            t!("Snapshot restaurado: %{name}", name = target).to_string(),
+        ),
+        "snapshot.remove" => (
+            ToastKind::Success,
+            t!("Snapshot “%{name}” removido", name = target).to_string(),
+        ),
+        "ports.set" => (
+            ToastKind::Success,
+            t!("Portas de “%{name}” atualizadas", name = target).to_string(),
+        ),
+        "settings.set" => (
+            ToastKind::Success,
+            t!("Configuração aplicada: %{key}", key = target).to_string(),
+        ),
+        "connection.revoke" => (ToastKind::Success, t!("Conexão revogada").to_string()),
+        "connection.revokeAll" => (
+            ToastKind::Success,
+            t!("Todas as conexões foram revogadas").to_string(),
+        ),
+        "terminal.open" => (
+            ToastKind::Info,
+            t!("Terminal aberto para %{name}", name = target).to_string(),
+        ),
+        _ => (ToastKind::Success, format!("{action} · {target}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::backend::ErrorInfo;
+    use crate::components::toast::ToastKind;
+    use std::sync::Mutex;
+
+    static LOCALE_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn locales_switch_and_translate() {
+        let _guard = LOCALE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        set_locale("pt-BR");
+        assert!(is_pt_br());
+        let pt = field_error_text(&FieldError::Required);
+        set_locale("en-US");
+        assert!(!is_pt_br());
+        let en = field_error_text(&FieldError::Required);
+        assert_ne!(pt, en);
+        set_locale("pt-BR");
+    }
+
+    #[test]
+    fn action_titles_are_actionable() {
+        let _guard = LOCALE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let info = ErrorInfo {
+            method: "containers.remove".into(),
+            code: "PODSTACK_NOT_FOUND".into(),
+            rpc_code: -32002,
+            message: "não encontrado".into(),
+            remediation: None,
+            retryable: false,
+        };
+        set_locale("pt-BR");
+        assert_eq!(error_title_for(&info), "Recurso não encontrado");
+        let (kind, title) = completion_text("container.start", "api");
+        assert_eq!(kind, ToastKind::Success);
+        assert!(title.contains("api"));
+    }
+}

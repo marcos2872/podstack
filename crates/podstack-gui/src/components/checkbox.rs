@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! `Checkbox` e `Radio` (§4.7).
+
+use crate::theme::tokens::{self, radius, size};
+use crate::theme::Theme;
+use gpui::prelude::*;
+use gpui::{div, px, ElementId, SharedString, Stateful, Toggled};
+
+pub fn checkbox(
+    theme: &Theme,
+    id: impl Into<ElementId>,
+    checked: bool,
+    indeterminate: bool,
+    label: impl Into<SharedString>,
+    disabled: bool,
+) -> Stateful<Div> {
+    let p = theme.palette;
+    let label: SharedString = label.into();
+    let toggled = if indeterminate {
+        Toggled::Mixed
+    } else if checked {
+        Toggled::True
+    } else {
+        Toggled::False
+    };
+    let glyph: &'static str = if indeterminate {
+        "–"
+    } else if checked {
+        "✓"
+    } else {
+        ""
+    };
+    let hover = p.bg_hover;
+    div()
+        .id(id)
+        .role(gpui::Role::CheckBox)
+        .aria_toggled(toggled)
+        .aria_label(label.clone())
+        .flex()
+        .items_center()
+        .gap(px(tokens::space::MD))
+        .min_h(px(size::TARGET_MIN))
+        .cursor_pointer()
+        .rounded(px(radius::SM))
+        .when(!disabled, |el| el.hover(move |s| s.bg(hover)))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(size::CHECKBOX))
+                .rounded(px(radius::XS))
+                .border_1()
+                .border_color(if checked || indeterminate {
+                    p.accent_fill
+                } else {
+                    p.border_control
+                })
+                .bg(if checked || indeterminate {
+                    p.accent_fill
+                } else {
+                    p.bg_raised
+                })
+                .text_color(p.text_on_accent)
+                .text_size(px(tokens::SMALL.size))
+                .child(glyph),
+        )
+        .child(
+            div()
+                .text_color(if disabled {
+                    p.text_disabled
+                } else {
+                    p.text_primary
+                })
+                .text_size(px(tokens::BODY.size))
+                .line_height(px(tokens::BODY.line))
+                .font_family(tokens::UI_FONT)
+                .child(label),
+        )
+}
+
+pub fn radio(
+    theme: &Theme,
+    id: impl Into<ElementId>,
+    selected: bool,
+    label: impl Into<SharedString>,
+    disabled: bool,
+) -> Stateful<Div> {
+    let p = theme.palette;
+    let label: SharedString = label.into();
+    let hover = p.bg_hover;
+    div()
+        .id(id)
+        .role(gpui::Role::RadioButton)
+        .aria_toggled(if selected {
+            Toggled::True
+        } else {
+            Toggled::False
+        })
+        .aria_label(label.clone())
+        .flex()
+        .items_center()
+        .gap(px(tokens::space::MD))
+        .min_h(px(size::TARGET_MIN))
+        .rounded(px(radius::SM))
+        .when(!disabled, |el| {
+            el.cursor_pointer().hover(move |s| s.bg(hover))
+        })
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(size::CHECKBOX))
+                .rounded_full()
+                .border_1()
+                .border_color(if selected {
+                    p.accent_fill
+                } else {
+                    p.border_control
+                })
+                .bg(p.bg_raised)
+                .when(selected, |el| {
+                    el.child(div().size(px(8.0)).rounded_full().bg(p.accent_fill))
+                }),
+        )
+        .child(
+            div()
+                .text_color(if disabled {
+                    p.text_disabled
+                } else {
+                    p.text_primary
+                })
+                .text_size(px(tokens::BODY.size))
+                .line_height(px(tokens::BODY.line))
+                .font_family(tokens::UI_FONT)
+                .child(label),
+        )
+}

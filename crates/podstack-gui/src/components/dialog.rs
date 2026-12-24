@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Diálogo modal e confirmação destrutiva (§4.12).
+
+use crate::theme::tokens::{self, radius, size};
+use crate::theme::Theme;
+use gpui::prelude::*;
+use gpui::{div, px, Div, SharedString, Stateful};
+
+/// Scrim em tela cheia que centraliza o diálogo. Use como último filho do
+/// contêiner raiz `relative()`.
+pub fn scrim(theme: &Theme) -> Div {
+    div()
+        .absolute()
+        .top(px(0.0))
+        .left(px(0.0))
+        .w_full()
+        .h_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(theme.scrim())
+}
+
+/// Card de diálogo (largura 440/520/680/840; altura máx. 78vh).
+pub fn dialog_card(theme: &Theme, width: f32) -> Div {
+    let p = theme.palette;
+    div()
+        .flex()
+        .flex_col()
+        .w(px(width))
+        .max_h(px(620.0))
+        .rounded(px(radius::LG))
+        .border_1()
+        .border_color(p.border_default)
+        .bg(p.bg_overlay)
+        .shadow_2xl()
+        .overflow_hidden()
+}
+
+pub fn dialog_header(theme: &Theme, title: impl Into<SharedString>) -> Div {
+    let p = theme.palette;
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(tokens::space::LG))
+        .h(px(size::DIALOG_HEADER))
+        .px(px(tokens::space::XXL))
+        .flex_none()
+        .text_color(p.text_primary)
+        .text_size(px(16.0))
+        .font_weight(tokens::TITLE_CARD.weight)
+        .font_family(tokens::UI_FONT)
+        .child(title.into())
+}
+
+pub fn dialog_body(theme: &Theme) -> Stateful<Div> {
+    let p = theme.palette;
+    div()
+        .id("dialog-body")
+        .flex()
+        .flex_col()
+        .gap(px(tokens::space::XL))
+        .px(px(tokens::space::XXL))
+        .py(px(tokens::space::XL))
+        .flex_1()
+        .overflow_y_scroll()
+        .text_color(p.text_primary)
+        .text_size(px(tokens::BODY.size))
+        .font_family(tokens::UI_FONT)
+}
+
+pub fn dialog_footer(theme: &Theme) -> Div {
+    let p = theme.palette;
+    div()
+        .flex()
+        .items_center()
+        .justify_end()
+        .gap(px(tokens::space::MD))
+        .h(px(size::DIALOG_FOOTER))
+        .px(px(tokens::space::XXL))
+        .flex_none()
+        .border_t_1()
+        .border_color(p.border_subtle)
+        .bg(p.bg_overlay)
+}
