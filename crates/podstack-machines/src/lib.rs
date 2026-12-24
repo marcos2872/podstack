@@ -1,16 +1,38 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Domínio de máquinas virtuais Linux (QEMU/KVM).
+//! Domínio de máquinas virtuais Linux (QEMU/KVM) do PodStack.
 //!
-//! **STUB da fundação:** [`MachinesService`] já implementa [`RpcService`] e
-//! declara [`METHODS`], mas todos os métodos conhecidos respondem
-//! `PODSTACK_NOT_IMPLEMENTED`. O agente de machines implementa QMP, QEMU,
-//! cloud-init, SSH, arquivos, port forwards, snapshots, export/import e stats
-//! preservando a interface congelada.
+//! [`MachinesService`] implementa [`RpcService`] sobre [`manager::Manager`]
+//! preservando a interface congelada (`new`, `with_data_dir`, `RpcService`,
+//! [`METHODS`]).
+#![allow(dead_code)]
 
+mod archive;
+mod cloudinit;
+mod distro;
+mod error;
+mod manager;
+mod model;
+mod qemu;
+mod qmp;
+mod ssh;
+mod store;
+mod util;
+mod virtiofs;
+
+pub use model::{DistroImage, MachineMeta, MachineMount, MachinePort, MachineSnapshot};
+
+use manager::{CreateRequest, Manager, UpdateRequest};
 use podstack_protocol::{CallContext, RpcError, RpcService};
-use serde_json::Value;
+use serde::Serialize;
+use serde_json::{json, Map, Value};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::fs;
 use std::future::Future;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
 
 /// Métodos do domínio `machines.*` (contrato 0.1.8 + `machines.exec`).
 pub const METHODS: &[&str] = &[
@@ -56,29 +78,976 @@ pub const METHODS: &[&str] = &[
     "machines.stats.unsubscribe",
 ];
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct JobRecord {
+    job_id: String,
+    operation_id: String,
+    kind: String,
+    status: String,
+    stage: String,
+    progress: i32,
+    result: Option<Value>,
+    machine: Option<Value>,
+    error: Option<Value>,
+}
+
+struct Inner {
+    manager: Manager,
+    jobs: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    job_records: Mutex<HashMap<String, JobRecord>>,
+    console_subs: Mutex<HashSet<String>>,
+    stats_subs: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    stats_events: Mutex<HashMap<String, VecDeque<Value>>>,
+}
+
+impl Inner {
+    fn new(manager: Manager) -> Self {
+        let _ = manager.reconcile();
+        Self {
+            manager,
+            jobs: Mutex::new(HashMap::new()),
+            job_records: Mutex::new(HashMap::new()),
+            console_subs: Mutex::new(HashSet::new()),
+            stats_subs: Mutex::new(HashMap::new()),
+            stats_events: Mutex::new(HashMap::new()),
+        }
+    }
+}
+
 /// Serviço de máquinas do daemon.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone)]
 pub struct MachinesService {
-    /// Diretório de dados das VMs (definido pelo agente de machines).
     data_dir: Option<String>,
+    inner: Arc<Inner>,
+}
+
+impl std::fmt::Debug for MachinesService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MachinesService")
+            .field("data_dir", &self.data_dir)
+            .finish()
+    }
+}
+
+impl Default for MachinesService {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl MachinesService {
-    /// Cria o serviço sem diretório de dados explícito (usa default do core
-    /// quando implementado).
+    /// Cria o serviço usando `paths::data_dir().join("machines")`.
     pub fn new() -> Self {
-        Self { data_dir: None }
+        let dir = podstack_core::paths::data_dir().join("machines");
+        Self::with_dir(dir)
     }
 
     /// Cria o serviço com diretório de dados explícito.
     pub fn with_data_dir(data_dir: impl Into<String>) -> Self {
+        let data_dir = data_dir.into();
+        Self::with_dir(PathBuf::from(&data_dir))
+    }
+
+    fn with_dir(dir: PathBuf) -> Self {
+        let manager = Manager::new(dir.clone());
         Self {
-            data_dir: Some(data_dir.into()),
+            data_dir: Some(dir.to_string_lossy().into_owned()),
+            inner: Arc::new(Inner::new(manager)),
         }
     }
 
     pub fn data_dir(&self) -> Option<&str> {
         self.data_dir.as_deref()
+    }
+
+    fn manager(&self) -> &Manager {
+        &self.inner.manager
+    }
+}
+
+fn parse_obj(params: &Value) -> Result<Map<String, Value>, RpcError> {
+    match params {
+        Value::Object(map) => Ok(map.clone()),
+        Value::Null => Ok(Map::new()),
+        _ => Err(error::invalid_params(
+            "Os parâmetros devem ser um objeto JSON.",
+            "",
+        )),
+    }
+}
+
+fn req_str(map: &Map<String, Value>, key: &str, message: &str) -> Result<String, RpcError> {
+    match map.get(key) {
+        Some(Value::String(s)) if !s.trim().is_empty() => Ok(s.trim().to_string()),
+        Some(Value::String(_)) | None | Some(Value::Null) => {
+            Err(error::invalid_params(message, key))
+        }
+        _ => Err(error::invalid_params(message, key)),
+    }
+}
+
+fn opt_str(map: &Map<String, Value>, key: &str) -> Result<Option<String>, RpcError> {
+    match map.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.clone())),
+        _ => Err(error::invalid_params(
+            format!("O campo {key} deve ser uma string."),
+            key,
+        )),
+    }
+}
+
+fn opt_bool(map: &Map<String, Value>, key: &str, default: bool) -> Result<bool, RpcError> {
+    match map.get(key) {
+        None | Some(Value::Null) => Ok(default),
+        Some(Value::Bool(b)) => Ok(*b),
+        _ => Err(error::invalid_params(
+            format!("O campo {key} deve ser booleano."),
+            key,
+        )),
+    }
+}
+
+fn req_bool(map: &Map<String, Value>, key: &str) -> Result<bool, RpcError> {
+    match map.get(key) {
+        Some(Value::Bool(b)) => Ok(*b),
+        _ => Err(error::invalid_params(
+            format!("O campo {key} deve ser booleano."),
+            key,
+        )),
+    }
+}
+
+fn opt_i64(map: &Map<String, Value>, key: &str) -> Result<Option<i64>, RpcError> {
+    match map.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_i64()
+            .or_else(|| v.as_u64().and_then(|n| i64::try_from(n).ok()))
+            .map(Some)
+            .ok_or_else(|| {
+                error::invalid_params(format!("O campo {key} deve ser um inteiro."), key)
+            }),
+    }
+}
+
+fn opt_u32(map: &Map<String, Value>, key: &str) -> Result<Option<u32>, RpcError> {
+    let Some(n) = opt_i64(map, key)? else {
+        return Ok(None);
+    };
+    if n < 0 || n > u32::MAX as i64 {
+        return Err(error::invalid_params(
+            format!("O campo {key} deve ser um inteiro positivo."),
+            key,
+        ));
+    }
+    Ok(Some(n as u32))
+}
+
+fn req_u16_num(map: &Map<String, Value>, key: &str) -> Result<u16, RpcError> {
+    let n = opt_i64(map, key)?
+        .ok_or_else(|| error::invalid_params(format!("Informe o campo {key}."), key))?;
+    if !(1..=65535).contains(&n) {
+        return Err(error::invalid_params(
+            format!("O campo {key} deve estar entre 1 e 65535."),
+            n.to_string(),
+        ));
+    }
+    Ok(n as u16)
+}
+
+fn parse_ports(value: Option<&Value>) -> Result<Vec<MachinePort>, RpcError> {
+    let Some(value) = value else {
+        return Ok(Vec::new());
+    };
+    let array = value
+        .as_array()
+        .ok_or_else(|| error::invalid_params("ports deve ser um array de objetos.", "ports"))?;
+    let mut ports = Vec::new();
+    for item in array {
+        let obj = item
+            .as_object()
+            .ok_or_else(|| error::invalid_params("Cada porta deve ser um objeto.", "ports"))?;
+        let id = match obj.get("id") {
+            None | Some(Value::Null) => String::new(),
+            Some(Value::String(s)) => s.clone(),
+            _ => return Err(error::invalid_params("id de porta inválido.", "id")),
+        };
+        let host_port = req_u16_num(obj, "hostPort")?;
+        let guest_port = req_u16_num(obj, "guestPort")?;
+        let protocol = match obj.get("protocol") {
+            None | Some(Value::Null) => "tcp".to_string(),
+            Some(Value::String(s)) => s.clone(),
+            _ => {
+                return Err(error::invalid_params(
+                    "protocolo de porta inválido.",
+                    "protocol",
+                ))
+            }
+        };
+        let expose_lan = opt_bool(obj, "exposeLan", false)?;
+        let label = match obj.get("label") {
+            None | Some(Value::Null) => String::new(),
+            Some(Value::String(s)) => s.clone(),
+            _ => return Err(error::invalid_params("label de porta inválido.", "label")),
+        };
+        ports.push(MachinePort {
+            id,
+            host_port,
+            guest_port,
+            protocol,
+            expose_lan,
+            label,
+        });
+    }
+    Ok(ports)
+}
+
+fn parse_mounts(value: Option<&Value>) -> Result<Vec<MachineMount>, RpcError> {
+    let Some(value) = value else {
+        return Ok(Vec::new());
+    };
+    let array = value
+        .as_array()
+        .ok_or_else(|| error::invalid_params("mounts deve ser um array de objetos.", "mounts"))?;
+    let mut mounts = Vec::new();
+    for item in array {
+        let obj = item
+            .as_object()
+            .ok_or_else(|| error::invalid_params("Cada mount deve ser um objeto.", "mounts"))?;
+        let source = req_str(obj, "source", "Informe o source do mount.")?;
+        let target = req_str(obj, "target", "Informe o target do mount.")?;
+        let read_only = opt_bool(obj, "readOnly", false)?;
+        let tag = opt_str(obj, "tag")?.unwrap_or_default();
+        let id = opt_str(obj, "id")?.unwrap_or_default();
+        mounts.push(MachineMount {
+            id,
+            source,
+            target,
+            read_only,
+            tag,
+        });
+    }
+    Ok(mounts)
+}
+
+fn config_machine_defaults() -> Map<String, Value> {
+    let path = podstack_core::paths::config_file();
+    let Ok(bytes) = fs::read(path) else {
+        return Map::new();
+    };
+    serde_json::from_slice::<Value>(&bytes)
+        .ok()
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default()
+}
+
+impl Inner {
+    fn update_job(&self, job_id: &str, f: impl FnOnce(&mut JobRecord)) {
+        let mut records = self.job_records.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(record) = records.get_mut(job_id) {
+            f(record);
+        }
+    }
+
+    fn finish_job(&self, job_id: &str, result: Result<Value, RpcError>) {
+        {
+            let mut active = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
+            active.remove(job_id);
+        }
+        self.update_job(job_id, |record| match result {
+            Ok(value) => {
+                record.status = "succeeded".into();
+                record.stage = "done".into();
+                record.progress = 100;
+                record.machine = value.get("machine").cloned();
+                record.result = Some(value);
+                record.error = None;
+            }
+            Err(err) => {
+                let cancelled = err.code == podstack_protocol::codes::PODSTACK_CANCELLED;
+                record.status = if cancelled {
+                    "cancelled".into()
+                } else {
+                    "failed".into()
+                };
+                record.error = Some(json!({
+                    "code": err.error_code(),
+                    "message": err.message,
+                    "data": err.data,
+                }));
+            }
+        });
+    }
+}
+
+fn start_job(
+    inner: &Arc<Inner>,
+    kind: &str,
+    run: impl FnOnce(&Manager, &AtomicBool, &dyn Fn(&str, i32)) -> Result<Value, RpcError>
+        + Send
+        + 'static,
+) -> Result<Value, RpcError> {
+    let job_id = util::fresh_id(&format!("machine-{kind}"));
+    let subscription_id = util::fresh_id("sub");
+    let operation_id = util::fresh_id("op");
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let mut active = inner.jobs.lock().unwrap_or_else(|e| e.into_inner());
+        active.insert(job_id.clone(), Arc::clone(&cancel));
+    }
+    {
+        let mut records = inner.job_records.lock().unwrap_or_else(|e| e.into_inner());
+        records.insert(
+            job_id.clone(),
+            JobRecord {
+                job_id: job_id.clone(),
+                operation_id: operation_id.clone(),
+                kind: kind.to_string(),
+                status: "queued".into(),
+                stage: "queued".into(),
+                progress: 0,
+                result: None,
+                machine: None,
+                error: None,
+            },
+        );
+    }
+    let thread_inner = Arc::clone(inner);
+    let thread_job = job_id.clone();
+    let thread_cancel = Arc::clone(&cancel);
+    std::thread::spawn(move || {
+        thread_inner.update_job(&thread_job, |r| {
+            r.status = "running".into();
+        });
+        let progress_inner = Arc::clone(&thread_inner);
+        let progress_job = thread_job.clone();
+        let progress = move |stage: &str, value: i32| {
+            progress_inner.update_job(&progress_job, |r| {
+                r.stage = stage.to_string();
+                r.progress = value.clamp(0, 100);
+            });
+        };
+        let manager = thread_inner.manager.clone();
+        let result = run(&manager, &thread_cancel, &progress);
+        thread_inner.finish_job(&thread_job, result);
+    });
+    Ok(json!({
+        "jobId": job_id,
+        "subscriptionId": subscription_id,
+        "operationId": operation_id,
+        "status": "queued",
+    }))
+}
+
+impl MachinesService {
+    fn dispatch(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+        let map = parse_obj(&params)?;
+        self.dispatch_inner(method, &map)
+    }
+
+    fn dispatch_inner(&self, method: &str, map: &Map<String, Value>) -> Result<Value, RpcError> {
+        let manager = self.manager();
+        match method {
+            "machines.distros" => {
+                let items = distro::list(manager.data_dir());
+                Ok(json!({ "items": items }))
+            }
+            "machines.list" => {
+                let items: Vec<Value> = manager.list()?.iter().map(|m| m.to_json()).collect();
+                Ok(json!({ "items": items }))
+            }
+            "machines.get" => {
+                let id = req_str(map, "id", "Informe o identificador da machine.")?;
+                match manager.get(&id) {
+                    Ok(meta) => Ok(meta.to_json()),
+                    Err(err) if err.code == podstack_protocol::codes::PODSTACK_NOT_FOUND => {
+                        let records = self
+                            .inner
+                            .job_records
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        if let Some(record) = records.get(&id) {
+                            return Ok(serde_json::to_value(record).unwrap_or_else(|_| json!({})));
+                        }
+                        Err(err)
+                    }
+                    Err(err) => Err(err),
+                }
+            }
+            "machines.create" => self.handle_create(map),
+            "machines.cancel" => {
+                let job_id = req_str(map, "jobId", "Informe o job da machine.")?;
+                let active = self.inner.jobs.lock().unwrap_or_else(|e| e.into_inner());
+                let Some(flag) = active.get(&job_id) else {
+                    return Err(error::not_found(
+                        "Job de machine não está em execução.",
+                        job_id,
+                    ));
+                };
+                flag.store(true, Ordering::Relaxed);
+                Ok(json!({ "jobId": job_id, "cancelled": true }))
+            }
+            "machines.export" => self.handle_export(map),
+            "machines.import" => self.handle_import(map),
+            "machines.clone" => self.handle_clone(map),
+            "machines.rename" => {
+                let id = req_str(map, "id", "Informe o identificador da machine.")?;
+                let name = req_str(map, "name", "Informe o novo nome da machine.")?;
+                Ok(manager.rename(&id, &name)?.to_json())
+            }
+            "machines.delete" => {
+                let id = req_str(map, "id", "Informe o identificador da machine.")?;
+                let force = opt_bool(map, "force", false)?;
+                manager.delete(&id, force)?;
+                Ok(json!({ "deleted": true }))
+            }
+            "machines.start" => {
+                let id = req_str(map, "id", "Informe o identificador da machine.")?;
+                Ok(manager.start(&id)?.to_json())
+            }
+            "machines.stop" => {
+                let id = req_str(map, "id", "Informe o identificador da machine.")?;
+                let force = opt_bool(map, "force", false)?;
+                Ok(manager.stop(&id, force)?.to_json())
+            }
+            "machines.restart" => {
+                let id = req_str(map, "id", "Informe o identificador da machine.")?;
+                let force = opt_bool(map, "force", false)?;
+                Ok(manager.restart(&id, force)?.to_json())
+            }
+            "machines.update" => {
+                let id = req_str(map, "id", "Informe o identificador da machine.")?;
+                let req = UpdateRequest {
+                    cpus: opt_u32(map, "cpus")?,
+                    memory_bytes: opt_i64(map, "memoryBytes")?,
+                    disk_bytes: opt_i64(map, "diskBytes")?,
+                    forward_ssh_agent: match map.get("forwardSshAgent") {
+                        None | Some(Value::Null) => None,
+                        Some(Value::Bool(b)) => Some(*b),
+                        _ => {
+                            return Err(error::invalid_params(
+                                "O campo forwardSshAgent deve ser booleano.",
+                                "forwardSshAgent",
+                            ))
+                        }
+                    },
+                };
+                Ok(manager.update(&id, &req)?.to_json())
+            }
+            "machines.default" => {
+                if let Some(value) = map.get("name") {
+                    if !value.is_null() {
+                        let name = match value {
+                            Value::String(s) if !s.trim().is_empty() => s.trim().to_string(),
+                            _ => {
+                                return Err(error::invalid_params(
+                                    "O nome da machine default é inválido.",
+                                    "name",
+                                ))
+                            }
+                        };
+                        manager.set_default_machine(Some(&name))?;
+                    }
+                }
+                let name = manager.default_machine()?;
+                Ok(json!({ "name": name }))
+            }
+            "machines.logs" => {
+                let id = req_str(map, "id", "Informe o identificador da machine.")?;
+                let tail = opt_i64(map, "tail")?;
+                let lines = manager.logs(&id, tail)?;
+                Ok(json!({ "lines": lines }))
+            }
+            "machines.console.read" => {
+                let id = req_str(map, "id", "Informe o identificador da machine.")?;
+                let tail_bytes = opt_i64(map, "tailBytes")?;
+                let (id, data) = manager.console_read(&id, tail_bytes)?;
+                Ok(json!({ "id": id, "data": data }))
+            }
+            "machines.console" => {
+                let id = req_str(map, "id", "Informe o identificador da machine.")?;
+                let meta = manager.get(&id)?;
+                if let Some(t) = opt_i64(map, "tailBytes")? {
+                    if t < 0 {
+                        return Err(error::invalid_params(
+                            "tailBytes deve ser positivo.",
+                            t.to_string(),
+                        ));
+                    }
+                }
+                let subscription_id = util::fresh_id("sub");
+                self.inner
+                    .console_subs
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(subscription_id.clone());
+                Ok(json!({ "subscriptionId": subscription_id, "id": meta.id }))
+            }
+            "machines.console.unsubscribe" => {
+                let subscription_id =
+                    req_str(map, "subscriptionId", "Informe a subscription do console.")?;
+                let removed = self
+                    .inner
+                    .console_subs
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&subscription_id);
+                Ok(json!({ "subscriptionId": subscription_id, "cancelled": removed }))
+            }
+            "machines.ssh" => {
+                let id = req_str(map, "id", "Informe o identificador da machine.")?;
+                Ok(manager.ssh_info(&id)?.to_json())
+            }
+            "machines.exec" => {
+                let id = req_str(map, "id", "Informe o identificador da machine.")?;
+                let command_value = map.get("command").ok_or_else(|| {
+                    error::invalid_params("Informe o comando a executar na machine.", "command[]")
+                })?;
+                let array = command_value.as_array().ok_or_else(|| {
+                    error::invalid_params("command deve ser um array de strings.", "command[]")
+                })?;
+                let mut command = Vec::new();
+                for item in array {
+                    let Some(s) = item.as_str() else {
+                        return Err(error::invalid_params(
+                            "command deve ser um array de strings.",
+                            "command[]",
+                        ));
+                    };
+                    command.push(s.to_string());
+                }
+                let user = opt_str(map, "user")?;
+                let workdir = opt_str(map, "workDir")?;
+                let timeout_seconds = match opt_i64(map, "timeoutSeconds")? {
+                    None => 30u64,
+                    Some(n) if (1..=120).contains(&n) => n as u64,
+                    Some(n) => {
+                        return Err(error::invalid_params(
+                            "timeoutSeconds deve estar entre 1 e 120.",
+                            n.to_string(),
+                        ))
+                    }
+                };
+                let meta = manager.get(&id)?;
+                ssh::exec_remote(
+                    &meta,
+                    &command,
+                    user.as_deref(),
+                    workdir.as_deref(),
+                    timeout_seconds,
+                )
+            }
+            "machines.files.list" => {
+                let id = req_str(map, "id", "Informe o identificador da machine.")?;
+                let path = opt_str(map, "path")?.unwrap_or_else(|| "/".into());
+                let meta = manager.get(&id)?;
+                ssh::files_list(&meta, &path)
+            }
+            "machines.files.download" => {
+                let id = req_str(map, "id", "Informe o identificador da machine.")?;
+                let path = req_str(map, "path", "Informe o caminho remoto.")?;
+                let destination =
+                    req_str(map, "destination", "Informe o caminho local de destino.")?;
+                let meta = manager.get(&id)?;
+                ssh::files_download(&meta, &path, &destination)
+            }
+            "machines.files.upload" => {
+                let id = req_str(map, "id", "Informe o identificador da machine.")?;
+                let path = req_str(map, "path", "Informe o caminho remoto.")?;
+                let source_path = req_str(map, "sourcePath", "Informe o caminho local de origem.")?;
+                let meta = manager.get(&id)?;
+                ssh::files_upload(&meta, &path, &source_path)
+            }
+            "machines.ports.list" => {
+                let id = req_str(map, "id", "Informe o identificador da machine.")?;
+                let meta = manager.get(&id)?;
+                let items = manager.ports_list(&meta);
+                Ok(json!({ "items": items }))
+            }
+            "machines.ports.set" => {
+                let id = req_str(map, "id", "Informe o identificador da machine.")?;
+                let ports_value = map.get("ports").ok_or_else(|| {
+                    error::invalid_params("Informe a lista completa de portas em ports.", "ports")
+                })?;
+                let ports = parse_ports(Some(ports_value))?;
+                Ok(manager.set_ports(&id, &ports)?.to_json())
+            }
+            "machines.serial.list" => {
+                let id = req_str(map, "id", "Informe o identificador da machine.")?;
+                manager.serial_list(&id)
+            }
+            "machines.serial.attach" => {
+                let id = req_str(map, "id", "Informe o identificador da machine.")?;
+                let path = req_str(map, "path", "Informe o caminho da porta serial.")?;
+                let meta = manager.get(&id)?;
+                let mut paths = meta.serial_ports.clone();
+                if !paths.contains(&path) {
+                    paths.push(path);
+                }
+                Ok(manager.set_serial_ports(&id, paths)?.to_json())
+            }
+            "machines.serial.detach" => {
+                let id = req_str(map, "id", "Informe o identificador da machine.")?;
+                let path = req_str(map, "path", "Informe o caminho da porta serial.")?;
+                let meta = manager.get(&id)?;
+                let paths: Vec<String> = meta
+                    .serial_ports
+                    .into_iter()
+                    .filter(|p| p != &path)
+                    .collect();
+                Ok(manager.set_serial_ports(&id, paths)?.to_json())
+            }
+            "machines.usb.list" => {
+                let id = req_str(map, "id", "Informe o identificador da machine.")?;
+                manager.usb_list(&id)
+            }
+            "machines.usb.attach" => {
+                let id = req_str(map, "id", "Informe o identificador da machine.")?;
+                let bus = opt_i64(map, "bus")?.unwrap_or(0) as i32;
+                let address = opt_i64(map, "address")?.unwrap_or(0) as i32;
+                let meta = manager.get(&id)?;
+                let mut devices: Vec<(i32, i32)> = meta
+                    .usb_devices
+                    .iter()
+                    .map(|d| (d.bus, d.address))
+                    .collect();
+                if !devices.contains(&(bus, address)) {
+                    devices.push((bus, address));
+                }
+                Ok(manager.set_usb_devices(&id, devices)?.to_json())
+            }
+            "machines.usb.detach" => {
+                let id = req_str(map, "id", "Informe o identificador da machine.")?;
+                let bus = opt_i64(map, "bus")?.unwrap_or(0) as i32;
+                let address = opt_i64(map, "address")?.unwrap_or(0) as i32;
+                let meta = manager.get(&id)?;
+                let devices: Vec<(i32, i32)> = meta
+                    .usb_devices
+                    .iter()
+                    .filter(|d| d.bus != bus || d.address != address)
+                    .map(|d| (d.bus, d.address))
+                    .collect();
+                Ok(manager.set_usb_devices(&id, devices)?.to_json())
+            }
+            "machines.audio.set" => {
+                let id = req_str(map, "id", "Informe o identificador da machine.")?;
+                let enabled = req_bool(map, "enabled")?;
+                Ok(manager.set_audio_enabled(&id, enabled)?.to_json())
+            }
+            "machines.snapshots.list" => {
+                let id = req_str(map, "id", "Informe o identificador da machine.")?;
+                let items = manager.snapshots_list(&id)?;
+                Ok(json!({ "items": items }))
+            }
+            "machines.snapshots.create" => {
+                let id = req_str(map, "id", "Informe o identificador da machine.")?;
+                let name = req_str(map, "name", "Informe o nome do snapshot.")?;
+                Ok(serde_json::to_value(manager.snapshot_create(&id, &name)?)
+                    .unwrap_or_else(|_| json!({})))
+            }
+            "machines.snapshots.restore" => {
+                let id = req_str(map, "id", "Informe o identificador da machine.")?;
+                let name = req_str(map, "name", "Informe o nome do snapshot.")?;
+                Ok(manager.snapshot_restore(&id, &name)?.to_json())
+            }
+            "machines.snapshots.remove" => {
+                let id = req_str(map, "id", "Informe o identificador da machine.")?;
+                let name = req_str(map, "name", "Informe o nome do snapshot.")?;
+                manager.snapshot_remove(&id, &name)?;
+                Ok(json!({ "removed": true }))
+            }
+            "machines.stats" => {
+                let id = req_str(map, "id", "Informe o identificador da machine.")?;
+                manager.stats_once(&id)
+            }
+            "machines.stats.subscribe" => self.handle_stats_subscribe(map),
+            "machines.stats.unsubscribe" => {
+                let subscription_id =
+                    req_str(map, "subscriptionId", "Informe a subscription de stats.")?;
+                let removed = self
+                    .inner
+                    .stats_subs
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&subscription_id);
+                let cancelled = if let Some(flag) = removed {
+                    flag.store(true, Ordering::Relaxed);
+                    true
+                } else {
+                    false
+                };
+                self.inner
+                    .stats_events
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&subscription_id);
+                Ok(json!({ "subscriptionId": subscription_id, "cancelled": cancelled }))
+            }
+            other => Err(RpcError::not_implemented(other)),
+        }
+    }
+
+    fn handle_create(&self, map: &Map<String, Value>) -> Result<Value, RpcError> {
+        let cfg = config_machine_defaults();
+        let name = req_str(map, "name", "Informe o nome da machine.")?;
+        let distro_name = req_str(map, "distro", "Informe a distro da machine.")?;
+        let version = opt_str(map, "version")?.unwrap_or_default();
+        let arch = opt_str(map, "arch")?.unwrap_or_default();
+        let cpus = match opt_u32(map, "cpus")? {
+            Some(v) => Some(v),
+            None => cfg
+                .get("machines.cpus")
+                .and_then(|v| v.as_u64())
+                .map(|v| v as u32),
+        };
+        let memory_bytes = match opt_i64(map, "memoryBytes")? {
+            Some(v) => Some(v),
+            None => cfg.get("machines.memoryBytes").and_then(|v| v.as_i64()),
+        };
+        let disk_bytes = match opt_i64(map, "diskBytes")? {
+            Some(v) => Some(v),
+            None => cfg.get("machines.diskBytes").and_then(|v| v.as_i64()),
+        };
+        let user = opt_str(map, "user")?.unwrap_or_default();
+        let password = opt_str(map, "password")?.unwrap_or_default();
+        let user_data = opt_str(map, "userData")?.unwrap_or_default();
+        let isolate_network = opt_bool(map, "isolateNetwork", false)?;
+        let forward_ssh_agent = match map.get("forwardSshAgent") {
+            None | Some(Value::Null) => cfg
+                .get("machines.forwardSshAgent")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+            Some(Value::Bool(b)) => *b,
+            _ => {
+                return Err(error::invalid_params(
+                    "O campo forwardSshAgent deve ser booleano.",
+                    "forwardSshAgent",
+                ))
+            }
+        };
+        let isolated = match map.get("isolated") {
+            None | Some(Value::Null) => cfg
+                .get("machines.isolated")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+            Some(Value::Bool(b)) => *b,
+            _ => {
+                return Err(error::invalid_params(
+                    "O campo isolated deve ser booleano.",
+                    "isolated",
+                ))
+            }
+        };
+        let mounts = parse_mounts(map.get("mounts"))?;
+        let req = CreateRequest {
+            name,
+            distro: distro_name,
+            version,
+            arch,
+            cpus,
+            memory_bytes,
+            disk_bytes,
+            user,
+            password,
+            user_data,
+            isolate_network,
+            forward_ssh_agent,
+            mounts,
+            isolated,
+        };
+        let manager = self.manager();
+        let (arch, _) = manager.validate_create(&req)?;
+        let mut spec = req.distro.clone();
+        if !req.version.trim().is_empty() && !spec.contains(':') {
+            spec = format!("{spec}:{}", req.version.trim());
+        }
+        distro::resolve(manager.data_dir(), &spec, &arch)?;
+        let existing = manager.existing()?;
+        if existing.iter().any(|m| m.name == req.name) {
+            return Err(error::conflict_hint(
+                "Já existe uma machine com esse nome.",
+                &req.name,
+                "Escolha outro nome.",
+            ));
+        }
+        let inner = Arc::clone(&self.inner);
+        start_job(&inner, "create", move |mgr, cancel, progress| {
+            let meta = mgr.create(&req, progress, Some(cancel))?;
+            Ok(json!({ "machine": meta.to_json() }))
+        })
+    }
+
+    fn handle_export(&self, map: &Map<String, Value>) -> Result<Value, RpcError> {
+        let id = req_str(map, "id", "Informe o identificador da machine.")?;
+        let path = req_str(map, "path", "Informe o arquivo de destino do export.")?;
+        if !Path::new(&path).is_absolute() {
+            return Err(error::invalid_params(
+                "O arquivo de export precisa ser absoluto.",
+                path,
+            ));
+        }
+        let force = opt_bool(map, "force", false)?;
+        let _ = self.manager().get(&id)?;
+        let inner = Arc::clone(&self.inner);
+        start_job(&inner, "export", move |mgr, cancel, progress| {
+            let meta = mgr.export(&id, &path, force, progress, Some(cancel))?;
+            Ok(json!({ "path": path, "machine": meta.to_json() }))
+        })
+    }
+
+    fn handle_clone(&self, map: &Map<String, Value>) -> Result<Value, RpcError> {
+        let id = req_str(map, "id", "Informe o identificador da machine.")?;
+        let name = req_str(map, "name", "Informe o nome da machine clonada.")?;
+        if !util::valid_machine_name(&name) {
+            return Err(error::invalid_params_hint(
+                "Nome de machine inválido.",
+                &name,
+                "Use 1..63 caracteres [a-z0-9-].",
+            ));
+        }
+        let manager = self.manager();
+        let source = manager.get(&id)?;
+        if source.is_transition() {
+            return Err(error::conflict(
+                "A machine está em transição; tente novamente.",
+                &source.id,
+            ));
+        }
+        if manager.list()?.iter().any(|m| m.name == name) {
+            return Err(error::conflict_hint(
+                "Já existe uma machine com esse nome.",
+                &name,
+                "Escolha outro nome.",
+            ));
+        }
+        let inner = Arc::clone(&self.inner);
+        let job_name = name.clone();
+        start_job(&inner, "clone", move |mgr, cancel, progress| {
+            let meta = mgr.clone_machine(&id, &name, progress, Some(cancel))?;
+            Ok(json!({ "name": job_name, "machine": meta.to_json() }))
+        })
+    }
+
+    fn handle_import(&self, map: &Map<String, Value>) -> Result<Value, RpcError> {
+        let path = req_str(map, "path", "Informe o arquivo de machine existente.")?;
+        let path_obj = Path::new(&path);
+        if !path_obj.is_absolute() {
+            return Err(error::invalid_params(
+                "Informe um arquivo de machine existente.",
+                path,
+            ));
+        }
+        let lm = path_obj.symlink_metadata().map_err(|_| {
+            error::invalid_params("Informe um arquivo de machine existente.", &path)
+        })?;
+        if lm.file_type().is_symlink() || !lm.is_file() {
+            return Err(error::invalid_params(
+                "Informe um arquivo de machine existente.",
+                path,
+            ));
+        }
+        let name = opt_str(map, "name")?.unwrap_or_default();
+        if !name.trim().is_empty() && !util::valid_machine_name(name.trim()) {
+            return Err(error::invalid_params_hint(
+                "Nome de machine inválido.",
+                name.trim(),
+                "Use 1..63 caracteres [a-z0-9-].",
+            ));
+        }
+        let force = opt_bool(map, "force", false)?;
+        let inner = Arc::clone(&self.inner);
+        start_job(&inner, "import", move |mgr, cancel, progress| {
+            let meta = mgr.import(&path, &name, force, progress, Some(cancel))?;
+            Ok(json!({ "machine": meta.to_json() }))
+        })
+    }
+
+    fn handle_stats_subscribe(&self, map: &Map<String, Value>) -> Result<Value, RpcError> {
+        let id = req_str(map, "id", "Informe o identificador da machine.")?;
+        let interval = match opt_i64(map, "intervalSeconds")? {
+            None => 2i64,
+            Some(n) if (1..=10).contains(&n) => n,
+            Some(n) => {
+                return Err(error::invalid_params(
+                    "intervalSeconds deve estar entre 1 e 10.",
+                    n.to_string(),
+                ))
+            }
+        };
+        let meta = self.manager().get(&id)?;
+        let subscription_id = util::fresh_id("sub");
+        let flag = Arc::new(AtomicBool::new(false));
+        self.inner
+            .stats_subs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(subscription_id.clone(), Arc::clone(&flag));
+        let weak: Weak<Inner> = Arc::downgrade(&self.inner);
+        let sub_id = subscription_id.clone();
+        let machine_id = meta.id.clone();
+        let sub_flag = Arc::clone(&flag);
+        std::thread::spawn(move || {
+            let interval = Duration::from_secs(interval as u64);
+            loop {
+                if sub_flag.load(Ordering::Relaxed) {
+                    break;
+                }
+                let Some(inner) = weak.upgrade() else {
+                    break;
+                };
+                let result = inner.manager.stats_once(&machine_id);
+                match result {
+                    Ok(stats) => {
+                        let mut events =
+                            inner.stats_events.lock().unwrap_or_else(|e| e.into_inner());
+                        let queue = events.entry(sub_id.clone()).or_insert_with(VecDeque::new);
+                        queue.push_back(json!({
+                            "event": "machines.stats.delta",
+                            "subscriptionId": sub_id,
+                            "id": machine_id,
+                            "stats": stats,
+                        }));
+                        while queue.len() > 64 {
+                            queue.pop_front();
+                        }
+                    }
+                    Err(err) => {
+                        let mut events =
+                            inner.stats_events.lock().unwrap_or_else(|e| e.into_inner());
+                        let queue = events.entry(sub_id.clone()).or_insert_with(VecDeque::new);
+                        queue.push_back(json!({
+                            "event": "machines.stats.error",
+                            "subscriptionId": sub_id,
+                            "id": machine_id,
+                            "error": {
+                                "code": err.error_code(),
+                                "message": err.message,
+                                "data": err.data,
+                            },
+                        }));
+                        while queue.len() > 64 {
+                            queue.pop_front();
+                        }
+                        inner
+                            .stats_subs
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .remove(&sub_id);
+                        break;
+                    }
+                }
+                let wait_start = std::time::Instant::now();
+                while wait_start.elapsed() < interval {
+                    if sub_flag.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+        });
+        Ok(json!({ "subscriptionId": subscription_id, "id": meta.id }))
     }
 }
 
@@ -86,15 +1055,14 @@ impl RpcService for MachinesService {
     fn handle<'a>(
         &'a self,
         method: &'a str,
-        _params: Value,
+        params: Value,
         _ctx: &'a CallContext,
     ) -> Pin<Box<dyn Future<Output = Option<Result<Value, RpcError>>> + Send + 'a>> {
         Box::pin(async move {
-            if METHODS.contains(&method) {
-                Some(Err(RpcError::not_implemented(method)))
-            } else {
-                None
+            if !METHODS.contains(&method) {
+                return None;
             }
+            Some(self.dispatch(method, params))
         })
     }
 
@@ -106,13 +1074,880 @@ impl RpcService for MachinesService {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+    use std::time::{Duration, Instant};
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    struct EnvGuard {
+        saved: Vec<(String, Option<String>)>,
+    }
+
+    impl EnvGuard {
+        fn new() -> Self {
+            Self { saved: Vec::new() }
+        }
+        fn set(&mut self, key: &str, value: &str) {
+            if !self.saved.iter().any(|(k, _)| k == key) {
+                self.saved.push((key.to_string(), std::env::var(key).ok()));
+            }
+            std::env::set_var(key, value);
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            for (key, value) in self.saved.drain(..) {
+                match value {
+                    Some(v) => std::env::set_var(&key, v),
+                    None => std::env::remove_var(&key),
+                }
+            }
+        }
+    }
+
+    fn write_exec(path: &Path, content: &str) {
+        fs::write(path, content).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    const FAKE_QEMU: &str = r#"#!/usr/bin/env python3
+import os, sys, json, socket, threading, signal, time
+args = sys.argv[1:]
+def arg(flag):
+    return args[args.index(flag) + 1]
+name = arg("-name")
+mid = name.split("podstack:", 1)[1]
+pidfile = arg("-pidfile")
+qmp = None
+for i, a in enumerate(args):
+    if a == "-chardev" and i + 1 < len(args) and "id=qmp" in args[i + 1]:
+        for part in args[i + 1].split(","):
+            if part.startswith("path="):
+                qmp = part.split("=", 1)[1]
+serial = arg("-serial")
+console = serial[len("file:"):] if serial.startswith("file:") else None
+if console:
+    with open(console, "a") as f:
+        f.write("fake qemu boot " + mid + "\n")
+if qmp and os.path.exists(qmp):
+    try: os.unlink(qmp)
+    except OSError: pass
+srv = None
+if qmp:
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(qmp)
+    srv.listen(8)
+with open(pidfile, "w") as f:
+    f.write(str(os.getpid()))
+def cleanup():
+    try:
+        if srv: srv.close()
+    except Exception: pass
+    for p in (qmp, pidfile):
+        if p and os.path.exists(p):
+            try: os.unlink(p)
+            except OSError: pass
+def on_signal(signum, frame):
+    cleanup()
+    os._exit(0)
+signal.signal(signal.SIGTERM, on_signal)
+signal.signal(signal.SIGINT, on_signal)
+def handle(conn):
+    f = conn.makefile("rwb")
+    try:
+        f.write(b'{"QMP":{"version":{},"capabilities":[]}}\n'); f.flush()
+        while True:
+            line = f.readline()
+            if not line: break
+            try: req = json.loads(line.decode())
+            except Exception: continue
+            cmd = req.get("execute"); rid = req.get("id")
+            resp = {"return": {}, "id": rid}
+            if cmd == "query-status":
+                resp = {"return": {"status": "running", "running": True}, "id": rid}
+            elif cmd == "system_powerdown":
+                f.write((json.dumps(resp) + "\n").encode()); f.flush()
+                cleanup(); os._exit(0)
+            elif cmd == "quit":
+                f.write((json.dumps(resp) + "\n").encode()); f.flush()
+                cleanup(); os._exit(0)
+            try:
+                f.write((json.dumps(resp) + "\n").encode()); f.flush()
+            except Exception:
+                break
+    finally:
+        try: conn.close()
+        except Exception: pass
+while True:
+    try:
+        conn, _ = srv.accept()
+        threading.Thread(target=handle, args=(conn,), daemon=True).start()
+    except Exception:
+        time.sleep(0.05)
+"#;
+
+    const FAKE_QEMU_IMG: &str = r#"#!/usr/bin/env python3
+import os, sys, json, time, shutil
+args = sys.argv[1:]
+cmd = args[0] if args else ""
+if cmd == "create":
+    disk = args[-2]
+    with open(disk, "wb") as f:
+        f.write(b"fake-qcow2")
+elif cmd == "convert":
+    src, dst = args[-2], args[-1]
+    shutil.copyfile(src, dst)
+elif cmd == "resize":
+    pass
+elif cmd == "info":
+    disk = args[-1]
+    state = disk + ".snap.json"
+    snaps = []
+    if os.path.exists(state):
+        try: snaps = json.load(open(state))
+        except Exception: snaps = []
+    print(json.dumps({"snapshots": snaps}))
+elif cmd == "snapshot":
+    action, name, disk = args[1], args[2], args[-1]
+    state = disk + ".snap.json"
+    snaps = []
+    if os.path.exists(state):
+        try: snaps = json.load(open(state))
+        except Exception: snaps = []
+    if action == "-c":
+        snaps.append({"id": str(len(snaps)+1), "name": name, "vm-state-size": 0,
+                      "date-sec": int(time.time()), "date-nsec": 0})
+    elif action == "-d":
+        snaps = [s for s in snaps if s.get("name") != name]
+    json.dump(snaps, open(state, "w"))
+"#;
+
+    const FAKE_KEYGEN: &str = r#"#!/usr/bin/env python3
+import os, sys
+args = sys.argv[1:]
+f = args[args.index("-f") + 1]
+tag = os.path.basename(os.path.dirname(f))
+with open(f, "w") as out:
+    out.write("FAKE PRIVATE " + tag + "\n")
+os.chmod(f, 0o600)
+with open(f + ".pub", "w") as out:
+    out.write("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFake " + tag + "\n")
+os.chmod(f + ".pub", 0o644)
+"#;
+
+    const FAKE_SSH: &str = r#"#!/usr/bin/env python3
+import sys
+last = sys.argv[-1]
+if "__PODSTACK_MEM__" in last:
+    sys.stdout.write("cpu  10 2 3 100 5 1 0 0 0 0\n__PODSTACK_MEM__\nMemTotal: 2048 kB\nMemAvailable: 1024 kB\n__PODSTACK_NET__\n  eth0: 100 1 0 0 0 0 0 0 200 0 0 0 0 0 0 0\n__PODSTACK_DISK__\n   8 0 sda 1 0 2 0 3 0 4 0 0 0 0\n__PODSTACK_DF__\nFilesystem 1B-blocks Used Available Capacity Mounted on\n/dev/sda 1000 400 600 40% /\n")
+elif last.startswith("ls "):
+    print("total 4")
+    print("drwxr-xr-x 2 root root 4096 2026-01-02 03:04 .")
+    print("-rw-r--r-- 1 root root 12 2026-01-02 03:04 hello.txt")
+else:
+    print("RAN:" + last)
+"#;
+
+    const FAKE_SCP: &str = r#"#!/usr/bin/env python3
+import os, sys
+log = os.environ.get("FAKE_SCP_LOG")
+if log:
+    with open(log, "a") as f:
+        f.write("|".join(sys.argv[1:]) + "\n")
+"#;
+
+    const FAKE_VIRTIOFSD: &str = r#"#!/usr/bin/env python3
+import os, sys, socket, signal, time
+args = sys.argv[1:]
+sock_path = args[args.index("--socket-path") + 1]
+if os.path.exists(sock_path):
+    os.unlink(sock_path)
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.bind(sock_path)
+s.listen(1)
+def stop(signum, frame):
+    try: s.close()
+    except Exception: pass
+    try: os.unlink(sock_path)
+    except OSError: pass
+    os._exit(0)
+signal.signal(signal.SIGTERM, stop)
+signal.signal(signal.SIGINT, stop)
+while True:
+    time.sleep(0.1)
+"#;
+
+    struct FakeSetup {
+        root: tempfile::TempDir,
+        qemu: PathBuf,
+        qemu_img: PathBuf,
+        keygen: PathBuf,
+        ssh: PathBuf,
+        scp: PathBuf,
+        virtiofsd: PathBuf,
+        ovmf_code: PathBuf,
+        ovmf_vars: PathBuf,
+        data_dir: PathBuf,
+        scp_log: PathBuf,
+    }
+
+    fn setup_fakes(env: &mut EnvGuard) -> FakeSetup {
+        let root = tempfile::tempdir().unwrap();
+        let bin = root.path().join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let qemu = bin.join("fake-qemu");
+        let qemu_img = bin.join("fake-qemu-img");
+        let keygen = bin.join("fake-keygen");
+        let ssh = bin.join("fake-ssh");
+        let scp = bin.join("fake-scp");
+        let virtiofsd = bin.join("fake-virtiofsd");
+        write_exec(&qemu, FAKE_QEMU);
+        write_exec(&qemu_img, FAKE_QEMU_IMG);
+        write_exec(&keygen, FAKE_KEYGEN);
+        write_exec(&ssh, FAKE_SSH);
+        write_exec(&scp, FAKE_SCP);
+        write_exec(&virtiofsd, FAKE_VIRTIOFSD);
+        let ovmf_code = root.path().join("OVMF_CODE.fd");
+        let ovmf_vars = root.path().join("OVMF_VARS.fd");
+        fs::write(&ovmf_code, b"fake-code").unwrap();
+        fs::write(&ovmf_vars, b"fake-vars").unwrap();
+        let data_dir = root.path().join("machines");
+        fs::create_dir_all(&data_dir).unwrap();
+        let scp_log = root.path().join("scp.log");
+        env.set("PODSTACK_QEMU_BIN", &qemu.to_string_lossy());
+        env.set("PODSTACK_QEMU_IMG_BIN", &qemu_img.to_string_lossy());
+        env.set("PODSTACK_SSH_KEYGEN_BIN", &keygen.to_string_lossy());
+        env.set("PODSTACK_SSH_BIN", &ssh.to_string_lossy());
+        env.set("PODSTACK_SCP_BIN", &scp.to_string_lossy());
+        env.set("PODSTACK_VIRTIOFSD_BIN", &virtiofsd.to_string_lossy());
+        env.set("PODSTACK_OVMF_CODE", &ovmf_code.to_string_lossy());
+        env.set("PODSTACK_OVMF_VARS", &ovmf_vars.to_string_lossy());
+        env.set(
+            "PODSTACK_SSH_CONFIG",
+            &root.path().join("ssh_config").to_string_lossy(),
+        );
+        env.set(
+            "PODSTACK_MACHINE_IMAGE_CACHE",
+            &root.path().join("cache").to_string_lossy(),
+        );
+        env.set("FAKE_SCP_LOG", &scp_log.to_string_lossy());
+        env.set("PODSTACK_MACHINE_POWERDOWN_TIMEOUT_MS", "1000");
+        env.set("PODSTACK_MACHINE_START_TIMEOUT_MS", "5000");
+        env.set("PODSTACK_VIRTIOFSD_TIMEOUT_MS", "3000");
+        FakeSetup {
+            root,
+            qemu,
+            qemu_img,
+            keygen,
+            ssh,
+            scp,
+            virtiofsd,
+            ovmf_code,
+            ovmf_vars,
+            data_dir,
+            scp_log,
+        }
+    }
+
+    fn seed_image(data_dir: &Path) {
+        let image = distro::resolve(data_dir, "ubuntu:24.04", "amd64").unwrap();
+        distro::seed_cached_image(data_dir, &image, b"fake-qcow2-image").unwrap();
+    }
+
+    fn poll_job(service: &MachinesService, job_id: &str) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let value = service
+                .dispatch("machines.get", json!({ "id": job_id }))
+                .unwrap_or_else(|e| panic!("poll job {job_id} falhou: {e}"));
+            let status = value.get("status").and_then(|v| v.as_str()).unwrap_or("");
+            if matches!(status, "succeeded" | "failed" | "cancelled") {
+                return value;
+            }
+            if Instant::now() > deadline {
+                panic!("timeout aguardando job {job_id}: {value}");
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn create_machine(service: &MachinesService, name: &str, isolated: bool) -> Value {
+        let created = service
+            .dispatch(
+                "machines.create",
+                json!({
+                    "name": name,
+                    "distro": "ubuntu",
+                    "version": "24.04",
+                    "arch": "amd64",
+                    "cpus": 2,
+                    "memoryBytes": 2i64 * 1024 * 1024 * 1024,
+                    "diskBytes": 2i64 * 1024 * 1024 * 1024,
+                    "user": "podstack",
+                    "password": "Senha-Muito-Secreta-42",
+                    "isolated": isolated,
+                }),
+            )
+            .unwrap();
+        let job_id = created["jobId"].as_str().unwrap().to_string();
+        let done = poll_job(service, &job_id);
+        assert_eq!(done["status"], "succeeded", "job falhou: {done}");
+        done["result"]["machine"].clone()
+    }
 
     #[test]
-    fn stub_owns_machine_methods_and_reports_not_implemented() {
+    fn owns_machine_methods_and_rejects_unknown() {
         let service = MachinesService::new();
         assert!(service.owns("machines.list"));
         assert!(service.owns("machines.snapshots.create"));
         assert!(!service.owns("containers.list"));
         assert_eq!(service.methods().len(), METHODS.len());
+        let err = service.dispatch("machines.nope", json!({})).unwrap_err();
+        assert_eq!(err.code, podstack_protocol::codes::PODSTACK_NOT_IMPLEMENTED);
+    }
+
+    #[test]
+    fn store_migration_discovers_legacy_meta_json_tolerantly() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("machines");
+        let vm_dir = data_dir.join("0190-legacy");
+        fs::create_dir_all(&vm_dir).unwrap();
+        fs::write(vm_dir.join("disk.qcow2"), b"fake-qcow2").unwrap();
+        let legacy = json!({
+            "name": "legado",
+            "distro": "debian",
+            "distroVersion": "12",
+            "arch": "amd64",
+            "cpus": 2,
+            "memoryBytes": 2147483648i64,
+            "diskBytes": 2147483648i64,
+            "diskPath": vm_dir.join("disk.qcow2").to_string_lossy(),
+            "seedPath": vm_dir.join("seed.iso").to_string_lossy(),
+            "sshKeyPath": vm_dir.join("id_ed25519").to_string_lossy(),
+            "sshPort": 32230,
+            "sshUser": "podstack",
+            "state": "stopped",
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "updatedAt": "2026-01-01T00:00:00.000Z"
+        });
+        fs::write(
+            vm_dir.join("meta.json"),
+            serde_json::to_vec(&legacy).unwrap(),
+        )
+        .unwrap();
+        let broken = data_dir.join("broken-dir");
+        fs::create_dir_all(&broken).unwrap();
+        fs::write(broken.join("meta.json"), b"not-json").unwrap();
+        let service = MachinesService::with_data_dir(data_dir.to_string_lossy());
+        let list = service.dispatch("machines.list", json!({})).unwrap();
+        let items = list["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["id"], "0190-legacy");
+        assert_eq!(items[0]["name"], "legado");
+        assert_eq!(items[0]["ports"][0]["hostPort"], 32230);
+        assert_eq!(items[0]["ports"][0]["guestPort"], 22);
+        assert_eq!(items[0]["ports"][0]["label"], "ssh");
+        let got = service
+            .dispatch("machines.get", json!({ "id": "legado" }))
+            .unwrap();
+        assert_eq!(got["id"], "0190-legacy");
+        let missing = service
+            .dispatch("machines.get", json!({ "id": "nao-existe" }))
+            .unwrap_err();
+        assert_eq!(missing.code, podstack_protocol::codes::PODSTACK_NOT_FOUND);
+    }
+
+    #[test]
+    fn lifecycle_ports_ssh_files_stats_and_delete_with_fakes() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut env = EnvGuard::new();
+        let fakes = setup_fakes(&mut env);
+        seed_image(&fakes.data_dir);
+        let service = MachinesService::with_data_dir(fakes.data_dir.to_string_lossy());
+
+        // Validação síncrona de nome/isolado antes de job.
+        let bad_name = service
+            .dispatch(
+                "machines.create",
+                json!({ "name": "Bad_Name", "distro": "ubuntu" }),
+            )
+            .unwrap_err();
+        assert_eq!(
+            bad_name.code,
+            podstack_protocol::codes::JSONRPC_INVALID_PARAMS
+        );
+        let bad_iso = service
+            .dispatch(
+                "machines.create",
+                json!({ "name": "iso-bad", "distro": "ubuntu", "isolated": true, "forwardSshAgent": true }),
+            )
+            .unwrap_err();
+        assert_eq!(
+            bad_iso.code,
+            podstack_protocol::codes::JSONRPC_INVALID_PARAMS
+        );
+
+        let machine = create_machine(&service, "dev", false);
+        let id = machine["id"].as_str().unwrap().to_string();
+        assert_eq!(machine["state"], "running");
+        assert!(machine["sshPort"].as_u64().unwrap() >= 32222);
+        assert!(!machine.to_string().contains("Senha-Muito-Secreta-42"));
+        let meta_dir = fakes.data_dir.join(&id);
+        assert!(meta_dir.join("meta.json").is_file());
+        assert!(meta_dir.join("config.json").is_file());
+        assert!(meta_dir.join("seed.iso").is_file());
+        assert!(meta_dir.join("id_ed25519").is_file());
+
+        let logs = service
+            .dispatch("machines.logs", json!({ "id": "dev", "tail": 10 }))
+            .unwrap();
+        let lines = logs["lines"].as_array().unwrap();
+        assert!(!lines.is_empty());
+        assert!(logs.to_string().contains("fake qemu boot"));
+        let console = service
+            .dispatch(
+                "machines.console.read",
+                json!({ "id": "dev", "tailBytes": 1024 }),
+            )
+            .unwrap();
+        assert!(console["data"].as_str().unwrap().contains("fake qemu boot"));
+        let sub = service
+            .dispatch("machines.console", json!({ "id": "dev" }))
+            .unwrap();
+        let sub_id = sub["subscriptionId"].as_str().unwrap();
+        let unsub = service
+            .dispatch(
+                "machines.console.unsubscribe",
+                json!({ "subscriptionId": sub_id }),
+            )
+            .unwrap();
+        assert_eq!(unsub["cancelled"], true);
+
+        let ssh = service
+            .dispatch("machines.ssh", json!({ "id": "dev" }))
+            .unwrap();
+        assert_eq!(ssh["host"], "127.0.0.1");
+        assert_eq!(ssh["user"], "podstack");
+        assert_eq!(ssh["forwardAgent"], false);
+        assert!(Path::new(ssh["identityFile"].as_str().unwrap()).is_file());
+        assert!(fakes.ssh_config_path().is_file());
+
+        // Stats, exec e files via SSH falso.
+        let stats = service
+            .dispatch("machines.stats", json!({ "id": "dev" }))
+            .unwrap();
+        assert_eq!(stats["memTotal"], 2048 * 1024);
+        assert_eq!(stats["memUsed"], 1024 * 1024);
+        assert_eq!(stats["diskUsed"], 400);
+        let exec = service
+            .dispatch(
+                "machines.exec",
+                json!({ "id": "dev", "command": ["echo", "oi mundo"], "timeoutSeconds": 5 }),
+            )
+            .unwrap();
+        assert_eq!(exec["exitCode"], 0);
+        assert!(exec["stdout"]
+            .as_str()
+            .unwrap()
+            .contains("RAN:exec 'echo' 'oi mundo'"));
+        let list = service
+            .dispatch(
+                "machines.files.list",
+                json!({ "id": "dev", "path": "/var/log" }),
+            )
+            .unwrap();
+        assert_eq!(list["items"][0]["name"], "hello.txt");
+        assert_eq!(list["items"][0]["path"], "/var/log/hello.txt");
+        let local = fakes.root.path().join("local.txt");
+        fs::write(&local, b"abc").unwrap();
+        let download = service
+            .dispatch(
+                "machines.files.download",
+                json!({ "id": "dev", "path": "/var/log/hello.txt", "destination": local.to_string_lossy() }),
+            )
+            .unwrap();
+        assert!(download["destination"]
+            .as_str()
+            .unwrap()
+            .ends_with("local.txt"));
+        let upload = service
+            .dispatch(
+                "machines.files.upload",
+                json!({ "id": "dev", "path": "/tmp/hello.txt", "sourcePath": local.to_string_lossy() }),
+            )
+            .unwrap();
+        assert_eq!(upload["ok"], true);
+        let scp_log = fs::read_to_string(&fakes.scp_log).unwrap();
+        assert!(scp_log.contains("IdentitiesOnly=yes"));
+        assert!(scp_log.contains("StrictHostKeyChecking=accept-new"));
+        assert!(scp_log.contains("BatchMode=yes"));
+
+        // Stop/start.
+        let stopped = service
+            .dispatch("machines.stop", json!({ "id": "dev" }))
+            .unwrap();
+        assert_eq!(stopped["state"], "stopped");
+        let started = service
+            .dispatch("machines.start", json!({ "id": "dev" }))
+            .unwrap();
+        assert_eq!(started["state"], "running");
+        let restarted = service
+            .dispatch("machines.restart", json!({ "id": "dev" }))
+            .unwrap();
+        assert_eq!(restarted["state"], "running");
+        service
+            .dispatch("machines.stop", json!({ "id": "dev" }))
+            .unwrap();
+
+        // Portas: SSH preservada, validação e conflito com outra machine.
+        let ports = service
+            .dispatch(
+                "machines.ports.set",
+                json!({ "id": "dev", "ports": [
+                    { "hostPort": 38080, "guestPort": 80, "protocol": "tcp", "label": "web" },
+                    { "hostPort": 38553, "guestPort": 53, "protocol": "udp" }
+                ] }),
+            )
+            .unwrap();
+        assert_eq!(ports["ports"].as_array().unwrap().len(), 3);
+        assert_eq!(ports["ports"][0]["guestPort"], 22);
+        assert_eq!(ports["ports"][1]["hostPort"], 38080);
+        let dup = service.dispatch(
+            "machines.ports.set",
+            json!({ "id": "dev", "ports": [{ "hostPort": ports["sshPort"], "guestPort": 80 }] }),
+        );
+        assert!(dup.is_err());
+        let ssh_attempt = service
+            .dispatch(
+                "machines.ports.set",
+                json!({ "id": "dev", "ports": [{ "hostPort": 39999, "guestPort": 22, "protocol": "tcp" }] }),
+            )
+            .unwrap_err();
+        assert_eq!(
+            ssh_attempt.code,
+            podstack_protocol::codes::JSONRPC_INVALID_PARAMS
+        );
+        let ports_list = service
+            .dispatch("machines.ports.list", json!({ "id": "dev" }))
+            .unwrap();
+        assert_eq!(ports_list["items"].as_array().unwrap().len(), 3);
+
+        // Update de recursos e agent.
+        let updated = service
+            .dispatch(
+                "machines.update",
+                json!({ "id": "dev", "cpus": 4, "memoryBytes": 3i64 * 1024 * 1024 * 1024,
+                        "diskBytes": 4i64 * 1024 * 1024 * 1024, "forwardSshAgent": true }),
+            )
+            .unwrap();
+        assert_eq!(updated["cpus"], 4);
+        assert_eq!(updated["forwardSshAgent"], true);
+        let ssh_cfg = fs::read_to_string(fakes.ssh_config_path()).unwrap();
+        assert!(ssh_cfg.contains("ForwardAgent yes"));
+        let shrink = service
+            .dispatch(
+                "machines.update",
+                json!({ "id": "dev", "diskBytes": 1024i64 * 1024 * 1024 }),
+            )
+            .unwrap_err();
+        assert_eq!(
+            shrink.code,
+            podstack_protocol::codes::JSONRPC_INVALID_PARAMS
+        );
+
+        // Default + rename.
+        service
+            .dispatch("machines.default", json!({ "name": "dev" }))
+            .unwrap();
+        let renamed = service
+            .dispatch("machines.rename", json!({ "id": "dev", "name": "dev2" }))
+            .unwrap();
+        assert_eq!(renamed["name"], "dev2");
+        let default = service.dispatch("machines.default", json!({})).unwrap();
+        assert_eq!(default["name"], "dev2");
+        let cfg_after = fs::read_to_string(fakes.ssh_config_path()).unwrap();
+        assert!(cfg_after.contains("Host dev2.podstack dev2"));
+        assert!(!cfg_after.contains("# >>> podstack: dev\n"));
+
+        // Delete.
+        let deleted = service
+            .dispatch("machines.delete", json!({ "id": "dev2" }))
+            .unwrap();
+        assert_eq!(deleted["deleted"], true);
+        assert!(!meta_dir.exists());
+        let default_after = service.dispatch("machines.default", json!({})).unwrap();
+        assert_eq!(default_after["name"], "");
+        let empty = service.dispatch("machines.list", json!({})).unwrap();
+        assert_eq!(empty["items"].as_array().unwrap().len(), 0);
+
+        // Cancel de job inexistente.
+        let cancel = service
+            .dispatch("machines.cancel", json!({ "jobId": "machine-nope" }))
+            .unwrap_err();
+        assert_eq!(cancel.code, podstack_protocol::codes::PODSTACK_NOT_FOUND);
+    }
+
+    #[test]
+    fn snapshots_export_import_clone_with_fakes() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut env = EnvGuard::new();
+        let fakes = setup_fakes(&mut env);
+        seed_image(&fakes.data_dir);
+        let service = MachinesService::with_data_dir(fakes.data_dir.to_string_lossy());
+        let machine = create_machine(&service, "dev", false);
+        let id = machine["id"].as_str().unwrap().to_string();
+        service
+            .dispatch("machines.stop", json!({ "id": "dev" }))
+            .unwrap();
+
+        // Snapshots.
+        let snap = service
+            .dispatch(
+                "machines.snapshots.create",
+                json!({ "id": "dev", "name": "snap1" }),
+            )
+            .unwrap();
+        assert_eq!(snap["name"], "snap1");
+        let list = service
+            .dispatch("machines.snapshots.list", json!({ "id": "dev" }))
+            .unwrap();
+        assert_eq!(list["items"].as_array().unwrap().len(), 1);
+        let dup = service
+            .dispatch(
+                "machines.snapshots.create",
+                json!({ "id": "dev", "name": "snap1" }),
+            )
+            .unwrap_err();
+        assert_eq!(dup.code, podstack_protocol::codes::PODSTACK_CONFLICT);
+        let bad = service
+            .dispatch(
+                "machines.snapshots.create",
+                json!({ "id": "dev", "name": "-bad" }),
+            )
+            .unwrap_err();
+        assert_eq!(bad.code, podstack_protocol::codes::JSONRPC_INVALID_PARAMS);
+        let restored = service
+            .dispatch(
+                "machines.snapshots.restore",
+                json!({ "id": "dev", "name": "snap1" }),
+            )
+            .unwrap();
+        assert_eq!(restored["id"], id);
+        let removed = service
+            .dispatch(
+                "machines.snapshots.remove",
+                json!({ "id": "dev", "name": "snap1" }),
+            )
+            .unwrap();
+        assert_eq!(removed["removed"], true);
+        let missing = service
+            .dispatch(
+                "machines.snapshots.restore",
+                json!({ "id": "dev", "name": "snap1" }),
+            )
+            .unwrap_err();
+        assert_eq!(missing.code, podstack_protocol::codes::PODSTACK_NOT_FOUND);
+
+        // Export/import/clone.
+        let archive = fakes.root.path().join("dev.tar.zst");
+        let export = service
+            .dispatch(
+                "machines.export",
+                json!({ "id": "dev", "path": archive.to_string_lossy(), "force": true }),
+            )
+            .unwrap();
+        let done = poll_job(&service, export["jobId"].as_str().unwrap());
+        assert_eq!(done["status"], "succeeded", "export falhou: {done}");
+        assert!(archive.is_file());
+        assert_eq!(
+            fs::metadata(&archive).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        let imported = service
+            .dispatch(
+                "machines.import",
+                json!({ "path": archive.to_string_lossy(), "name": "restored" }),
+            )
+            .unwrap();
+        let done = poll_job(&service, imported["jobId"].as_str().unwrap());
+        assert_eq!(done["status"], "succeeded", "import falhou: {done}");
+        let restored_machine = done["result"]["machine"].clone();
+        assert_eq!(restored_machine["state"], "stopped");
+        assert_eq!(restored_machine["name"], "restored");
+        assert_ne!(restored_machine["id"], id);
+        let original_key = fs::read(fakes.data_dir.join(&id).join("id_ed25519")).unwrap();
+        let restored_id = restored_machine["id"].as_str().unwrap();
+        let restored_key = fs::read(fakes.data_dir.join(restored_id).join("id_ed25519")).unwrap();
+        assert_eq!(original_key, restored_key);
+
+        // Import duplicado sem force falha no job com CONFLICT.
+        let dup_import = service
+            .dispatch(
+                "machines.import",
+                json!({ "path": archive.to_string_lossy(), "name": "restored" }),
+            )
+            .unwrap();
+        let done = poll_job(&service, dup_import["jobId"].as_str().unwrap());
+        assert_eq!(done["status"], "failed");
+        assert!(done["error"]["code"].as_str().unwrap().contains("CONFLICT"));
+
+        // Clone com novo id/chave/porta e chave diferente.
+        let clone = service
+            .dispatch(
+                "machines.clone",
+                json!({ "id": "restored", "name": "cloned" }),
+            )
+            .unwrap();
+        let done = poll_job(&service, clone["jobId"].as_str().unwrap());
+        assert_eq!(done["status"], "succeeded", "clone falhou: {done}");
+        let cloned = done["result"]["machine"].clone();
+        assert_eq!(cloned["state"], "stopped");
+        assert_eq!(cloned["ports"].as_array().unwrap().len(), 1);
+        assert!(cloned["mounts"].as_array().unwrap().is_empty());
+        let cloned_id = cloned["id"].as_str().unwrap();
+        let cloned_key = fs::read(fakes.data_dir.join(cloned_id).join("id_ed25519")).unwrap();
+        assert_ne!(restored_key, cloned_key);
+
+        // Isolated: ports exposeLan refused; create isolated rejects mounts/agent sync.
+        let iso = create_machine(&service, "iso", true);
+        let iso_id = iso["id"].as_str().unwrap().to_string();
+        service
+            .dispatch("machines.stop", json!({ "id": "iso" }))
+            .unwrap();
+        let err = service
+            .dispatch(
+                "machines.ports.set",
+                json!({ "id": "iso", "ports": [{ "hostPort": 39000, "guestPort": 80, "exposeLan": true }] }),
+            )
+            .unwrap_err();
+        assert_eq!(err.code, podstack_protocol::codes::JSONRPC_INVALID_PARAMS);
+        let meta = service.manager().get(&iso_id).unwrap();
+        assert!(meta.isolate_network);
+        assert!(!meta.forward_ssh_agent);
+        let mount_dir = fakes.root.path().join("share");
+        fs::create_dir_all(&mount_dir).unwrap();
+        let err = service
+            .dispatch(
+                "machines.create",
+                json!({ "name": "iso2", "distro": "ubuntu", "isolated": true,
+                        "mounts": [{ "source": mount_dir.to_string_lossy(), "target": "/mnt/x" }] }),
+            )
+            .unwrap_err();
+        assert_eq!(
+            err.code,
+            podstack_protocol::codes::JSONRPC_INVALID_PARAMS,
+            "{}",
+            err
+        );
+    }
+
+    #[test]
+    fn console_security_and_logs_tail() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("machines");
+        let svc = MachinesService::with_data_dir(data_dir.to_string_lossy());
+        let meta = MachineMeta {
+            id: "m1".into(),
+            name: "m1".into(),
+            distro: "ubuntu".into(),
+            distro_version: "24.04".into(),
+            arch: "amd64".into(),
+            cpus: 2,
+            memory_bytes: 2 * 1024 * 1024 * 1024,
+            disk_bytes: 2 * 1024 * 1024 * 1024,
+            disk_path: data_dir
+                .join("m1/disk.qcow2")
+                .to_string_lossy()
+                .into_owned(),
+            seed_path: data_dir.join("m1/seed.iso").to_string_lossy().into_owned(),
+            ssh_key_path: data_dir
+                .join("m1/id_ed25519")
+                .to_string_lossy()
+                .into_owned(),
+            ssh_port: 32222,
+            ssh_user: "podstack".into(),
+            state: "stopped".into(),
+            ports: vec![MachinePort {
+                id: "ssh".into(),
+                host_port: 32222,
+                guest_port: 22,
+                protocol: "tcp".into(),
+                expose_lan: false,
+                label: "ssh".into(),
+            }],
+            ..Default::default()
+        };
+        fs::create_dir_all(data_dir.join("m1")).unwrap();
+        svc.manager().store().persist(&meta).unwrap();
+        fs::write(data_dir.join("m1/console.log"), b"linha1\nlinha2\nlinha3\n").unwrap();
+        let logs = svc
+            .dispatch("machines.logs", json!({ "id": "m1", "tail": 2 }))
+            .unwrap();
+        assert_eq!(logs["lines"], json!(["linha2", "linha3"]));
+        let read = svc
+            .dispatch(
+                "machines.console.read",
+                json!({ "id": "m1", "tailBytes": 6 }),
+            )
+            .unwrap();
+        assert_eq!(read["data"], "inha3\n");
+        // Symlink deve ser rejeitado.
+        fs::remove_file(data_dir.join("m1/console.log")).unwrap();
+        let target = dir.path().join("evil.log");
+        fs::write(&target, b"evil").unwrap();
+        std::os::unix::fs::symlink(&target, data_dir.join("m1/console.log")).unwrap();
+        let err = svc
+            .dispatch("machines.logs", json!({ "id": "m1" }))
+            .unwrap_err();
+        assert!(
+            err.message.contains("regular") || err.message.contains("console"),
+            "{err}"
+        );
+        // Stats de machine parada -> CONFLICT.
+        let err = svc
+            .dispatch("machines.stats", json!({ "id": "m1" }))
+            .unwrap_err();
+        assert_eq!(err.code, podstack_protocol::codes::PODSTACK_CONFLICT);
+    }
+
+    #[test]
+    fn virtiofs_process_lifecycle_with_fake_binary() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut env = EnvGuard::new();
+        let _fakes = setup_fakes(&mut env);
+        let dir = tempfile::tempdir().unwrap();
+        let machine_dir = dir.path().join("vm");
+        fs::create_dir_all(&machine_dir).unwrap();
+        let shared = dir.path().join("share");
+        fs::create_dir_all(&shared).unwrap();
+        let meta = MachineMeta {
+            id: "vm".into(),
+            name: "vm".into(),
+            mounts: vec![MachineMount {
+                id: "m".into(),
+                source: shared.to_string_lossy().into_owned(),
+                target: "/mnt/share".into(),
+                read_only: true,
+                tag: "host0".into(),
+            }],
+            ..Default::default()
+        };
+        let specs = virtiofs::start_mounts(&meta, &machine_dir).unwrap();
+        assert_eq!(specs.len(), 1);
+        let sock = specs[0].socket_path.clone().unwrap();
+        assert!(Path::new(&sock).exists());
+        virtiofs::stop_machine_virtiofs(&machine_dir).unwrap();
+        assert!(!Path::new(&sock).exists());
+        assert!(!machine_dir.join("virtiofs-host0.sock.pid").exists());
+    }
+
+    impl FakeSetup {
+        fn ssh_config_path(&self) -> PathBuf {
+            self.root.path().join("ssh_config")
+        }
     }
 }
