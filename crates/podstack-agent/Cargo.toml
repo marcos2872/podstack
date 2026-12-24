@@ -6,8 +6,14 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "Instalação de cliente MCP/skill/config do agente (STUB: será implementado pelo agente de MCP/skill)"
+description = "Instalação de cliente MCP/skill/config do agente (Claude Code, Codex, pi, Cursor, opencode)"
 
 [dependencies]
 anyhow = { workspace = true }
+chrono = { workspace = true }
+podstack-core = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
