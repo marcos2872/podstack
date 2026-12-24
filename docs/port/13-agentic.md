@@ -154,10 +154,13 @@ Arquivos: `crates/podstack-daemon/src/{agent,admin,server}.rs`.
 
 ## 6. `podstack agent` e skill (`crates/podstack-agent`)
 
-- Comandos no binário `podstack`: `agent install` (`--client`, `--project`,
-  `--print`/`--dry-run`, `--update`, `--rotate`), `agent uninstall`,
-  `agent status [--json]`, `agent doctor [--json]`, `agent print-config`,
-  `--transport stdio` (único suportado; D18).
+- Comandos no binário `podstack`: `agent install [CLIENT]` (`--client`,
+  `--project`, `--print`/`--dry-run`, `--update`, `--rotate`), `agent uninstall
+  [CLIENT]`, `agent status [--json]`, `agent doctor [--json]`, `agent
+  print-config [CLIENT]`, `--transport stdio` (único suportado; D18). O cliente
+  é aceito como posicional (`podstack agent install claude-code --print`) ou
+  via `--client ID`; os comandos da CLI rodam via `run_async` no runtime do
+  binário.
 - Clientes (D18b): **claude-code, codex, pi, cursor, opencode** (D18b), com
   caminhos de skill/config do spec 08 §5.3 (escopo usuário e projeto):
   - claude-code: `~/.claude/skills/podstack`, `~/.claude.json` / `.mcp.json`

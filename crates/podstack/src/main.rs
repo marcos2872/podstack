@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Binário único `podstack`: roteia subcomandos normais para
-//! `podstack_cli::run`, `mcp serve` para `podstack_mcp::run_stdio` e
+//! `podstack_cli::run_async`, `mcp serve` para `podstack_mcp::run_stdio` e
 //! `agent ...` para `podstack_agent`.
 
 use std::process::ExitCode;
 
 fn usage() -> &'static str {
-    "uso:\n  podstack <recurso> <verbo> [flags]   (CLI; use --help)\n  podstack mcp serve [--client ID] [--exec in-process|subprocess]\n  podstack agent <install|uninstall|status|doctor|print-config> [flags]\n"
+    "uso:\n  podstack <recurso> <verbo> [flags]   (CLI; use --help)\n  podstack mcp serve [--client ID] [--exec in-process|subprocess]\n  podstack agent <install|uninstall|status|doctor|print-config> [CLIENT] [flags]\n"
 }
 
 fn value_after(args: &[String], index: &mut usize, flag: &str) -> Option<String> {
@@ -65,7 +65,12 @@ fn run_agent(args: &[String]) -> i32 {
         eprintln!("{}", usage());
         return 2;
     };
-    let mut client = "claude-code".to_string();
+    let mut client_flag: Option<String> = None;
+    let mut client_positional: Option<String> = None;
+    let accepts_positional = matches!(
+        sub.as_str(),
+        "install" | "uninstall" | "print-config" | "print_config"
+    );
     let mut project = false;
     let mut print_only = false;
     let mut json_output = false;
@@ -75,7 +80,7 @@ fn run_agent(args: &[String]) -> i32 {
     let mut index = 1usize;
     while index < args.len() {
         if let Some(value) = value_after(args, &mut index, "--client") {
-            client = value;
+            client_flag = Some(value);
         } else if let Some(value) = value_after(args, &mut index, "--transport") {
             transport = value;
         } else if args[index] == "--project" {
@@ -93,9 +98,20 @@ fn run_agent(args: &[String]) -> i32 {
         } else if args[index] == "--rotate" {
             rotate = true;
             index += 1;
+        } else if accepts_positional && !args[index].starts_with('-') {
+            if client_positional.is_some() {
+                eprintln!("podstack agent: cliente especificado mais de uma vez");
+                return 2;
+            }
+            client_positional = Some(args[index].clone());
+            index += 1;
         } else if args[index] == "--help" || args[index] == "-h" {
             println!(
-                "uso: podstack agent <install|uninstall|status|doctor|print-config> [--client ID] [--project] [--print] [--json] [--update] [--rotate] [--transport stdio]"
+                "uso: podstack agent <install|uninstall|status|doctor|print-config> [CLIENT] [--client ID] [--project] [--print] [--json] [--update] [--rotate] [--transport stdio]\n\
+                 \n\
+                 CLIENT posicional (ex.: `podstack agent install claude-code --print`) é aceito\n\
+                 em install/uninstall/print-config; --client ID funciona em todos os subcomandos.\n\
+                 Clientes: claude-code, codex, pi, cursor, opencode."
             );
             return 0;
         } else {
@@ -103,17 +119,20 @@ fn run_agent(args: &[String]) -> i32 {
             return 2;
         }
     }
+    if client_flag.is_some() && client_positional.is_some() {
+        eprintln!("podstack agent: informe o cliente via posicional ou --client, não ambos");
+        return 2;
+    }
+    let client = client_flag
+        .or(client_positional)
+        .unwrap_or_else(|| "claude-code".to_string());
     let _ = update;
     if transport != "stdio" {
-        eprintln!(
-            "podstack agent: transporte '{transport}' não suportado (somente stdio, D18)"
-        );
+        eprintln!("podstack agent: transporte '{transport}' não suportado (somente stdio, D18)");
         return 2;
     }
     let outcome = match sub.as_str() {
-        "install" => {
-            podstack_agent::install_with_options(&client, project, print_only, rotate)
-        }
+        "install" => podstack_agent::install_with_options(&client, project, print_only, rotate),
         "uninstall" => podstack_agent::uninstall(&client, project),
         "status" => {
             if json_output {
@@ -162,7 +181,7 @@ async fn main() -> ExitCode {
     let code = match args.get(1).map(String::as_str) {
         Some("mcp") => run_mcp(&args[2..]).await,
         Some("agent") => run_agent(&args[2..]),
-        _ => podstack_cli::run(args, &mut podstack_cli::StdIo),
+        _ => podstack_cli::run_async(args, &mut podstack_cli::StdIo).await,
     };
     ExitCode::from(code.clamp(0, 255) as u8)
 }

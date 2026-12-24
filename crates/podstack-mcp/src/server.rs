@@ -32,8 +32,7 @@ fn rpc_error(id: Value, code: i32, message: impl Into<String>, data: Option<Valu
 
 fn ok_response(id: Value, mut result: Value) -> Value {
     if let Some(obj) = result.as_object_mut() {
-        obj.entry("resultType")
-            .or_insert_with(|| json!("complete"));
+        obj.entry("resultType").or_insert_with(|| json!("complete"));
     } else {
         result = json!({"resultType": "complete", "value": result});
     }
@@ -376,8 +375,7 @@ impl McpServer {
                     .or_else(|| _meta.get("progressToken").cloned());
 
                 let mut messages = Vec::new();
-                let tool_result: Value = if let Err(err) =
-                    catalog::validate_arguments(name, &args)
+                let tool_result: Value = if let Err(err) = catalog::validate_arguments(name, &args)
                 {
                     tool_error_result(error_object(
                         "PODSTACK_INVALID_PARAMS",
@@ -400,8 +398,7 @@ impl McpServer {
                                 client: self.client.clone(),
                                 capability: cap.id.to_string(),
                                 agent_token_file: self.token_file.clone().or_else(|| {
-                                    std::env::var_os("PODSTACK_AGENT_TOKEN_FILE")
-                                        .map(PathBuf::from)
+                                    std::env::var_os("PODSTACK_AGENT_TOKEN_FILE").map(PathBuf::from)
                                 }),
                                 socket: self.socket.clone().or_else(|| {
                                     std::env::var_os("PODSTACK_SOCKET")
@@ -483,8 +480,7 @@ impl McpServer {
                 // `tools/call` result: o envelope de erro já traz isError:true.
                 let mut response = ok_response(id, tool_result);
                 if let Some(obj) = response.get_mut("result").and_then(Value::as_object_mut) {
-                    obj.entry("resultType")
-                        .or_insert_with(|| json!("complete"));
+                    obj.entry("resultType").or_insert_with(|| json!("complete"));
                 }
                 messages.push(response);
                 messages
@@ -569,4 +565,3 @@ pub async fn run_stdio(client: &str, exec_mode: Option<&str>) -> anyhow::Result<
 pub fn tool_count() -> usize {
     catalog::manifest_json()["toolCount"].as_u64().unwrap_or(0) as usize
 }
-

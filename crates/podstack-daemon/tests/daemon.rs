@@ -139,17 +139,33 @@ async fn control_socket_serves_system_and_stub_errors() {
     assert!(methods.contains(&"containers.list"));
     assert!(methods.contains(&"machines.list"));
 
-    let not_impl = client
-        .call("containers.list", json!({}))
-        .await
-        .expect_err("stub containers");
-    assert_eq!(not_impl.error_code(), "PODSTACK_NOT_IMPLEMENTED");
+    // Backend ausente no ambiente hermético: aceita sucesso ou erro de domínio
+    // estável do engine/machines (stub ou socket indisponível).
+    let containers = client.call("containers.list", json!({})).await;
+    if let Err(err) = &containers {
+        assert!(
+            matches!(
+                err.error_code(),
+                "PODSTACK_NOT_IMPLEMENTED"
+                    | "PODSTACK_ENGINE_UNAVAILABLE"
+                    | "PODSTACK_DAEMON_UNAVAILABLE"
+            ),
+            "erro inesperado de containers.list: {err:?}"
+        );
+    }
 
-    let not_impl_machine = client
-        .call("machines.list", json!({}))
-        .await
-        .expect_err("stub machines");
-    assert_eq!(not_impl_machine.error_code(), "PODSTACK_NOT_IMPLEMENTED");
+    let machines = client.call("machines.list", json!({})).await;
+    if let Err(err) = &machines {
+        assert!(
+            matches!(
+                err.error_code(),
+                "PODSTACK_NOT_IMPLEMENTED"
+                    | "PODSTACK_ENGINE_UNAVAILABLE"
+                    | "PODSTACK_DAEMON_UNAVAILABLE"
+            ),
+            "erro inesperado de machines.list: {err:?}"
+        );
+    }
 
     let unknown = client
         .call("nao.existe", json!({}))

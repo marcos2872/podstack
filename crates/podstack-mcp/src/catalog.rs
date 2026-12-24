@@ -168,36 +168,54 @@ pub fn input_schema(cap_id: &str) -> Value {
         "system.status" => empty_schema(),
         "system.doctor" => obj_schema(props(vec![("deep", b("Executa checks profundos."))]), &[]),
         "system.df" => obj_schema(
-            props(vec![("detailed", b("Inclui detalhamento por tipo de recurso."))]),
+            props(vec![(
+                "detailed",
+                b("Inclui detalhamento por tipo de recurso."),
+            )]),
             &[],
         ),
         "system.events" => obj_schema(
             props(vec![
                 ("types", str_array("Tipos de evento Podman.", 1, Some(50))),
-                ("durationSeconds", int("Janela de coleta em segundos (0–10).", 0, 10)),
+                (
+                    "durationSeconds",
+                    int("Janela de coleta em segundos (0–10).", 0, 10),
+                ),
                 ("limit", int("Máximo de eventos (1–200).", 1, 200)),
             ]),
             &[],
         ),
         "operations.get" => obj_schema(
-            props(vec![("operationId", non_empty_s("ID da operação (`op_...`)."))]),
+            props(vec![(
+                "operationId",
+                non_empty_s("ID da operação (`op_...`)."),
+            )]),
             &["operationId"],
         ),
         "operations.cancel" => obj_schema(
-            props(vec![("operationId", non_empty_s("ID da operação (`op_...`)."))]),
+            props(vec![(
+                "operationId",
+                non_empty_s("ID da operação (`op_...`)."),
+            )]),
             &["operationId"],
         ),
         "settings.get" => obj_schema(
             props(vec![
                 ("key", s("Chave de configuração (ex.: engine.mode).")),
-                ("schema", b("Retorna o schema de settings em vez de valores.")),
+                (
+                    "schema",
+                    b("Retorna o schema de settings em vez de valores."),
+                ),
             ]),
             &[],
         ),
         "settings.set" => obj_schema(
             props(vec![
                 ("key", non_empty_s("Chave de configuração (allowlist).")),
-                ("value", json!({"description": "Novo valor (tipo validado pelo schema)."})),
+                (
+                    "value",
+                    json!({"description": "Novo valor (tipo validado pelo schema)."}),
+                ),
             ]),
             &["key", "value"],
         ),
@@ -223,10 +241,19 @@ pub fn input_schema(cap_id: &str) -> Value {
             props(vec![
                 ("id", id_s()),
                 ("tail", int("Linhas finais a buscar (0–2000).", 0, 2000)),
-                ("since", s("Início RFC 3339 ou duração relativa (ex.: 10m).")),
+                (
+                    "since",
+                    s("Início RFC 3339 ou duração relativa (ex.: 10m)."),
+                ),
                 ("timestamps", b("Inclui timestamps.")),
-                ("followSeconds", int("Janela de follow em segundos (0–10).", 0, 10)),
-                ("maxLines", int("Cap de linhas retornadas (1–2000, default 500).", 1, 2000)),
+                (
+                    "followSeconds",
+                    int("Janela de follow em segundos (0–10).", 0, 10),
+                ),
+                (
+                    "maxLines",
+                    int("Cap de linhas retornadas (1–2000, default 500).", 1, 2000),
+                ),
             ]),
             &["id"],
         ),
@@ -238,7 +265,10 @@ pub fn input_schema(cap_id: &str) -> Value {
                     "name",
                     json!({"type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,254}$"}),
                 ),
-                ("command", str_array("Comando com argumentos (argv).", 0, None)),
+                (
+                    "command",
+                    str_array("Comando com argumentos (argv).", 0, None),
+                ),
                 ("env", env_s()),
                 ("ports", ports_s()),
                 ("mounts", mounts_s()),
@@ -262,7 +292,10 @@ pub fn input_schema(cap_id: &str) -> Value {
                 ("targets", targets_s()),
                 (
                     "action",
-                    enum_s("Ação de ciclo de vida.", &["start", "stop", "restart", "pause", "unpause"]),
+                    enum_s(
+                        "Ação de ciclo de vida.",
+                        &["start", "stop", "restart", "pause", "unpause"],
+                    ),
                 ),
                 (
                     "timeoutSeconds",
@@ -303,9 +336,15 @@ pub fn input_schema(cap_id: &str) -> Value {
         "containers.files" => obj_schema(
             props(vec![
                 ("id", id_s()),
-                ("action", enum_s("Operação de arquivo.", &["list", "download", "upload"])),
+                (
+                    "action",
+                    enum_s("Operação de arquivo.", &["list", "download", "upload"]),
+                ),
                 ("path", non_empty_s("Caminho remoto dentro do container.")),
-                ("localPath", s("Caminho local (dentro de agent.allowedLocalPaths).")),
+                (
+                    "localPath",
+                    s("Caminho local (dentro de agent.allowedLocalPaths)."),
+                ),
                 ("maxBytes", int_min("Tamanho máximo em bytes.", 1)),
             ]),
             &["id", "action", "path"],
@@ -318,11 +357,17 @@ pub fn input_schema(cap_id: &str) -> Value {
             &["id", "expose"],
         ),
         // ── Imagens ──────────────────────────────────────────────────────
-        "images.list" => obj_schema(props(vec![("all", b("Inclui imagens intermediárias."))]), &[]),
+        "images.list" => obj_schema(
+            props(vec![("all", b("Inclui imagens intermediárias."))]),
+            &[],
+        ),
         "images.inspect" => obj_schema(props(vec![("id", id_s())]), &["id"]),
         "images.pull" => obj_schema(
             props(vec![
-                ("reference", non_empty_s("Referência da imagem (ex.: nginx:alpine).")),
+                (
+                    "reference",
+                    non_empty_s("Referência da imagem (ex.: nginx:alpine)."),
+                ),
                 ("platform", s("Plataforma (ex.: linux/amd64).")),
             ]),
             &["reference"],
@@ -338,7 +383,10 @@ pub fn input_schema(cap_id: &str) -> Value {
         ),
         "images.remove" => obj_schema(
             props(vec![
-                ("ids", str_array("IDs ou referências de imagem (até 20).", 1, Some(20))),
+                (
+                    "ids",
+                    str_array("IDs ou referências de imagem (até 20).", 1, Some(20)),
+                ),
                 ("force", b("Remove à força.")),
             ]),
             &["ids"],
@@ -416,14 +464,20 @@ pub fn input_schema(cap_id: &str) -> Value {
         "machines.create" => obj_schema(
             props(vec![
                 ("name", non_empty_s("Nome da VM.")),
-                ("distro", non_empty_s("Distro (ex.: ubuntu, fedora, debian, alpine).")),
+                (
+                    "distro",
+                    non_empty_s("Distro (ex.: ubuntu, fedora, debian, alpine)."),
+                ),
                 ("version", s("Versão da distro.")),
                 ("arch", s("Arquitetura (x86_64, aarch64).")),
                 ("cpus", int("vCPUs (1–128).", 1, 128)),
                 ("memoryBytes", int_min("Memória em bytes.", 1)),
                 ("diskBytes", int_min("Disco em bytes.", 1)),
                 ("user", s("Usuário cloud-init.")),
-                ("userDataPath", s("Arquivo cloud-init (dentro de agent.allowedLocalPaths).")),
+                (
+                    "userDataPath",
+                    s("Arquivo cloud-init (dentro de agent.allowedLocalPaths)."),
+                ),
                 ("isolated", b("Modo isolado (sem rede do host).")),
                 ("forwardSshAgent", b("Encaminha o SSH agent.")),
                 ("mounts", mounts_s()),
@@ -434,7 +488,10 @@ pub fn input_schema(cap_id: &str) -> Value {
         "machines.lifecycle" => obj_schema(
             props(vec![
                 ("id", id_s()),
-                ("action", enum_s("Ação de ciclo de vida.", &["start", "stop", "restart"])),
+                (
+                    "action",
+                    enum_s("Ação de ciclo de vida.", &["start", "stop", "restart"]),
+                ),
                 ("force", b("Força a parada.")),
             ]),
             &["id", "action"],
@@ -449,17 +506,26 @@ pub fn input_schema(cap_id: &str) -> Value {
                 ("cpus", int("Novo número de vCPUs.", 1, 128)),
                 ("memoryBytes", int_min("Nova memória em bytes.", 1)),
                 ("diskBytes", int_min("Novo disco em bytes.", 1)),
-                ("forwardSshAgent", b("Liga/desliga encaminhamento do SSH agent.")),
+                (
+                    "forwardSshAgent",
+                    b("Liga/desliga encaminhamento do SSH agent."),
+                ),
             ]),
             &["id"],
         ),
         "machines.exec" => obj_schema(
             props(vec![
                 ("id", id_s()),
-                ("command", str_array("Comando e argumentos (argv, sem shell).", 1, None)),
+                (
+                    "command",
+                    str_array("Comando e argumentos (argv, sem shell).", 1, None),
+                ),
                 ("user", s("Usuário da sessão SSH.")),
                 ("workDir", s("Diretório de trabalho.")),
-                ("timeoutSeconds", int("Timeout em segundos (1–120).", 1, 120)),
+                (
+                    "timeoutSeconds",
+                    int("Timeout em segundos (1–120).", 1, 120),
+                ),
                 ("stdin", s("Texto enviado ao stdin (sem TTY).")),
             ]),
             &["id", "command"],
@@ -467,9 +533,15 @@ pub fn input_schema(cap_id: &str) -> Value {
         "machines.files" => obj_schema(
             props(vec![
                 ("id", id_s()),
-                ("action", enum_s("Operação de arquivo.", &["list", "download", "upload"])),
+                (
+                    "action",
+                    enum_s("Operação de arquivo.", &["list", "download", "upload"]),
+                ),
                 ("path", non_empty_s("Caminho remoto na VM.")),
-                ("localPath", s("Caminho local (dentro de agent.allowedLocalPaths).")),
+                (
+                    "localPath",
+                    s("Caminho local (dentro de agent.allowedLocalPaths)."),
+                ),
                 ("maxBytes", int_min("Tamanho máximo em bytes.", 1)),
             ]),
             &["id", "action", "path"],
@@ -491,40 +563,64 @@ pub fn input_schema(cap_id: &str) -> Value {
             &["id", "ports"],
         ),
         "machines.snapshots.create" => obj_schema(
-            props(vec![("id", id_s()), ("name", non_empty_s("Nome do snapshot."))]),
+            props(vec![
+                ("id", id_s()),
+                ("name", non_empty_s("Nome do snapshot.")),
+            ]),
             &["id", "name"],
         ),
         "machines.snapshots.restore" => obj_schema(
-            props(vec![("id", id_s()), ("name", non_empty_s("Nome do snapshot."))]),
+            props(vec![
+                ("id", id_s()),
+                ("name", non_empty_s("Nome do snapshot.")),
+            ]),
             &["id", "name"],
         ),
         "machines.snapshots.remove" => obj_schema(
-            props(vec![("id", id_s()), ("name", non_empty_s("Nome do snapshot."))]),
+            props(vec![
+                ("id", id_s()),
+                ("name", non_empty_s("Nome do snapshot.")),
+            ]),
             &["id", "name"],
         ),
         "machines.rename" => obj_schema(
-            props(vec![("id", id_s()), ("name", non_empty_s("Novo nome da VM."))]),
+            props(vec![
+                ("id", id_s()),
+                ("name", non_empty_s("Novo nome da VM.")),
+            ]),
             &["id", "name"],
         ),
         "machines.clone" => obj_schema(
-            props(vec![("id", id_s()), ("name", non_empty_s("Nome do clone."))]),
+            props(vec![
+                ("id", id_s()),
+                ("name", non_empty_s("Nome do clone.")),
+            ]),
             &["id", "name"],
         ),
         "machines.default" => obj_schema(
-            props(vec![("name", s("Nome da VM a tornar default (omita para consultar)."))]),
+            props(vec![(
+                "name",
+                s("Nome da VM a tornar default (omita para consultar)."),
+            )]),
             &[],
         ),
         "machines.export" => obj_schema(
             props(vec![
                 ("id", id_s()),
-                ("path", non_empty_s("Arquivo .tar.zst de saída (dentro de agent.allowedLocalPaths).")),
+                (
+                    "path",
+                    non_empty_s("Arquivo .tar.zst de saída (dentro de agent.allowedLocalPaths)."),
+                ),
                 ("force", b("Sobrescreve arquivo existente.")),
             ]),
             &["id", "path"],
         ),
         "machines.import" => obj_schema(
             props(vec![
-                ("path", non_empty_s("Arquivo .tar.zst de entrada (dentro de agent.allowedLocalPaths).")),
+                (
+                    "path",
+                    non_empty_s("Arquivo .tar.zst de entrada (dentro de agent.allowedLocalPaths)."),
+                ),
                 ("name", s("Nome da VM importada.")),
                 ("force", b("Sobrescreve VM existente.")),
             ]),
@@ -535,9 +631,15 @@ pub fn input_schema(cap_id: &str) -> Value {
         "compose.up" => {
             let mut schema = obj_schema(
                 props(vec![
-                    ("projectDir", s("Diretório do projeto Compose (em agent.allowedLocalPaths).")),
+                    (
+                        "projectDir",
+                        s("Diretório do projeto Compose (em agent.allowedLocalPaths)."),
+                    ),
                     ("file", s("Arquivo Compose (em agent.allowedLocalPaths).")),
-                    ("services", str_array("Serviços específicos (default todos).", 1, None)),
+                    (
+                        "services",
+                        str_array("Serviços específicos (default todos).", 1, None),
+                    ),
                     ("detach", b("Roda em background (default true).")),
                 ]),
                 &[],
@@ -551,7 +653,10 @@ pub fn input_schema(cap_id: &str) -> Value {
         "compose.lifecycle" => obj_schema(
             props(vec![
                 ("project", non_empty_s("Projeto Compose.")),
-                ("action", enum_s("Ação de ciclo de vida.", &["start", "stop", "restart"])),
+                (
+                    "action",
+                    enum_s("Ação de ciclo de vida.", &["start", "stop", "restart"]),
+                ),
             ]),
             &["project", "action"],
         ),
@@ -583,7 +688,10 @@ pub fn input_schema(cap_id: &str) -> Value {
         "pods.lifecycle" => obj_schema(
             props(vec![
                 ("id", id_s()),
-                ("action", enum_s("Ação de ciclo de vida.", &["start", "stop", "restart"])),
+                (
+                    "action",
+                    enum_s("Ação de ciclo de vida.", &["start", "stop", "restart"]),
+                ),
             ]),
             &["id", "action"],
         ),
@@ -594,7 +702,10 @@ pub fn input_schema(cap_id: &str) -> Value {
         // ── Build ────────────────────────────────────────────────────────
         "images.build" => obj_schema(
             props(vec![
-                ("contextDir", non_empty_s("Diretório de contexto (em agent.allowedLocalPaths).")),
+                (
+                    "contextDir",
+                    non_empty_s("Diretório de contexto (em agent.allowedLocalPaths)."),
+                ),
                 ("dockerfile", s("Dockerfile relativo ao contexto.")),
                 ("tag", non_empty_s("Tag da imagem resultante.")),
                 ("buildArgs", {
@@ -916,9 +1027,7 @@ fn validate_value(schema: &Value, value: &Value, path: &str) -> Result<(), Valid
         }
         if let Some(pattern) = schema.get("pattern").and_then(Value::as_str) {
             if !simple_pattern_match(pattern, text) {
-                return Err(err(format!(
-                    "string não corresponde ao padrão '{pattern}'"
-                )));
+                return Err(err(format!("string não corresponde ao padrão '{pattern}'")));
             }
         }
     }
@@ -1029,10 +1138,14 @@ fn simple_pattern_match(pattern: &str, text: &str) -> bool {
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
     } else if pattern == "^[a-z0-9][a-z0-9_.-]*$" {
         !text.is_empty()
-            && text.chars().next().map(|c| c.is_ascii_lowercase() || c.is_ascii_digit()).unwrap_or(false)
             && text
                 .chars()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '.' | '-'))
+                .next()
+                .map(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+                .unwrap_or(false)
+            && text.chars().all(|c| {
+                c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '.' | '-')
+            })
     } else {
         true
     }
@@ -1123,7 +1236,11 @@ pub fn build_argv(tool_or_id: &str, args: &Value) -> Result<Vec<String>, ArgvErr
     let cap = by_tool(tool_or_id)
         .or_else(|| by_id(tool_or_id))
         .ok_or_else(|| ArgvError(format!("tool desconhecida '{tool_or_id}'")))?;
-    let args = if args.is_null() { &Value::Object(Map::new()) } else { args };
+    let args = if args.is_null() {
+        &Value::Object(Map::new())
+    } else {
+        args
+    };
     if !args.is_object() {
         return Err(ArgvError("arguments deve ser objeto JSON".into()));
     }

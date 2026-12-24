@@ -78,8 +78,7 @@ fn redact_env_object(value: &Value) -> Value {
 pub fn redact_str(input: &str) -> String {
     let without_pem = redact_pem(input);
     let without_userinfo = redact_url_userinfo(&without_pem);
-    let without_assignments = redact_assignments(&without_userinfo);
-    without_assignments
+    redact_assignments(&without_userinfo)
 }
 
 fn redact_pem(input: &str) -> String {

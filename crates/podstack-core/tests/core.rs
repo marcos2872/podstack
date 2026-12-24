@@ -434,7 +434,6 @@ fn operations_store_create_update_cancel_and_persist() {
     assert_eq!(found.result, Some(json!({"ok": true})));
 }
 
-
 #[test]
 fn audit_cleanup_partial_removes_old_and_reanchors_chain() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -460,7 +459,10 @@ fn audit_cleanup_partial_removes_old_and_reanchors_chain() {
     assert!(!after.contains("old"));
     assert!(after.contains("new"));
     let verify = AuditLog::verify(&path).expect("verify reanchored");
-    assert!(verify.valid, "cadeia reancorada deveria ser válida: {verify:?}");
+    assert!(
+        verify.valid,
+        "cadeia reancorada deveria ser válida: {verify:?}"
+    );
     assert_eq!(verify.entries, 1);
     assert_eq!(log.len(), 1);
 
