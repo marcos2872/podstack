@@ -7,6 +7,16 @@
 //! cloud-init, SSH, arquivos, port forwards, snapshots, export/import e stats
 //! preservando a interface congelada.
 
+mod cloudinit;
+mod distro;
+mod error;
+mod model;
+mod qmp;
+mod qemu;
+mod ssh;
+mod store;
+mod util;
+
 use podstack_protocol::{CallContext, RpcError, RpcService};
 use serde_json::Value;
 use std::future::Future;
