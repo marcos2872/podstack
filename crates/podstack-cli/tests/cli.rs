@@ -2281,3 +2281,92 @@ async fn retries_only_for_reads_and_idempotency_key_allows_mutation_retry() {
     assert_eq!(server.calls().len(), 2);
     assert_eq!(server.last().params["idempotencyKey"], json!("k1"));
 }
+
+#[tokio::test]
+async fn global_parse_errors_keep_format_and_stream_shapes() {
+    let server = MockServer::start(|method, params, _meta| match method {
+        "containers.logs.subscribe" => Ok(json!({
+            "events": [{"stream": "stderr", "line": "e1"}]
+        })),
+        "containers.stats.subscribe" => Ok(json!({
+            "samples": [{"cpuPercent": 1.0}]
+        })),
+        "machines.files.download" => Ok(json!({
+            "ok": true,
+            "destination": params["destination"]
+        })),
+        "audit.export" => Ok(json!({"path": params["path"]})),
+        _ => echo_handler(method, params, &Value::Null),
+    })
+    .await;
+
+    // Erro de parsing de global ainda respeita --json e --lang já presentes.
+    let (code, io) = run_sock(
+        &server,
+        &["--json", "--timeout", "bad", "system", "status"],
+        &[],
+    )
+    .await;
+    assert_eq!(code, 2);
+    let env = io.stdout_json().expect("json error envelope");
+    assert_eq!(env["ok"], json!(false));
+    assert_eq!(env["error"]["exitCode"], json!(2));
+    assert!(io.stderr.is_empty());
+
+    let (code, io) = run_sock(
+        &server,
+        &["--lang", "en-US", "--timeout", "bad", "system", "status"],
+        &[],
+    )
+    .await;
+    assert_eq!(code, 2);
+    assert!(
+        io.stderr.contains("invalid duration"),
+        "stderr={}",
+        io.stderr
+    );
+
+    // Streams toleram respostas {events}/{samples} além de {lines}/{items}.
+    let (code, io) = run_sock(&server, &["container", "logs", "web", "--jsonl"], &[]).await;
+    assert_eq!(code, 0);
+    let lines = io.stdout_jsonl();
+    assert_eq!(lines[0]["type"], json!("event"));
+    assert_eq!(lines[0]["stream"], json!("stderr"));
+    assert_eq!(lines[0]["data"]["line"], json!("e1"));
+
+    let (code, io) = run_sock(
+        &server,
+        &["container", "stats", "web", "--once", "--jsonl"],
+        &[],
+    )
+    .await;
+    assert_eq!(code, 0);
+    let lines = io.stdout_jsonl();
+    assert_eq!(lines[0]["type"], json!("event"));
+    assert_eq!(lines[0]["data"]["cpuPercent"], json!(1.0));
+
+    // --output deixa de ser global quando o valor não é um formato conhecido.
+    let (code, io) = run_sock(
+        &server,
+        &[
+            "machine", "files", "download", "dev", "/remote", "--output", "./local", "--json",
+        ],
+        &[],
+    )
+    .await;
+    assert_eq!(code, 0, "stderr={}", io.stderr);
+    let env = io.stdout_json().unwrap();
+    assert_eq!(env["ok"], json!(true));
+    assert_eq!(server.last().method, "machines.files.download");
+    assert_eq!(server.last().params["destination"], json!("./local"));
+
+    let (code, io) = run_sock(
+        &server,
+        &["audit", "export", "--output", "/tmp/a.jsonl", "--json"],
+        &[],
+    )
+    .await;
+    assert_eq!(code, 0, "stderr={}", io.stderr);
+    assert_eq!(server.last().method, "audit.export");
+    assert_eq!(server.last().params["path"], json!("/tmp/a.jsonl"));
+}

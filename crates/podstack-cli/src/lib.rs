@@ -32,7 +32,7 @@ mod rpc;
 pub use catalog::{catalog, command_argv_for, command_spec};
 use chrono::{SecondsFormat, Utc};
 use errors::CliFailure;
-use globals::{extract_globals, Globals, OutputFormat};
+use globals::{extract_globals, OutputFormat};
 use output::{emit_error, emit_success};
 use serde_json::Value;
 use std::collections::VecDeque;
@@ -149,12 +149,12 @@ pub fn run(argv: Vec<String>, io: &mut dyn CliIo) -> i32 {
 /// Executa o CLI de forma assíncrona (usado pelo MCP in-process).
 pub async fn run_async(argv: Vec<String>, io: &mut dyn CliIo) -> i32 {
     let started = Instant::now();
+    let fallback = globals::fallback_globals(&argv);
     let (globals, tokens, want_help) = match extract_globals(argv) {
         Ok(value) => value,
         Err(failure) => {
-            let globals = Globals::default_with_env();
-            let trace_id = globals.trace_id.clone();
-            emit_error(&globals, &trace_id, &failure, io);
+            let trace_id = fallback.trace_id.clone();
+            emit_error(&fallback, &trace_id, &failure, io);
             return failure.exit;
         }
     };

@@ -247,7 +247,9 @@ pub fn line_events_from_value(
         }
         Value::Object(map) => {
             let mut saw_list = false;
-            for key in ["lines", "items", "entries", "logs", "records"] {
+            for key in [
+                "lines", "items", "entries", "logs", "records", "events", "samples",
+            ] {
                 if let Some(Value::Array(items)) = map.get(key) {
                     saw_list = true;
                     for item in items {

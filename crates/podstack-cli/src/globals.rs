@@ -278,6 +278,65 @@ fn take_value(
     })
 }
 
+/// Pré-varre o formato pedido para que erros de parsing de globais saiam no
+/// formato certo (`--json`/`--jsonl`/`--quiet`/`--format`).
+pub fn prescan_format(argv: &[String]) -> Option<OutputFormat> {
+    let mut i = 0usize;
+    while i < argv.len() {
+        let arg = &argv[i];
+        if arg == "--" {
+            break;
+        }
+        match arg.as_str() {
+            "--json" => return Some(OutputFormat::Json),
+            "--jsonl" => return Some(OutputFormat::Jsonl),
+            "--quiet" | "-q" => return Some(OutputFormat::Quiet),
+            "--format" | "--output" | "-o" => {
+                if let Some(fmt) = argv.get(i + 1).and_then(|v| OutputFormat::parse(v)) {
+                    return Some(fmt);
+                }
+                i += 1;
+            }
+            _ => {
+                if let Some(value) = arg
+                    .strip_prefix("--format=")
+                    .or_else(|| arg.strip_prefix("--output="))
+                    .or_else(|| arg.strip_prefix("-o="))
+                {
+                    if let Some(fmt) = OutputFormat::parse(value) {
+                        return Some(fmt);
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Globals de fallback para erros ocorridos durante o parsing das próprias
+/// flags globais (respeita idioma/formato já presentes no argv).
+pub fn fallback_globals(argv: &[String]) -> Globals {
+    let mut globals = Globals::default_with_env();
+    globals.lang = prescan_lang(argv);
+    if let Some(format) = prescan_format(argv) {
+        globals.format = format;
+        globals.explicit_format = true;
+    }
+    if env_truthy("PODSTACK_NO_INPUT") {
+        globals.no_input = true;
+    }
+    if let Ok(value) = std::env::var("PODSTACK_TIMEOUT") {
+        globals.timeout = parse_duration(&value);
+    }
+    if let Ok(value) = std::env::var("PODSTACK_CONTEXT") {
+        if !value.trim().is_empty() {
+            globals.context = Some(value);
+        }
+    }
+    globals
+}
+
 /// Extrai flags globais de qualquer posição antes de `--`.
 /// Retorna `(globals, tokens_restantes, pediu_help)`.
 pub fn extract_globals(argv: Vec<String>) -> Result<(Globals, Vec<String>, bool), CliFailure> {
@@ -392,7 +451,7 @@ pub fn extract_globals(argv: Vec<String>) -> Result<(Globals, Vec<String>, bool)
         let (name, inline) = split_long(&arg);
 
         match name {
-            "--format" | "--output" => {
+            "--format" => {
                 let value = take_value(&mut iter, inline, name, globals.lang)?;
                 globals.format = OutputFormat::parse(&value).ok_or_else(|| {
                     usage(
@@ -406,6 +465,25 @@ pub fn extract_globals(argv: Vec<String>) -> Result<(Globals, Vec<String>, bool)
                 })?;
                 globals.explicit_format = true;
                 format_seen = true;
+            }
+            "--output" => {
+                // `--output` é alias global de formato quando o valor é um
+                // formato conhecido; senão pertence ao comando (ex.: download).
+                let inline_format = inline.and_then(OutputFormat::parse);
+                if let Some(fmt) = inline_format {
+                    globals.format = fmt;
+                    globals.explicit_format = true;
+                    format_seen = true;
+                } else if inline.is_some() {
+                    rest.push(arg.clone());
+                } else if let Some(fmt) = iter.peek().and_then(|value| OutputFormat::parse(value)) {
+                    let _ = iter.next();
+                    globals.format = fmt;
+                    globals.explicit_format = true;
+                    format_seen = true;
+                } else {
+                    rest.push(arg.clone());
+                }
             }
             "--socket" => {
                 let value = take_value(&mut iter, inline, name, globals.lang)?;

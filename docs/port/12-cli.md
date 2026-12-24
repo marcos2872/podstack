@@ -42,7 +42,7 @@ Aliases legados top-level: `version`, `status`, `doctor`, `report`, `ps`,
 |---|---|
 | `--json`, `--format json`, `--output json`, `-o json` | Envelope JSON canônico no stdout |
 | `--jsonl`, `--format jsonl` | Streaming JSONL (`event`/`progress`/`result`/`error`) |
-| `--format table\|text\|json\|jsonl\|quiet`, `--output`, `-o` | Formato de saída; `-o` só é formato quando o valor é um formato conhecido (assim `files download ... -o hosts` continua sendo destino) |
+| `--format table\|text\|json\|jsonl\|quiet`, `--output`, `-o` | Formato de saída; `--output`/`-o` só são formato quando o valor é um formato conhecido (assim `files download ... -o hosts` continua sendo destino) |
 | `--quiet`, `-q` | Somente IDs/nomes (erros nunca são suprimidos) |
 | `--socket PATH` | Socket do daemon; em `context use` também define o socket do contexto |
 | `--context NAME` | Contexto local |
@@ -117,7 +117,8 @@ sucesso; em modo humano o exit remoto (0–255) é devolvido.
   `settings.get` + `settings.set`; `system prune` orquisa
   `images.prune`/`volumes.prune`/(`builds.prune`).
 - Streams são coletados da resposta do método (`*.subscribe`/`*.read`),
-  sem inventar notificações: `containers.logs.subscribe`,
+  aceitando arrays ou objetos `{lines|events|samples|items}`, sem inventar
+  notificações: `containers.logs.subscribe`,
   `containers.stats.subscribe`, `compose.logs.subscribe`, `machines.logs`,
   `machines.console(.read)`, `machines.stats(.subscribe)`,
   `events.subscribe`, `system.logs`, `k8s.logs.subscribe`. `--follow` sem
