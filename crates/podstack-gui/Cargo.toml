@@ -6,7 +6,7 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "GUI GPUI do PodStack (ESQUELETO: compila separadamente; ver docs/port/09-workspace.md)"
+description = "GUI GPUI do PodStack (port Rust+GPUI; ver docs/port/14-gui.md)"
 
 [[bin]]
 name = "podstack-gui"
@@ -15,5 +15,11 @@ path = "src/main.rs"
 [dependencies]
 gpui = "=0.3.0"
 gpui-component = "1.1.0"
-# `application()` (escolha do backend Wayland/X11) vive em `gpui_platform`.
 gpui_platform = "=0.3.0"
+podstack-protocol = { workspace = true }
+podstack-core = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+chrono = { workspace = true }
+rust-i18n = "4.2"
