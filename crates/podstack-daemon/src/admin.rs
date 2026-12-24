@@ -1,0 +1,445 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Serviços administrativos do daemon: `agent.*`, `audit.*` e `operations.*`.
+//! Ficam disponíveis no `control.sock` (humano/GUI/CLI); o `agent.sock` nega
+//! `agent.approvals.*` e `audit.*`.
+
+use crate::agent::AgentRuntime;
+use podstack_core::audit::AuditLog;
+use podstack_core::policy::ApprovalDecision;
+use podstack_protocol::{codes, CallContext, RpcError, RpcService};
+use serde_json::{json, Value};
+use std::future::Future;
+use std::io::Write;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::Path;
+use std::pin::Pin;
+use std::sync::{Arc, RwLock};
+
+/// Handle compartilhado para trocar o runtime em testes (sem mudar assinaturas).
+pub type RuntimeHandle = Arc<RwLock<Arc<AgentRuntime>>>;
+
+pub fn runtime_handle(runtime: AgentRuntime) -> RuntimeHandle {
+    Arc::new(RwLock::new(Arc::new(runtime)))
+}
+
+pub fn current_runtime(handle: &RuntimeHandle) -> Arc<AgentRuntime> {
+    handle
+        .read()
+        .map(|guard| Arc::clone(&guard))
+        .unwrap_or_else(|_| Arc::new(AgentRuntime::from_env()))
+}
+
+/// Métodos administrativos expostos no `control.sock`.
+pub const ADMIN_METHODS: &[&str] = &[
+    "agent.hello",
+    "agent.status",
+    "agent.policy.get",
+    "agent.approvals.list",
+    "agent.approvals.decide",
+    "audit.query",
+    "audit.export",
+    "audit.verify",
+];
+
+/// Métodos de operações longas.
+pub const OPERATIONS_METHODS: &[&str] = &[
+    "operations.create",
+    "operations.get",
+    "operations.cancel",
+    "operations.list",
+];
+
+/// Serviço `agent.*`/`audit.*`.
+pub struct AgentAdminService {
+    runtime: RuntimeHandle,
+}
+
+impl AgentAdminService {
+    pub fn new(runtime: RuntimeHandle) -> Self {
+        Self { runtime }
+    }
+}
+
+fn parse_decision(raw: &str) -> Result<ApprovalDecision, RpcError> {
+    match raw {
+        "allow-once" | "allow_once" | "allowOnce" | "once" | "allow" | "approve" => {
+            Ok(ApprovalDecision::AllowOnce)
+        }
+        "allow-session" | "allow_session" | "allowSession" | "session" => {
+            Ok(ApprovalDecision::AllowSession)
+        }
+        "deny" | "denied" | "reject" => Ok(ApprovalDecision::Deny),
+        other => Err(RpcError::invalid_params(format!(
+            "decisão inválida '{other}' (use allow-once, allow-session ou deny)"
+        ))),
+    }
+}
+
+fn read_audit_entries(path: &Path) -> Vec<Value> {
+    let Ok(contents) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    contents
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .collect()
+}
+
+fn entry_client(entry: &Value) -> Option<&str> {
+    let client = entry.get("client")?;
+    client
+        .get("id")
+        .and_then(Value::as_str)
+        .or_else(|| client.as_str())
+        .or_else(|| client.get("name").and_then(Value::as_str))
+}
+
+fn csv_escape(value: &str) -> String {
+    if value.contains(',') || value.contains('"') || value.contains('\n') || value.contains('\r') {
+        format!("\"{}\"", value.replace('"', "\"\""))
+    } else {
+        value.to_string()
+    }
+}
+
+fn export_entries(entries: &[Value], format: &str) -> Result<(String, &'static str), RpcError> {
+    match format {
+        "json" => {
+            let text = serde_json::to_string_pretty(entries)
+                .map_err(|err| RpcError::internal(err.to_string()))?;
+            Ok((format!("{text}\n"), "json"))
+        }
+        "csv" => {
+            let mut out = String::from(
+                "ts,seq,client,tool,capability,risk,decision,target,args,result,durationMs,traceId\n",
+            );
+            for entry in entries {
+                let ts = entry.get("ts").and_then(Value::as_str).unwrap_or("");
+                let seq = entry.get("seq").map(Value::to_string).unwrap_or_default();
+                let client = entry_client(entry).unwrap_or("");
+                let tool = entry.get("tool").and_then(Value::as_str).unwrap_or("");
+                let capability = entry
+                    .get("capability")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let risk = entry.get("risk").map(Value::to_string).unwrap_or_default();
+                let decision = entry.get("decision").and_then(Value::as_str).unwrap_or("");
+                let target = entry
+                    .get("target")
+                    .map(Value::to_string)
+                    .unwrap_or_default();
+                let args = entry
+                    .get("args")
+                    .map(Value::to_string)
+                    .unwrap_or_default();
+                let result = entry
+                    .get("result")
+                    .map(Value::to_string)
+                    .unwrap_or_default();
+                let duration = entry
+                    .get("durationMs")
+                    .map(Value::to_string)
+                    .unwrap_or_default();
+                let trace = entry.get("traceId").and_then(Value::as_str).unwrap_or("");
+                out.push_str(&format!(
+                    "{},{},{},{},{},{},{},{},{},{},{},{}\n",
+                    csv_escape(ts),
+                    csv_escape(&seq),
+                    csv_escape(client),
+                    csv_escape(tool),
+                    csv_escape(capability),
+                    csv_escape(&risk),
+                    csv_escape(decision),
+                    csv_escape(&target),
+                    csv_escape(&args),
+                    csv_escape(&result),
+                    csv_escape(&duration),
+                    csv_escape(trace)
+                ));
+            }
+            Ok((out, "csv"))
+        }
+        other => Err(RpcError::invalid_params(format!(
+            "formato de exportação inválido '{other}' (use json ou csv)"
+        ))),
+    }
+}
+
+fn write_export_0600(path: &Path, contents: &str) -> Result<(), RpcError> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() && !parent.exists() {
+            std::fs::create_dir_all(parent)
+                .map_err(|err| RpcError::internal(format!("criar diretório de exportação: {err}")))?;
+            let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
+    {
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .mode(0o600)
+            .open(&tmp)
+            .map_err(|err| RpcError::internal(format!("abrir exportação: {err}")))?;
+        file.write_all(contents.as_bytes())
+            .map_err(|err| RpcError::internal(format!("gravar exportação: {err}")))?;
+        file.flush()
+            .map_err(|err| RpcError::internal(format!("flush da exportação: {err}")))?;
+    }
+    let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    std::fs::rename(&tmp, path)
+        .map_err(|err| RpcError::internal(format!("renomear exportação: {err}")))?;
+    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    Ok(())
+}
+
+impl RpcService for AgentAdminService {
+    fn handle<'a>(
+        &'a self,
+        method: &'a str,
+        params: Value,
+        _ctx: &'a CallContext,
+    ) -> Pin<Box<dyn Future<Output = Option<Result<Value, RpcError>>> + Send + 'a>> {
+        Box::pin(async move {
+            let runtime = current_runtime(&self.runtime);
+            let result: Result<Value, RpcError> = match method {
+                "agent.hello" => (|| {
+                    let Some(token) = params.get("token").and_then(Value::as_str) else {
+                        return Err(RpcError::permission_denied(
+                            "token de cliente ausente",
+                        ));
+                    };
+                    match runtime.authenticate(token) {
+                        Some(client_id) => Ok(json!({
+                            "clientId": client_id,
+                            "policy": runtime.policy_json(),
+                            "capabilitiesDigest": podstack_core::capabilities::catalog_digest(),
+                            "expiresAt": Value::Null,
+                        })),
+                        None => Err(RpcError::permission_denied("token de cliente inválido")),
+                    }
+                })(),
+                "agent.status" => Ok(runtime.status_json()),
+                "agent.policy.get" => Ok(runtime.policy_json()),
+                "agent.approvals.list" => {
+                    let items = runtime.pending_approvals();
+                    let total = items.len();
+                    Ok(json!({"items": items, "total": total}))
+                }
+                "agent.approvals.decide" => (|| {
+                    let id = params
+                        .get("id")
+                        .or_else(|| params.get("approvalId"))
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| RpcError::invalid_params("id da aprovação ausente"))?;
+                    let decision_raw = params
+                        .get("decision")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| RpcError::invalid_params("campo decision ausente"))?;
+                    let decision = parse_decision(decision_raw)?;
+                    let request = runtime.decide_approval(id, decision)?;
+                    Ok(json!({
+                        "id": request.id,
+                        "decision": decision_raw,
+                        "request": request,
+                    }))
+                })(),
+                "audit.query" => {
+                    let entries = read_audit_entries(&runtime.audit_path());
+                    let client_filter = params.get("client").and_then(Value::as_str);
+                    let tool_filter = params.get("tool").and_then(Value::as_str);
+                    let capability_filter = params.get("capability").and_then(Value::as_str);
+                    let decision_filter = params.get("decision").and_then(Value::as_str);
+                    let risk_filter = params.get("risk").and_then(Value::as_i64);
+                    let since = params.get("since").and_then(Value::as_str);
+                    let until = params.get("until").and_then(Value::as_str);
+                    let limit = params
+                        .get("limit")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(100)
+                        .clamp(1, 1000) as usize;
+                    let offset = params.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
+                    let filtered: Vec<Value> = entries
+                        .into_iter()
+                        .filter(|entry| {
+                            let ts = entry.get("ts").and_then(Value::as_str).unwrap_or("");
+                            if let Some(since) = since {
+                                if ts < since {
+                                    return false;
+                                }
+                            }
+                            if let Some(until) = until {
+                                if ts > until {
+                                    return false;
+                                }
+                            }
+                            if let Some(client) = client_filter {
+                                if entry_client(entry) != Some(client) {
+                                    return false;
+                                }
+                            }
+                            if let Some(tool) = tool_filter {
+                                if entry.get("tool").and_then(Value::as_str) != Some(tool) {
+                                    return false;
+                                }
+                            }
+                            if let Some(capability) = capability_filter {
+                                if entry.get("capability").and_then(Value::as_str)
+                                    != Some(capability)
+                                {
+                                    return false;
+                                }
+                            }
+                            if let Some(decision) = decision_filter {
+                                if entry.get("decision").and_then(Value::as_str) != Some(decision)
+                                {
+                                    return false;
+                                }
+                            }
+                            if let Some(risk) = risk_filter {
+                                if entry.get("risk").and_then(Value::as_i64) != Some(risk) {
+                                    return false;
+                                }
+                            }
+                            true
+                        })
+                        .collect();
+                    let total = filtered.len();
+                    let page: Vec<Value> = filtered.into_iter().skip(offset).take(limit).collect();
+                    let next = if offset + page.len() < total {
+                        Some(offset + page.len())
+                    } else {
+                        None
+                    };
+                    Ok(json!({
+                        "items": page,
+                        "total": total,
+                        "offset": offset,
+                        "limit": limit,
+                        "nextOffset": next,
+                    }))
+                }
+                "audit.verify" => (|| {
+                    let report = AuditLog::verify(runtime.audit_path())
+                        .map_err(|err| RpcError::internal(err.to_string()))?;
+                    Ok(json!({
+                        "valid": report.valid,
+                        "entries": report.entries,
+                        "firstInvalidLine": report.first_invalid_line,
+                        "message": report.message,
+                    }))
+                })(),
+                "audit.export" => (|| {
+                    let format = params
+                        .get("format")
+                        .and_then(Value::as_str)
+                        .unwrap_or("json")
+                        .to_ascii_lowercase();
+                    let entries = read_audit_entries(&runtime.audit_path());
+                    let (contents, ext) = export_entries(&entries, &format)?;
+                    let path = match params.get("path").and_then(Value::as_str) {
+                        Some(path) if !path.is_empty() => {
+                            if Path::new(path) == runtime.audit_path() {
+                                return Err(RpcError::invalid_params(
+                                    "não é permitido sobrescrever o arquivo de auditoria",
+                                ));
+                            }
+                            std::path::PathBuf::from(path)
+                        }
+                        _ => runtime.paths.audit_dir.join(format!(
+                            "export-{}.{}",
+                            chrono::Utc::now().format("%Y%m%dT%H%M%S%.3fZ"),
+                            ext
+                        )),
+                    };
+                    write_export_0600(&path, &contents)?;
+                    Ok(json!({
+                        "path": path.to_string_lossy(),
+                        "format": ext,
+                        "entries": entries.len(),
+                        "redacted": true,
+                    }))
+                })(),
+                _ => return None,
+            };
+            Some(result)
+        })
+    }
+
+    fn methods(&self) -> &'static [&'static str] {
+        ADMIN_METHODS
+    }
+}
+
+/// Serviço `operations.*` apoiado no `OperationStore` do core.
+pub struct OperationsService {
+    runtime: RuntimeHandle,
+}
+
+impl OperationsService {
+    pub fn new(runtime: RuntimeHandle) -> Self {
+        Self { runtime }
+    }
+}
+
+impl RpcService for OperationsService {
+    fn handle<'a>(
+        &'a self,
+        method: &'a str,
+        params: Value,
+        _ctx: &'a CallContext,
+    ) -> Pin<Box<dyn Future<Output = Option<Result<Value, RpcError>>> + Send + 'a>> {
+        Box::pin(async move {
+            let runtime = current_runtime(&self.runtime);
+            let result: Result<Value, RpcError> = match method {
+                "operations.create" => {
+                    let capability = params
+                        .get("capability")
+                        .and_then(Value::as_str)
+                        .unwrap_or("unknown");
+                    let state = params.get("state").and_then(Value::as_str).unwrap_or("queued");
+                    runtime.ops_create(capability, state)
+                }
+                "operations.get" => {
+                    let Some(id) = params
+                        .get("operationId")
+                        .or_else(|| params.get("id"))
+                        .and_then(Value::as_str)
+                    else {
+                        return Some(Err(RpcError::invalid_params("operationId ausente")));
+                    };
+                    runtime.ops_get(id)
+                }
+                "operations.cancel" => {
+                    let Some(id) = params
+                        .get("operationId")
+                        .or_else(|| params.get("id"))
+                        .and_then(Value::as_str)
+                    else {
+                        return Some(Err(RpcError::invalid_params("operationId ausente")));
+                    };
+                    runtime.ops_cancel(id)
+                }
+                "operations.list" => {
+                    let state = params.get("state").and_then(Value::as_str);
+                    let capability = params.get("capability").and_then(Value::as_str);
+                    Ok(runtime.ops_list(state, capability))
+                }
+                _ => return None,
+            };
+            Some(result.map_err(|err| {
+                if err.code == codes::PODSTACK_NOT_FOUND {
+                    err
+                } else {
+                    err
+                }
+            }))
+        })
+    }
+
+    fn methods(&self) -> &'static [&'static str] {
+        OPERATIONS_METHODS
+    }
+}

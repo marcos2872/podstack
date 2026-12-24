@@ -433,3 +433,41 @@ fn operations_store_create_update_cancel_and_persist() {
     assert_eq!(found.state, OperationState::Succeeded);
     assert_eq!(found.result, Some(json!({"ok": true})));
 }
+
+
+#[test]
+fn audit_cleanup_partial_removes_old_and_reanchors_chain() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("agent").join("audit.jsonl");
+    let mut log = AuditLog::open(&path).expect("open");
+    log.append(json!({"tool": "old"})).expect("append old");
+    log.append(json!({"tool": "new"})).expect("append new");
+
+    // Envelhece apenas o primeiro registro mantendo o JSON válido.
+    let contents = std::fs::read_to_string(&path).expect("read");
+    let mut lines: Vec<String> = contents.lines().map(str::to_owned).collect();
+    let mut first: serde_json::Value = serde_json::from_str(&lines[0]).expect("first json");
+    first["ts"] = json!("2000-01-01T00:00:00.000Z");
+    lines[0] = serde_json::to_string(&first).expect("first serialize");
+    std::fs::write(&path, format!("{}\n", lines.join("\n"))).expect("write aged");
+
+    let report = log.cleanup(30).expect("cleanup partial");
+    assert_eq!(report.removed, 1);
+    assert_eq!(report.kept, 1);
+    assert!(!report.file_removed);
+
+    let after = std::fs::read_to_string(&path).expect("read after");
+    assert!(!after.contains("old"));
+    assert!(after.contains("new"));
+    let verify = AuditLog::verify(&path).expect("verify reanchored");
+    assert!(verify.valid, "cadeia reancorada deveria ser válida: {verify:?}");
+    assert_eq!(verify.entries, 1);
+    assert_eq!(log.len(), 1);
+
+    // Novos registros continuam a cadeia após o reanchor.
+    let next = log.append(json!({"tool": "after"})).expect("append after");
+    assert_eq!(next.seq, 2);
+    let verify = AuditLog::verify(&path).expect("verify appended");
+    assert!(verify.valid);
+    assert_eq!(verify.entries, 2);
+}
