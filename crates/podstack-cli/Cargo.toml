@@ -6,11 +6,14 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "CLI agent-first do PodStack (STUB: catálogo/runner completos serão implementados sobre CliIo/RpcClient)"
+description = "CLI agent-first do PodStack (paridade completa com o daemon JSON-RPC)"
 
 [dependencies]
-clap = { workspace = true }
+chrono = { workspace = true }
 podstack-core = { workspace = true }
 podstack-protocol = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
