@@ -43,3 +43,6 @@ packaging/selinux/tmp/
 # Skill vendorizada sem licença (ver .agents/skills/SOURCES.md): uso local, sem
 # redistribuição no repositório público.
 .agents/skills/web-design-guidelines/
+
+# Rust
+/target/

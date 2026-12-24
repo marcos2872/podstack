@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "podstack"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Binário único do PodStack: CLI, `mcp serve` e `agent`"
+
+[[bin]]
+name = "podstack"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+podstack-agent = { workspace = true }
+podstack-cli = { workspace = true }
+podstack-mcp = { workspace = true }
+tokio = { workspace = true }

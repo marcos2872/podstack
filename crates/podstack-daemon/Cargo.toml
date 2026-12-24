@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "podstack-daemon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Daemon JSON-RPC NDJSON do PodStack (control.sock e agent.sock)"
+
+[[bin]]
+name = "podstackd"
+path = "src/main.rs"
+
+[lib]
+name = "podstack_daemon"
+path = "src/lib.rs"
+
+[dependencies]
+clap = { workspace = true }
+libc = { workspace = true }
+podstack-core = { workspace = true }
+podstack-machines = { workspace = true }
+podstack-podman = { workspace = true }
+podstack-protocol = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

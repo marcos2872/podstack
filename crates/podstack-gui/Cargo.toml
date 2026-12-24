@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "podstack-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "GUI GPUI do PodStack (ESQUELETO: compila separadamente; ver docs/port/09-workspace.md)"
+
+[[bin]]
+name = "podstack-gui"
+path = "src/main.rs"
+
+[dependencies]
+gpui = "=0.3.0"
+gpui-component = "1.1.0"
+# `application()` (escolha do backend Wayland/X11) vive em `gpui_platform`.
+gpui_platform = "=0.3.0"
