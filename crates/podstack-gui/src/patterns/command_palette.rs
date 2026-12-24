@@ -150,7 +150,7 @@ impl AppModel {
                     .child(
                         div()
                             .text_color(p.text_muted)
-                            .text_size(px(tokens::ICON))
+                            .text_size(px(tokens::size::ICON))
                             .child("⌕"),
                     )
                     .child(input.flex_1()),

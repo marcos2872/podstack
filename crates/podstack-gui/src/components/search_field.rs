@@ -46,7 +46,7 @@ pub fn search_field(
     row = row.child(
         div()
             .text_color(p.text_muted)
-            .text_size(px(tokens::ICON))
+            .text_size(px(tokens::size::ICON))
             .child("⌕"),
     );
     if is_empty {

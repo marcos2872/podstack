@@ -47,7 +47,7 @@ pub fn banner(
             div()
                 .flex_none()
                 .text_color(fg)
-                .text_size(px(tokens::ICON))
+                .text_size(px(tokens::size::ICON))
                 .font_weight(tokens::BODY_MEDIUM.weight)
                 .child(glyph),
         )

@@ -108,7 +108,7 @@ pub fn connection_row(
                 .child(
                     div()
                         .text_color(p.accent_text)
-                        .text_size(px(tokens::ICON))
+                        .text_size(px(tokens::size::ICON))
                         .child("✦"),
                 )
                 .child(div().truncate().child(conn.client.clone())),
