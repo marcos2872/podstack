@@ -1,0 +1,660 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Estado de agente do daemon: tokens, política, aprovações, auditoria e
+//! operações. Toda autoridade de consentimento vive aqui, nunca no processo
+//! MCP.
+
+use chrono::{Duration as ChronoDuration, SecondsFormat, Utc};
+use podstack_core::audit::AuditLog;
+use podstack_core::capabilities;
+use podstack_core::operations::OperationStore;
+use podstack_core::paths::Paths;
+use podstack_core::policy::{
+    evaluate, ApprovalDecision, ApprovalRequest, PolicyConfig, PolicyOutcome, RiskClass,
+};
+use podstack_core::redact::redact_json;
+use podstack_core::settings::Settings;
+use podstack_protocol::{codes, RpcError};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+use tokio::sync::oneshot;
+
+/// Identidade autenticada de uma conexão de agente.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientIdentity {
+    /// Id canônico derivado do arquivo de token (`<client>.token`).
+    pub id: String,
+    /// Rótulo autodeclarado no `agent.hello` (apenas auditoria).
+    pub name: String,
+    pub version: String,
+    pub pid: Option<u64>,
+}
+
+struct PendingApproval {
+    request: ApprovalRequest,
+    client_id: String,
+    args_hash: String,
+    expires_instant: Instant,
+    decision_tx: Option<oneshot::Sender<ApprovalDecision>>,
+}
+
+#[derive(Debug, Clone)]
+struct SessionApproval {
+    client_id: String,
+    capability: String,
+    args_hash: String,
+    expires_instant: Instant,
+    approval_id: String,
+}
+
+#[derive(Default)]
+struct ApprovalState {
+    pending: HashMap<String, PendingApproval>,
+    sessions: Vec<SessionApproval>,
+    counter: u64,
+}
+
+/// Espera de uma aprovação pendente.
+pub struct ApprovalWait {
+    pub id: String,
+    pub request: ApprovalRequest,
+    receiver: oneshot::Receiver<ApprovalDecision>,
+}
+
+impl ApprovalWait {
+    /// Aguarda decisão até `timeout`; expirar devolve `None` (nega).
+    pub async fn wait(self, timeout: Duration) -> Option<ApprovalDecision> {
+        match tokio::time::timeout(timeout, self.receiver).await {
+            Ok(Ok(decision)) => Some(decision),
+            _ => None,
+        }
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+}
+
+/// Runtime de agente compartilhado pelo daemon (uma instância por processo).
+pub struct AgentRuntime {
+    pub paths: Paths,
+    audit: Mutex<AuditLog>,
+    operations: Mutex<OperationStore>,
+    approvals: Mutex<ApprovalState>,
+    approval_timeout_override: Option<Duration>,
+}
+
+impl std::fmt::Debug for AgentRuntime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AgentRuntime")
+            .field("paths", &self.paths)
+            .finish()
+    }
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    out
+}
+
+/// Serialização canônica (chaves de objeto ordenadas) usada no hash de args.
+pub fn canonical_json(value: &Value) -> String {
+    match value {
+        Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            let mut out = String::from("{");
+            for (idx, key) in keys.iter().enumerate() {
+                if idx > 0 {
+                    out.push(',');
+                }
+                out.push_str(&serde_json::to_string(key).unwrap_or_default());
+                out.push(':');
+                out.push_str(&canonical_json(&map[*key]));
+            }
+            out.push('}');
+            out
+        }
+        Value::Array(items) => {
+            let mut out = String::from("[");
+            for (idx, item) in items.iter().enumerate() {
+                if idx > 0 {
+                    out.push(',');
+                }
+                out.push_str(&canonical_json(item));
+            }
+            out.push(']');
+            out
+        }
+        other => serde_json::to_string(other).unwrap_or_default(),
+    }
+}
+
+/// `sha256:<hex>` dos argumentos canônicos redigidos.
+pub fn args_hash(args: &Value) -> String {
+    let redacted = redact_json(args);
+    let canonical = canonical_json(&redacted);
+    let mut hasher = Sha256::new();
+    hasher.update(canonical.as_bytes());
+    format!("sha256:{}", hex_encode(&hasher.finalize()))
+}
+
+/// Extrai alvo legível/canônico dos parâmetros de uma chamada.
+pub fn extract_target(params: &Value) -> Value {
+    const KEYS: &[&str] = &[
+        "targets",
+        "ids",
+        "names",
+        "id",
+        "name",
+        "operationId",
+        "project",
+        "network",
+        "reference",
+        "path",
+        "dockerfile",
+        "key",
+    ];
+    if let Some(obj) = params.as_object() {
+        for key in KEYS {
+            if let Some(value) = obj.get(*key) {
+                if !value.is_null() {
+                    return value.clone();
+                }
+            }
+        }
+    }
+    Value::Null
+}
+
+/// Chaves permitidas para `settings.set` via agente (allowlist fixa).
+pub fn settings_key_allowed(key: &str) -> bool {
+    let denied_prefixes = [
+        "agent.",
+        "advanced.",
+        "engine.",
+        "network.",
+        "ssh.",
+        "updates.",
+        "setup.",
+        "telemetry.",
+        "diagnostics.",
+    ];
+    if denied_prefixes.iter().any(|p| key.starts_with(p)) {
+        return false;
+    }
+    matches!(
+        key,
+        "general.language"
+            | "appearance.theme"
+            | "machines.cpus"
+            | "machines.memoryBytes"
+            | "machines.diskBytes"
+            | "machines.isolated"
+            | "machines.default"
+    )
+}
+
+impl AgentRuntime {
+    /// Runtime com paths do ambiente atual.
+    pub fn from_env() -> Self {
+        Self::for_paths(Paths::from_env())
+    }
+
+    /// Runtime com paths explícitos (testes/embutido).
+    pub fn for_paths(paths: Paths) -> Self {
+        let audit_path = paths.audit_file();
+        let audit = AuditLog::open(&audit_path).unwrap_or_else(|_| {
+            // Fallback em memória não é possível; usa um caminho temporário.
+            let fallback = std::env::temp_dir().join(format!("podstack-audit-{}.jsonl", std::process::id()));
+            AuditLog::open(fallback).expect("abrir auditoria temporária")
+        });
+        let operations = OperationStore::open(paths.operations_file())
+            .unwrap_or_else(|_| OperationStore::memory());
+        let runtime = Self {
+            paths,
+            audit: Mutex::new(audit),
+            operations: Mutex::new(operations),
+            approvals: Mutex::new(ApprovalState::default()),
+            approval_timeout_override: None,
+        };
+        runtime.run_audit_cleanup();
+        runtime
+    }
+
+    /// Sobrescreve o timeout de aprovação (testes/dev; default vem de settings).
+    pub fn with_approval_timeout(mut self, timeout: Duration) -> Self {
+        self.approval_timeout_override = Some(timeout);
+        self
+    }
+
+    /// Lê settings do config file (defaults se ausente).
+    pub fn settings(&self) -> Settings {
+        Settings::load(&self.paths.config_file)
+            .unwrap_or_else(|_| Settings::defaults_for(&self.paths))
+    }
+
+    /// Política efetiva derivada dos settings.
+    pub fn policy_config(&self, settings: &Settings) -> PolicyConfig {
+        let allow_tools = settings
+            .get("agent.allowTools")
+            .and_then(Value::as_array)
+            .map(|items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+            .unwrap_or_default();
+        let deny_tools = settings
+            .get("agent.denyTools")
+            .and_then(Value::as_array)
+            .map(|items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+            .unwrap_or_default();
+        PolicyConfig {
+            mode: settings.policy_mode(),
+            trust_destructive: settings.bool_value("agent.trustDestructive").unwrap_or(false),
+            exec_enabled: settings.bool_value("agent.exec.enabled").unwrap_or(true),
+            files_enabled: settings.bool_value("agent.files.enabled").unwrap_or(true),
+            allow_rootful: settings.bool_value("agent.allowRootful").unwrap_or(false),
+            rootful: settings
+                .get("engine.mode")
+                .and_then(Value::as_str)
+                .map(|m| m == "rootful")
+                .unwrap_or(false),
+            allow_tools,
+            deny_tools,
+        }
+    }
+
+    /// Resumo JSON da política (para GUI/CLI/`agent.hello`).
+    pub fn policy_json(&self) -> Value {
+        let settings = self.settings();
+        let policy = self.policy_config(&settings);
+        json!({
+            "mode": match policy.mode {
+                podstack_core::policy::PolicyMode::ReadOnly => "read-only",
+                podstack_core::policy::PolicyMode::Ask => "ask",
+                podstack_core::policy::PolicyMode::Trusted => "trusted",
+            },
+            "trustDestructive": policy.trust_destructive,
+            "execEnabled": policy.exec_enabled,
+            "filesEnabled": policy.files_enabled,
+            "allowRootful": policy.allow_rootful,
+            "allowTools": policy.allow_tools,
+            "denyTools": policy.deny_tools,
+            "allowedLocalPaths": settings.get("agent.allowedLocalPaths").cloned().unwrap_or(json!([])),
+            "outputMaxBytes": settings.u64_value("agent.output.maxBytes").unwrap_or(65536),
+            "rateLimitPerMinute": settings.u64_value("agent.rateLimitPerMinute").unwrap_or(60),
+            "callTimeoutSeconds": settings.u64_value("agent.callTimeoutSeconds").unwrap_or(30),
+            "approvalTimeoutSeconds": settings.u64_value("agent.approval.timeoutSeconds").unwrap_or(120),
+            "auditRetentionDays": settings.u64_value("agent.audit.retentionDays").unwrap_or(30),
+        })
+    }
+
+    /// Timeout de aprovação efetivo.
+    pub fn approval_timeout(&self) -> Duration {
+        if let Some(override_timeout) = self.approval_timeout_override {
+            return override_timeout;
+        }
+        let seconds = self
+            .settings()
+            .u64_value("agent.approval.timeoutSeconds")
+            .unwrap_or(120);
+        Duration::from_secs(seconds)
+    }
+
+    // ── Tokens ──────────────────────────────────────────────────────────
+    fn token_files(&self) -> Vec<(String, PathBuf)> {
+        let dir = &self.paths.token_dir;
+        let Ok(entries) = fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        let mut out: Vec<(String, PathBuf)> = entries
+            .filter_map(Result::ok)
+            .filter_map(|entry| {
+                let path = entry.path();
+                if path.extension().and_then(|e| e.to_str()) != Some("token") {
+                    return None;
+                }
+                let stem = path.file_stem()?.to_str()?.to_string();
+                if stem.is_empty() {
+                    return None;
+                }
+                Some((stem, path))
+            })
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
+    /// Lista clientes com arquivo de token (sem expor o valor).
+    pub fn token_clients(&self) -> Vec<Value> {
+        self.token_files()
+            .into_iter()
+            .map(|(client, path)| {
+                let present = fs::read_to_string(&path)
+                    .map(|s| !s.trim().is_empty())
+                    .unwrap_or(false);
+                let mode = fs::metadata(&path)
+                    .ok()
+                    .map(|m| m.permissions().mode() & 0o777);
+                json!({"client": client, "tokenPresent": present, "mode": mode})
+            })
+            .collect()
+    }
+
+    /// Autentica um token cru. Devolve o id canônico do cliente (arquivo).
+    pub fn authenticate(&self, token: &str) -> Option<String> {
+        let token = token.trim();
+        if token.is_empty() {
+            return None;
+        }
+        for (client, path) in self.token_files() {
+            if let Ok(stored) = fs::read_to_string(&path) {
+                let stored = stored.trim();
+                if !stored.is_empty() && constant_time_eq(stored.as_bytes(), token.as_bytes()) {
+                    return Some(client);
+                }
+            }
+        }
+        None
+    }
+
+    // ── Auditoria ───────────────────────────────────────────────────────
+    pub fn audit_path(&self) -> PathBuf {
+        self.paths.audit_file()
+    }
+
+    pub fn run_audit_cleanup(&self) {
+        let days = self
+            .settings()
+            .u64_value("agent.audit.retentionDays")
+            .unwrap_or(30) as u32;
+        if let Ok(mut log) = self.audit.lock() {
+            let _ = log.cleanup(days);
+        }
+    }
+
+    /// Anexa um registro (redigido por `AuditLog`).
+    pub fn append_audit(&self, entry: Value) {
+        if let Ok(mut log) = self.audit.lock() {
+            if let Err(err) = log.append(entry) {
+                tracing::warn!(error = %err, "falha ao gravar auditoria de agente");
+            }
+        }
+    }
+
+    // ── Aprovações ──────────────────────────────────────────────────────
+    fn next_approval_id(state: &mut ApprovalState) -> String {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        state.counter += 1;
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        format!("apr_{ts:x}_{n:x}_{:x}", state.counter)
+    }
+
+    /// Verifica se há aprovação de sessão válida para `(client, cap, args)`.
+    pub fn has_session_approval(&self, client_id: &str, capability: &str, hash: &str) -> Option<String> {
+        let mut state = self.approvals.lock().ok()?;
+        let now = Instant::now();
+        state.sessions.retain(|s| s.expires_instant > now);
+        state
+            .sessions
+            .iter()
+            .find(|s| {
+                s.client_id == client_id && s.capability == capability && s.args_hash == hash
+            })
+            .map(|s| s.approval_id.clone())
+    }
+
+    /// Cria uma aprovação pendente e devolve a espera.
+    pub fn request_approval(
+        &self,
+        client: &ClientIdentity,
+        capability: &str,
+        _tool: &str,
+        risk: RiskClass,
+        args: &Value,
+        summary: String,
+    ) -> ApprovalWait {
+        let timeout = self.approval_timeout();
+        let expires_instant = Instant::now() + timeout;
+        let expires_at = (Utc::now()
+            + ChronoDuration::from_std(timeout).unwrap_or_else(|_| ChronoDuration::seconds(120)))
+        .to_rfc3339_opts(SecondsFormat::Millis, true);
+        let hash = args_hash(args);
+        let redacted_args = redact_json(args);
+        let (tx, rx) = oneshot::channel();
+        let mut state = self.approvals.lock().expect("trava de aprovações");
+        let id = Self::next_approval_id(&mut state);
+        let request = ApprovalRequest {
+            id: id.clone(),
+            client: client.id.clone(),
+            capability: capability.to_string(),
+            args_hash: hash.clone(),
+            risk,
+            summary,
+            args: redacted_args,
+            expires_at,
+        };
+        state.pending.insert(
+            id.clone(),
+            PendingApproval {
+                request: request.clone(),
+                client_id: client.id.clone(),
+                args_hash: hash,
+                expires_instant,
+                decision_tx: Some(tx),
+            },
+        );
+        ApprovalWait {
+            id,
+            request,
+            receiver: rx,
+        }
+    }
+
+    /// Remove uma aprovação pendente (timeout/cancelamento).
+    pub fn cancel_pending(&self, id: &str) {
+        if let Ok(mut state) = self.approvals.lock() {
+            state.pending.remove(id);
+        }
+    }
+
+    /// Lista aprovações pendentes (para a UI/CLI humana).
+    pub fn pending_approvals(&self) -> Vec<ApprovalRequest> {
+        let Ok(mut state) = self.approvals.lock() else {
+            return Vec::new();
+        };
+        let now = Instant::now();
+        state
+            .pending
+            .retain(|_, pending| pending.expires_instant > now);
+        let mut list: Vec<ApprovalRequest> =
+            state.pending.values().map(|p| p.request.clone()).collect();
+        list.sort_by(|a, b| a.id.cmp(&b.id));
+        list
+    }
+
+    /// Aplica a decisão humana sobre uma aprovação pendente.
+    pub fn decide_approval(
+        &self,
+        id: &str,
+        decision: ApprovalDecision,
+    ) -> Result<ApprovalRequest, RpcError> {
+        let mut state = self.approvals.lock().expect("trava de aprovações");
+        let Some(pending) = state.pending.remove(id) else {
+            return Err(RpcError::not_found(format!(
+                "pedido de aprovação '{id}' não encontrado"
+            )));
+        };
+        if Instant::now() >= pending.expires_instant {
+            if let Some(tx) = pending.decision_tx {
+                let _ = tx.send(ApprovalDecision::Deny);
+            }
+            return Err(RpcError::with_data(
+                codes::PODSTACK_TIMEOUT,
+                format!("pedido de aprovação '{id}' expirou"),
+                json!({"approvalId": id, "retryable": false}),
+            ));
+        }
+        let request = pending.request.clone();
+        if decision == ApprovalDecision::AllowSession && request.risk <= RiskClass::Destructive {
+            state.sessions.push(SessionApproval {
+                client_id: pending.client_id.clone(),
+                capability: request.capability.clone(),
+                args_hash: pending.args_hash.clone(),
+                expires_instant: Instant::now() + Duration::from_secs(3600),
+                approval_id: id.to_string(),
+            });
+        }
+        if let Some(tx) = pending.decision_tx {
+            let _ = tx.send(decision);
+        }
+        Ok(request)
+    }
+
+    // ── Operações ───────────────────────────────────────────────────────
+    pub fn operations_snapshot(&self) -> (Vec<Value>, Option<Value>, Option<Value>) {
+        let store = self.operations.lock().expect("trava de operações");
+        (
+            store
+                .list()
+                .iter()
+                .map(|op| serde_json::to_value(op).unwrap_or(Value::Null))
+                .collect(),
+            None,
+            None,
+        )
+    }
+
+    pub fn ops_create(&self, capability: &str, state_value: &str) -> Result<Value, RpcError> {
+        let mut store = self.operations.lock().expect("trava de operações");
+        let op = store
+            .create(capability)
+            .map_err(|err| RpcError::internal(err.to_string()))?;
+        let op = if state_value == "running" {
+            store
+                .update(
+                    &op.id,
+                    podstack_core::operations::OperationState::Running,
+                    None,
+                    None,
+                    None,
+                )
+                .map_err(|err| RpcError::internal(err.to_string()))?
+        } else {
+            op
+        };
+        Ok(serde_json::to_value(op).unwrap_or(Value::Null))
+    }
+
+    pub fn ops_get(&self, id: &str) -> Result<Value, RpcError> {
+        let store = self.operations.lock().expect("trava de operações");
+        let Some(op) = store.get(id) else {
+            return Err(RpcError::not_found(format!("operação '{id}' não encontrada")));
+        };
+        Ok(serde_json::to_value(op).unwrap_or(Value::Null))
+    }
+
+    pub fn ops_cancel(&self, id: &str) -> Result<Value, RpcError> {
+        let mut store = self.operations.lock().expect("trava de operações");
+        let op = store
+            .cancel(id)
+            .map_err(|err| RpcError::not_found(err.to_string()))?;
+        Ok(serde_json::to_value(op).unwrap_or(Value::Null))
+    }
+
+    pub fn ops_list(&self, state_filter: Option<&str>, capability: Option<&str>) -> Value {
+        let store = self.operations.lock().expect("trava de operações");
+        let items: Vec<Value> = store
+            .list()
+            .iter()
+            .filter(|op| {
+                let state_ok = state_filter
+                    .map(|wanted| {
+                        serde_json::to_value(op.state)
+                            .ok()
+                            .and_then(|v| v.as_str().map(str::to_owned))
+                            .as_deref()
+                            == Some(wanted)
+                    })
+                    .unwrap_or(true);
+                let cap_ok = capability.map(|wanted| op.capability == wanted).unwrap_or(true);
+                state_ok && cap_ok
+            })
+            .map(|op| serde_json::to_value(op).unwrap_or(Value::Null))
+            .collect();
+        let total = items.len();
+        json!({"items": items, "total": total})
+    }
+
+    pub fn status_json(&self) -> Value {
+        let pending = self.pending_approvals();
+        let operations = self.ops_list(None, None);
+        json!({
+            "policy": self.policy_json(),
+            "pendingApprovals": pending,
+            "tokenClients": self.token_clients(),
+            "auditFile": self.audit_path().to_string_lossy(),
+            "operations": operations,
+            "runtimeDir": self.paths.runtime_dir.to_string_lossy(),
+            "agentSocket": self.paths.agent_socket.to_string_lossy(),
+        })
+    }
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// Classificação de política de um método RPC.
+pub fn classify_method(method: &str) -> Option<(RiskClass, &'static str, &'static str)> {
+    if capabilities::is_forbidden_rpc(method) {
+        return None;
+    }
+    if let Some(cap) = capabilities::by_rpc(method) {
+        return Some((cap.risk, cap.id, cap.tool));
+    }
+    match method {
+        "system.hello" | "system.capabilities" | "operations.create" | "agent.status"
+        | "agent.policy.get" => Some((RiskClass::Read, "internal", "internal")),
+        _ => None,
+    }
+}
+
+/// Métodos administrativos que nunca podem ser chamados pelo socket de agente.
+pub fn is_agent_admin_method(method: &str) -> bool {
+    matches!(
+        method,
+        "agent.approvals.list"
+            | "agent.approvals.decide"
+            | "audit.query"
+            | "audit.export"
+            | "audit.verify"
+            | "agent.hello"
+    )
+}
+
+/// Avalia a política para uma chamada; devolve o resultado e o rótulo de decisão
+/// inicial (`auto-allow` ou `approval-required`).
+pub fn evaluate_call(policy: &PolicyConfig, risk: RiskClass, capability: &str) -> PolicyOutcome {
+    evaluate(policy, risk, capability)
+}

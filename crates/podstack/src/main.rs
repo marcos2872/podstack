@@ -68,19 +68,34 @@ fn run_agent(args: &[String]) -> i32 {
     let mut client = "claude-code".to_string();
     let mut project = false;
     let mut print_only = false;
+    let mut json_output = false;
+    let mut update = false;
+    let mut rotate = false;
+    let mut transport = "stdio".to_string();
     let mut index = 1usize;
     while index < args.len() {
         if let Some(value) = value_after(args, &mut index, "--client") {
             client = value;
+        } else if let Some(value) = value_after(args, &mut index, "--transport") {
+            transport = value;
         } else if args[index] == "--project" {
             project = true;
             index += 1;
-        } else if args[index] == "--print" {
+        } else if args[index] == "--print" || args[index] == "--dry-run" {
             print_only = true;
+            index += 1;
+        } else if args[index] == "--json" {
+            json_output = true;
+            index += 1;
+        } else if args[index] == "--update" {
+            update = true;
+            index += 1;
+        } else if args[index] == "--rotate" {
+            rotate = true;
             index += 1;
         } else if args[index] == "--help" || args[index] == "-h" {
             println!(
-                "uso: podstack agent <install|uninstall|status|doctor|print-config> [--client ID] [--project] [--print]"
+                "uso: podstack agent <install|uninstall|status|doctor|print-config> [--client ID] [--project] [--print] [--json] [--update] [--rotate] [--transport stdio]"
             );
             return 0;
         } else {
@@ -88,12 +103,45 @@ fn run_agent(args: &[String]) -> i32 {
             return 2;
         }
     }
+    let _ = update;
+    if transport != "stdio" {
+        eprintln!(
+            "podstack agent: transporte '{transport}' não suportado (somente stdio, D18)"
+        );
+        return 2;
+    }
     let outcome = match sub.as_str() {
-        "install" => podstack_agent::install(&client, project, print_only),
+        "install" => {
+            podstack_agent::install_with_options(&client, project, print_only, rotate)
+        }
         "uninstall" => podstack_agent::uninstall(&client, project),
-        "status" => podstack_agent::status(),
-        "doctor" => podstack_agent::doctor(),
-        "print-config" => podstack_agent::print_config(&client),
+        "status" => {
+            if json_output {
+                match serde_json::to_string_pretty(&podstack_agent::status_report()) {
+                    Ok(text) => {
+                        println!("{text}");
+                        Ok(())
+                    }
+                    Err(err) => Err(anyhow::anyhow!(err)),
+                }
+            } else {
+                podstack_agent::status()
+            }
+        }
+        "doctor" => {
+            if json_output {
+                match serde_json::to_string_pretty(&podstack_agent::doctor_report()) {
+                    Ok(text) => {
+                        println!("{text}");
+                        Ok(())
+                    }
+                    Err(err) => Err(anyhow::anyhow!(err)),
+                }
+            } else {
+                podstack_agent::doctor()
+            }
+        }
+        "print-config" | "print_config" => podstack_agent::print_config(&client),
         other => {
             eprintln!("podstack agent: subcomando desconhecido '{other}'");
             return 2;

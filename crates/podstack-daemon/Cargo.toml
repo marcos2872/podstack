@@ -6,7 +6,7 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "Daemon JSON-RPC NDJSON do PodStack (control.sock e agent.sock)"
+description = "Daemon JSON-RPC NDJSON do PodStack (control.sock e agent.sock com política, aprovação e auditoria)"
 
 [[bin]]
 name = "podstackd"
@@ -17,6 +17,7 @@ name = "podstack_daemon"
 path = "src/lib.rs"
 
 [dependencies]
+chrono = { workspace = true }
 clap = { workspace = true }
 libc = { workspace = true }
 podstack-core = { workspace = true }
@@ -25,6 +26,7 @@ podstack-podman = { workspace = true }
 podstack-protocol = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }

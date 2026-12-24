@@ -10,6 +10,7 @@
 //! - [`operations`]: operações longas (`create/get/cancel/list`).
 
 pub mod audit;
+pub mod capabilities;
 pub mod operations;
 pub mod paths;
 pub mod policy;
@@ -36,6 +37,7 @@ pub enum CoreError {
 }
 
 pub use audit::{AuditLog, AuditRecord, CleanupReport, VerifyReport};
+pub use capabilities::{by_id, by_rpc, by_tool, catalog_digest, Capability, CAPABILITIES};
 pub use operations::{Operation, OperationState, OperationStore};
 pub use paths::Paths;
 pub use policy::{

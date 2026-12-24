@@ -8,14 +8,19 @@
 //! - [`Daemon`]/[`run_until`]: bind dos sockets (dir `0700`, socket `0600`,
 //!   `SO_PEERCRED` mesmo uid), uma task por conexão, despacho por método.
 //!
-//! O caminho do `agent.sock` hoje compartilha os mesmos serviços; o agente de
-//! MCP/agente adiciona política, aprovação e auditoria ali sem mudar as
-//! assinaturas abaixo.
+//! O `control.sock` atende usuário/CLI/GUI sem política de agente; o
+//! `agent.sock` exige `agent.hello` com token (`0600`) e aplica política por
+//! classe de risco, aprovação explícita, limites e auditoria hash-chain
+//! redigida (ver [`crate::agent`] e [`crate::admin`]).
 
+pub mod admin;
+pub mod agent;
 pub mod builtin;
 pub mod config;
 pub mod server;
 
+pub use admin::{AgentAdminService, OperationsService, RuntimeHandle};
+pub use agent::{AgentRuntime, ClientIdentity};
 pub use builtin::BuiltinService;
 pub use config::DaemonConfig;
 pub use server::{run_until, wait_for_socket, Daemon, DaemonError, ServiceSet};

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Testes de integração do daemon: sockets Unix temporários, sem Podman/QEMU.
 
-use podstack_daemon::{wait_for_socket, Daemon, DaemonConfig};
+use podstack_core::Paths;
+use podstack_daemon::{wait_for_socket, AgentRuntime, Daemon, DaemonConfig};
 use podstack_protocol::{codes, RpcClient};
 use serde_json::{json, Value};
 use std::os::unix::fs::PermissionsExt;
@@ -36,7 +37,17 @@ impl RunningDaemon {
                 .into_owned(),
             machines_data_dir: Some(dir.path().join("machines")),
         };
-        let daemon = Daemon::new(config);
+        let mut paths = Paths::from_env();
+        paths.runtime_dir = runtime.clone();
+        paths.control_socket = control.clone();
+        paths.agent_socket = agent.clone();
+        paths.data_dir = dir.path().join("data");
+        paths.config_file = dir.path().join("config.json");
+        paths.state_dir = dir.path().join("state");
+        paths.audit_dir = dir.path().join("state").join("agent");
+        paths.token_dir = dir.path().join("data").join("agent").join("tokens");
+        paths.podman_socket = dir.path().join("podman.sock");
+        let daemon = Daemon::new(config).with_agent_runtime(AgentRuntime::for_paths(paths));
         let (tx, rx) = oneshot::channel::<()>();
         let handle = tokio::spawn(async move {
             daemon
@@ -147,15 +158,15 @@ async fn control_socket_serves_system_and_stub_errors() {
     assert_eq!(unknown.code, codes::JSONRPC_METHOD_NOT_FOUND);
     assert_eq!(unknown.error_code(), "PODSTACK_METHOD_NOT_FOUND");
 
-    // agent.sock também responde (mesmos serviços por enquanto)
+    // agent.sock exige agent.hello com token válido
     let mut agent_client = RpcClient::connect(&running.agent)
         .await
         .expect("connect agent");
-    let hello_agent = agent_client
+    let denied = agent_client
         .call("system.hello", json!({"api": 1}))
         .await
-        .expect("hello agent");
-    assert_eq!(hello_agent["apiVersion"], json!(1));
+        .expect_err("agent.sock sem token deve negar");
+    assert_eq!(denied.error_code(), "PODSTACK_PERMISSION_DENIED");
 
     drop(client);
     drop(agent_client);

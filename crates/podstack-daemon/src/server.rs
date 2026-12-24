@@ -1,19 +1,28 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Servidor NDJSON sobre Unix sockets.
 
+use crate::admin::{
+    current_runtime, runtime_handle, AgentAdminService, OperationsService, RuntimeHandle,
+};
+use crate::agent::{
+    args_hash, classify_method, evaluate_call, extract_target, is_agent_admin_method,
+    settings_key_allowed, AgentRuntime, ClientIdentity,
+};
 use crate::builtin::BuiltinService;
 use crate::config::DaemonConfig;
+use podstack_core::policy::{ApprovalDecision, PolicyOutcome, RiskClass};
+use podstack_core::redact::redact_json;
 use podstack_machines::MachinesService;
 use podstack_podman::EngineService;
 use podstack_protocol::{
     read_line_frame, write_frame, CallContext, RpcError, RpcRequest, RpcResponse, RpcService,
 };
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::future::Future;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use thiserror::Error;
 use tokio::fs;
 use tokio::io::BufReader;
@@ -82,17 +91,23 @@ impl ServiceSet {
 pub struct Daemon {
     config: DaemonConfig,
     services: Arc<ServiceSet>,
+    runtime: RuntimeHandle,
 }
 
 impl Daemon {
-    /// Monta o daemon com `BuiltinService`, `EngineService` e `MachinesService`.
+    /// Monta o daemon com `BuiltinService`, `EngineService`, `MachinesService`,
+    /// `AgentAdminService` e `OperationsService`.
     pub fn new(config: DaemonConfig) -> Self {
-        let capabilities: Vec<String> = crate::builtin::METHODS
+        let runtime = runtime_handle(AgentRuntime::from_env());
+        let mut capabilities: Vec<String> = crate::builtin::METHODS
             .iter()
             .chain(podstack_podman::METHODS.iter())
             .chain(podstack_machines::METHODS.iter())
+            .chain(crate::admin::ADMIN_METHODS.iter())
+            .chain(crate::admin::OPERATIONS_METHODS.iter())
             .map(|method| (*method).to_string())
             .collect();
+        capabilities.push("agent.hello".to_string());
         let machines = match &config.machines_data_dir {
             Some(dir) => MachinesService::with_data_dir(dir.to_string_lossy().into_owned()),
             None => MachinesService::new(),
@@ -103,18 +118,39 @@ impl Daemon {
         ));
         services.register(Arc::new(EngineService::new(config.engine_socket.clone())));
         services.register(Arc::new(machines));
+        services.register(Arc::new(AgentAdminService::new(Arc::clone(&runtime))));
+        services.register(Arc::new(OperationsService::new(Arc::clone(&runtime))));
         Self {
             config,
             services: Arc::new(services),
+            runtime,
         }
     }
 
-    /// Monta o daemon com um [`ServiceSet`] explícito (testes/extensões).
-    pub fn with_services(config: DaemonConfig, services: ServiceSet) -> Self {
+    /// Monta o daemon com um [`ServiceSet`] explícito (testes/extensões),
+    /// acrescentando os serviços administrativos e de operações.
+    pub fn with_services(config: DaemonConfig, mut services: ServiceSet) -> Self {
+        let runtime = runtime_handle(AgentRuntime::from_env());
+        services.register(Arc::new(AgentAdminService::new(Arc::clone(&runtime))));
+        services.register(Arc::new(OperationsService::new(Arc::clone(&runtime))));
         Self {
             config,
             services: Arc::new(services),
+            runtime,
         }
+    }
+
+    /// Substitui o runtime de agente (paths/tokens/auditoria em testes).
+    pub fn with_agent_runtime(self, runtime: AgentRuntime) -> Self {
+        if let Ok(mut guard) = self.runtime.write() {
+            *guard = Arc::new(runtime);
+        }
+        self
+    }
+
+    /// Runtime de agente ativo.
+    pub fn agent_runtime(&self) -> Arc<AgentRuntime> {
+        current_runtime(&self.runtime)
     }
 
     pub fn config(&self) -> &DaemonConfig {
@@ -150,7 +186,12 @@ impl Daemon {
                 accepted = control.accept() => {
                     match accepted {
                         Ok((stream, _)) => {
-                            spawn_connection(stream, Arc::clone(&self.services), false);
+                            spawn_connection(
+                                stream,
+                                Arc::clone(&self.services),
+                                false,
+                                Arc::clone(&self.runtime),
+                            );
                         }
                         Err(err) => tracing::warn!(error = %err, "falha ao aceitar em control.sock"),
                     }
@@ -158,7 +199,12 @@ impl Daemon {
                 accepted = accept_optional(agent.as_ref()) => {
                     match accepted {
                         Ok(Some((stream, _))) => {
-                            spawn_connection(stream, Arc::clone(&self.services), true);
+                            spawn_connection(
+                                stream,
+                                Arc::clone(&self.services),
+                                true,
+                                Arc::clone(&self.runtime),
+                            );
                         }
                         Ok(None) => {}
                         Err(err) => tracing::warn!(error = %err, "falha ao aceitar em agent.sock"),
@@ -215,9 +261,14 @@ async fn accept_optional(
     }
 }
 
-fn spawn_connection(stream: UnixStream, services: Arc<ServiceSet>, is_agent: bool) {
+fn spawn_connection(
+    stream: UnixStream,
+    services: Arc<ServiceSet>,
+    is_agent: bool,
+    runtime: RuntimeHandle,
+) {
     tokio::spawn(async move {
-        if let Err(err) = handle_connection(stream, services, is_agent).await {
+        if let Err(err) = handle_connection(stream, services, is_agent, runtime).await {
             tracing::debug!(error = %err, is_agent, "conexão encerrada com erro");
         }
     });
@@ -227,6 +278,7 @@ async fn handle_connection(
     stream: UnixStream,
     services: Arc<ServiceSet>,
     is_agent: bool,
+    runtime: RuntimeHandle,
 ) -> Result<(), RpcError> {
     // SO_PEERCRED: mesmo UID apenas (sem TCP/TLS).
     if let Ok(cred) = stream.peer_cred() {
@@ -247,6 +299,7 @@ async fn handle_connection(
 
     let (read_half, mut write_half) = stream.into_split();
     let mut reader = BufReader::new(read_half);
+    let mut agent_session: Option<ClientIdentity> = None;
     loop {
         let line = match read_line_frame(&mut reader).await {
             Ok(None) => break,
@@ -268,12 +321,16 @@ async fn handle_connection(
                 continue;
             }
         };
-        let ctx = CallContext::from_request(&request);
         let is_notification = request.id.is_none();
         let id = request.id.clone().unwrap_or(Value::Null);
-        let result = services
-            .dispatch(&request.method, request.params.clone(), &ctx)
-            .await;
+        let result = if is_agent {
+            handle_agent_request(&services, &runtime, &mut agent_session, &request).await
+        } else {
+            let ctx = CallContext::from_request(&request);
+            services
+                .dispatch(&request.method, request.params.clone(), &ctx)
+                .await
+        };
         if is_notification {
             continue;
         }
@@ -284,6 +341,332 @@ async fn handle_connection(
         write_frame(&mut write_half, &response).await?;
     }
     Ok(())
+}
+
+async fn handle_agent_request(
+    services: &ServiceSet,
+    runtime_handle: &RuntimeHandle,
+    session: &mut Option<ClientIdentity>,
+    request: &RpcRequest,
+) -> Result<Value, RpcError> {
+    let runtime = current_runtime(runtime_handle);
+    let method = request.method.as_str();
+    let params = request.params.clone();
+    let meta = request.meta.clone().unwrap_or(Value::Null);
+
+    if method == "agent.hello" {
+        let token = params
+            .get("token")
+            .and_then(Value::as_str)
+            .ok_or_else(|| RpcError::permission_denied("token de cliente ausente"))?;
+        let canonical = runtime
+            .authenticate(token)
+            .ok_or_else(|| RpcError::permission_denied("token de cliente inválido"))?;
+        let name = params
+            .get("client")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&canonical)
+            .to_string();
+        let version = params
+            .get("version")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let pid = params.get("pid").and_then(Value::as_u64);
+        let identity = ClientIdentity {
+            id: canonical.clone(),
+            name,
+            version,
+            pid,
+        };
+        *session = Some(identity.clone());
+        runtime.append_audit(json!({
+            "client": {
+                "id": identity.id,
+                "name": identity.name,
+                "version": identity.version,
+                "pid": identity.pid,
+            },
+            "tool": "agent.hello",
+            "capability": "internal",
+            "method": "agent.hello",
+            "risk": 0,
+            "args": redact_json(&params),
+            "target": canonical,
+            "decision": "auto-allow",
+            "approvalId": Value::Null,
+            "result": {"status": "ok"},
+            "durationMs": 0,
+            "traceId": CallContext::from_request(request).trace_id,
+            "protocolVersion": meta
+                .get("io.modelcontextprotocol/protocolVersion")
+                .or_else(|| meta.get("protocolVersion"))
+                .and_then(Value::as_str),
+        }));
+        let policy = runtime.policy_json();
+        return Ok(json!({
+            "clientId": identity.id,
+            "client": {
+                "id": identity.id,
+                "name": identity.name,
+                "version": identity.version,
+                "pid": identity.pid,
+            },
+            "policy": policy,
+            "profile": policy.get("mode").cloned().unwrap_or(json!("trusted")),
+            "capabilitiesDigest": podstack_core::capabilities::catalog_digest(),
+            "expiresAt": Value::Null,
+        }));
+    }
+
+    let Some(identity) = session.clone() else {
+        return Err(RpcError::with_data(
+            podstack_protocol::codes::PODSTACK_PERMISSION_DENIED,
+            "conexão de agente exige agent.hello com token válido",
+            json!({"remediation": "instale o cliente com `podstack agent install --client <id>`"}),
+        ));
+    };
+
+    let started = Instant::now();
+    let trace_id = CallContext::from_request(request).trace_id;
+    let protocol_version = meta
+        .get("io.modelcontextprotocol/protocolVersion")
+        .or_else(|| meta.get("protocolVersion"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let target = extract_target(&params);
+    let redacted_args = redact_json(&params);
+
+    let audit = |runtime: &AgentRuntime,
+                 method: &str,
+                 capability: &str,
+                 tool: &str,
+                 risk: RiskClass,
+                 decision: &str,
+                 approval_id: Option<&str>,
+                 result: Value,
+                 duration_ms: u64| {
+        runtime.append_audit(json!({
+            "client": {
+                "id": identity.id,
+                "name": identity.name,
+                "version": identity.version,
+                "pid": identity.pid,
+            },
+            "tool": tool,
+            "capability": capability,
+            "method": method,
+            "risk": risk as u8,
+            "args": redacted_args,
+            "target": target,
+            "decision": decision,
+            "approvalId": approval_id,
+            "result": result,
+            "durationMs": duration_ms,
+            "traceId": trace_id,
+            "protocolVersion": protocol_version,
+        }));
+    };
+
+    if is_agent_admin_method(method) {
+        audit(
+            &runtime,
+            method,
+            method,
+            method,
+            RiskClass::Privileged,
+            "denied-policy",
+            None,
+            json!({"status": "error", "code": "PODSTACK_PERMISSION_DENIED"}),
+            started.elapsed().as_millis() as u64,
+        );
+        return Err(RpcError::with_data(
+            podstack_protocol::codes::PODSTACK_PERMISSION_DENIED,
+            format!("método '{method}' não é exposto a agentes"),
+            json!({"remediation": "use a CLI/UI humana (control.sock) para aprovar ou auditar"}),
+        ));
+    }
+
+    let Some((risk, capability_id, tool)) = classify_method(method) else {
+        audit(
+            &runtime,
+            method,
+            method,
+            method,
+            RiskClass::Privileged,
+            "denied-policy",
+            None,
+            json!({"status": "error", "code": "PODSTACK_PERMISSION_DENIED"}),
+            started.elapsed().as_millis() as u64,
+        );
+        return Err(RpcError::with_data(
+            podstack_protocol::codes::PODSTACK_PERMISSION_DENIED,
+            format!("método '{method}' fora do catálogo de agentes"),
+            json!({"remediation": "consulte `podstack capabilities --json`"}),
+        ));
+    };
+
+    if method == "settings.set" {
+        let key = params.get("key").and_then(Value::as_str).unwrap_or("");
+        if !settings_key_allowed(key) {
+            audit(
+                &runtime,
+                method,
+                capability_id,
+                tool,
+                risk,
+                "denied-policy",
+                None,
+                json!({"status": "error", "code": "PODSTACK_PERMISSION_DENIED"}),
+                started.elapsed().as_millis() as u64,
+            );
+            return Err(RpcError::with_data(
+                podstack_protocol::codes::PODSTACK_PERMISSION_DENIED,
+                format!("chave '{key}' não pode ser alterada por agentes"),
+                json!({"remediation": "use a UI/CLI humana em Configurações"}),
+            ));
+        }
+    }
+
+    // Feature gates `agent.exec.enabled`/`agent.files.enabled` usam o id canônico.
+    let settings = runtime.settings();
+    let policy = runtime.policy_config(&settings);
+    let outcome = evaluate_call(&policy, risk, capability_id);
+
+    let mut decision_label = "auto-allow";
+    let mut approval_id: Option<String> = None;
+
+    match outcome {
+        PolicyOutcome::Allow => {}
+        PolicyOutcome::Deny => {
+            audit(
+                &runtime,
+                method,
+                capability_id,
+                tool,
+                risk,
+                "denied-policy",
+                None,
+                json!({"status": "error", "code": "PODSTACK_PERMISSION_DENIED"}),
+                started.elapsed().as_millis() as u64,
+            );
+            return Err(RpcError::with_data(
+                podstack_protocol::codes::PODSTACK_PERMISSION_DENIED,
+                format!(
+                    "política de agente negou '{capability_id}' (classe {})",
+                    risk as u8
+                ),
+                json!({
+                    "capability": capability_id,
+                    "risk": risk as u8,
+                    "goal": "policy",
+                    "remediation": "ajuste a política em Configurações › Agentes & MCP ou use a CLI humana"
+                }),
+            ));
+        }
+        PolicyOutcome::RequireApproval => {
+            let hash = args_hash(&params);
+            if let Some(session_approval) =
+                runtime.has_session_approval(&identity.id, capability_id, &hash)
+            {
+                decision_label = "approved-session";
+                approval_id = Some(session_approval);
+            } else {
+                let target_text = if target.is_null() {
+                    "?".to_string()
+                } else {
+                    target.to_string()
+                };
+                let summary = format!("{tool} ({capability_id}) em {target_text}");
+                let wait =
+                    runtime.request_approval(&identity, capability_id, tool, risk, &params, summary);
+                let wait_id = wait.id().to_string();
+                let timeout = runtime.approval_timeout();
+                match wait.wait(timeout).await {
+                    None => {
+                        runtime.cancel_pending(&wait_id);
+                        audit(
+                            &runtime,
+                            method,
+                            capability_id,
+                            tool,
+                            risk,
+                            "timeout",
+                            Some(&wait_id),
+                            json!({"status": "error", "code": "PODSTACK_CONSENT_REQUIRED"}),
+                            started.elapsed().as_millis() as u64,
+                        );
+                        return Err(RpcError::with_data(
+                            podstack_protocol::codes::PODSTACK_CONSENT_REQUIRED,
+                            format!("tempo esgotado aguardando aprovação para '{tool}'"),
+                            json!({
+                                "approvalId": wait_id,
+                                "remediation": "peça ao usuário para aprovar no app PodStack (ou `podstack agent approvals approve <id>`)"
+                            }),
+                        ));
+                    }
+                    Some(decision) => {
+                        if !decision.is_allow() {
+                            audit(
+                                &runtime,
+                                method,
+                                capability_id,
+                                tool,
+                                risk,
+                                "denied-user",
+                                Some(&wait_id),
+                                json!({"status": "error", "code": "PODSTACK_CONSENT_REQUIRED"}),
+                                started.elapsed().as_millis() as u64,
+                            );
+                            return Err(RpcError::with_data(
+                                podstack_protocol::codes::PODSTACK_CONSENT_REQUIRED,
+                                format!("usuário negou aprovação para '{tool}'"),
+                                json!({
+                                    "approvalId": wait_id,
+                                    "remediation": "não repita a ação sem novo pedido explícito ao usuário"
+                                }),
+                            ));
+                        }
+                        approval_id = Some(wait_id.clone());
+                        decision_label = match decision {
+                            ApprovalDecision::AllowSession if risk <= RiskClass::Destructive => {
+                                "approved-session"
+                            }
+                            _ => "approved-once",
+                        };
+                    }
+                }
+            }
+        }
+    }
+
+    let ctx = CallContext::from_request(request);
+    let result = services.dispatch(method, params, &ctx).await;
+    let duration_ms = started.elapsed().as_millis() as u64;
+    let result_field = match &result {
+        Ok(value) => json!({
+            "status": "ok",
+            "bytes": serde_json::to_vec(value).map(|b| b.len()).unwrap_or(0),
+        }),
+        Err(err) => json!({
+            "status": "error",
+            "code": err.error_code(),
+            "message": err.message,
+        }),
+    };
+    audit(
+        &runtime,
+        method,
+        capability_id,
+        tool,
+        risk,
+        decision_label,
+        approval_id.as_deref(),
+        result_field,
+        duration_ms,
+    );
+    result
 }
 
 /// Espera (com timeout) o socket ficar pronto — usado em testes e bootstrap.
