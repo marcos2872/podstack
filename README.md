@@ -25,6 +25,8 @@
 > **Ressalvas:** console serial sem VNC; export/clone não preservam snapshots internos do qcow2; a instalação limpa tem smoke automatizado em container Fedora 44 (`scripts/clean-install-check.sh`), mas a validação da GUI, do KVM e do polkit em máquina limpa segue manual. Histórico de versões em [`CHANGELOG.md`](CHANGELOG.md) e guias em [`docs/user/`](docs/user/README.md).
 > **Plataforma:** Linux desktop — Fedora 43+ (Podman ≥ 5.8, Qt ≥ 6.10) e Ubuntu 24.04+ (Podman ≥ 4.9, Qt ≥ 6.4; DEB), Wayland/X11.
 > **Identidade:** projeto independente, sem afiliação com a Orbital Labs. Nenhum asset, ícone ou código proprietário do OrbStack é reutilizado.
+>
+> **Porte Rust + GPUI (em andamento, branch `feat/rust-gpui-port`):** workspace Cargo em `crates/` na raiz; o crate da GUI (`crates/podstack-gui`, GPUI) compila separadamente e não entra no build padrão. Ver [`docs/port/09-workspace.md`](docs/port/09-workspace.md).
 
 ---
 

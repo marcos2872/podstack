@@ -21,6 +21,7 @@
 | 06 | [`06-scope-proposal.md`](06-scope-proposal.md) | Matriz valor × custo × risco (~70 capacidades), pacotes A/B/C, cortes recomendados, riscos agênticos, perguntas abertas |
 | 07 | [`07-agentic-cli.md`](07-agentic-cli.md) | Mapa do CLI atual (27 top-level/108 folhas) e dos 155 nomes de método RPC; desenho do novo CLI agent-first e catálogo proposto |
 | 08 | [`08-agentic-mcp-skill.md`](08-agentic-mcp-skill.md) | Arquitetura CLI↔MCP↔skill, catálogo de 59 tools fixas (+10 condicionais), política/aprovação/auditoria, skill, UI de agentes, roadmap e testes |
+| 09 | [`09-workspace.md`](09-workspace.md) | Fundação do workspace Rust: crates, interfaces congeladas, comandos de build/teste com limites de hardware (GUI GPUI compila separadamente) |
 
 ## Números-chave
 
