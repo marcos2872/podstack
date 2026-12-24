@@ -10,24 +10,33 @@
 //!   do `podstack mcp serve` sem bloquear o runtime.
 //!
 //! `argv` inclui o nome do programa (`argv[0] = "podstack"`). Exit codes:
-//! 0 ok, 2 uso/params, 4 not found, 5 conflito, 6 permissão/consentimento,
-//! 7 daemon/engine indisponível, 8 timeout, 9 cancelado, 1 genérico.
+//! 0 ok, 2 uso/params/confirmação, 4 not found, 5 conflito,
+//! 6 permissão/consentimento, 7 daemon/engine indisponível, 8 timeout,
+//! 9 cancelado, 3 desatualizado (update check), 1 genérico.
 //!
-//! **STUB da fundação:** apenas `system status`, `system capabilities` e
-//! `capabilities` falam com o daemon via [`RpcClient`]; os demais recursos
-//! (`container`, `image`, `volume`, `network`, `pod`, `compose`, `build`,
-//! `machine`, `port-forward`, `config`, `context`, `event`, `job`, `audit`,
-//! `schema`) têm parsing/help e respondem `PODSTACK_NOT_IMPLEMENTED`.
+//! O catálogo local legível por máquina está em [`catalog`]/[`command_argv_for`].
 
-use clap::{Args, Parser, Subcommand};
-use podstack_protocol::{
-    error_envelope, exit_code_for_error, success_envelope, CallContext, RpcClient, RpcError,
-    API_VERSION,
-};
-use serde_json::{json, Value};
+mod app;
+mod args;
+mod catalog;
+mod cmd_compose_build_machine;
+mod cmd_system;
+mod context;
+mod dispatch;
+mod errors;
+mod globals;
+mod help;
+mod output;
+mod rpc;
+
+pub use catalog::{catalog, command_argv_for, command_spec};
+use chrono::{SecondsFormat, Utc};
+use errors::CliFailure;
+use globals::{extract_globals, Globals, OutputFormat};
+use output::{emit_error, emit_success};
+use serde_json::Value;
 use std::collections::VecDeque;
 use std::io::Write;
-use std::path::PathBuf;
 use std::time::Instant;
 
 /// Saída/entrada abstrata do CLI (congelada para o MCP executar in-process).
@@ -95,6 +104,14 @@ impl BufferIo {
     pub fn stdout_json(&self) -> Option<Value> {
         serde_json::from_str(self.stdout.trim()).ok()
     }
+
+    pub fn stdout_jsonl(&self) -> Vec<Value> {
+        self.stdout
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect()
+    }
 }
 
 impl CliIo for BufferIo {
@@ -109,128 +126,6 @@ impl CliIo for BufferIo {
     fn read_line(&mut self) -> Option<String> {
         self.input.pop_front()
     }
-}
-
-/// Argumentos livres de recursos ainda stub (verbos/flags preservados).
-#[derive(Args, Debug, Clone, Default)]
-pub struct StubArgs {
-    /// Argumentos do recurso (verbos e flags)
-    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-    pub args: Vec<String>,
-}
-
-/// Subcomandos de `system`.
-#[derive(Subcommand, Debug, Clone)]
-pub enum SystemCommand {
-    /// Estado do daemon/engine (`system.status`)
-    Status,
-    /// Métodos/capabilities disponíveis (`system.capabilities`)
-    Capabilities,
-    /// Outros subcomandos ainda não implementados
-    #[command(external_subcommand)]
-    Other(Vec<String>),
-}
-
-/// Árvore de comandos do `podstack`.
-#[derive(Subcommand, Debug, Clone)]
-pub enum Command {
-    /// Containers
-    Container(StubArgs),
-    /// Imagens
-    Image(StubArgs),
-    /// Volumes
-    Volume(StubArgs),
-    /// Redes
-    Network(StubArgs),
-    /// Pods do Podman
-    Pod(StubArgs),
-    /// Compose
-    Compose(StubArgs),
-    /// Builds de imagem
-    Build(StubArgs),
-    /// Máquinas virtuais
-    Machine(StubArgs),
-    /// Port forwards
-    PortForward(StubArgs),
-    /// Sistema (status, capabilities, df, ...)
-    System(SystemArgs),
-    /// Configurações (`config show/get/set/schema`; alias `settings`)
-    #[command(alias = "settings")]
-    Config(StubArgs),
-    /// Contextos
-    Context(StubArgs),
-    /// Eventos do engine
-    Event(StubArgs),
-    /// Operações longas
-    Job(StubArgs),
-    /// Auditoria de agentes
-    Audit(StubArgs),
-    /// Capacidades do daemon (atalho para `system capabilities`)
-    Capabilities,
-    /// Schema do catálogo/CLI
-    Schema(StubArgs),
-}
-
-#[derive(Args, Debug, Clone)]
-pub struct SystemArgs {
-    #[command(subcommand)]
-    pub cmd: SystemCommand,
-}
-
-impl Command {
-    /// Nome canônico para mensagens de erro de stub.
-    pub fn label(&self) -> String {
-        match self {
-            Command::Container(args) => format!("container {}", args.args.join(" ")),
-            Command::Image(args) => format!("image {}", args.args.join(" ")),
-            Command::Volume(args) => format!("volume {}", args.args.join(" ")),
-            Command::Network(args) => format!("network {}", args.args.join(" ")),
-            Command::Pod(args) => format!("pod {}", args.args.join(" ")),
-            Command::Compose(args) => format!("compose {}", args.args.join(" ")),
-            Command::Build(args) => format!("build {}", args.args.join(" ")),
-            Command::Machine(args) => format!("machine {}", args.args.join(" ")),
-            Command::PortForward(args) => format!("port-forward {}", args.args.join(" ")),
-            Command::Config(args) => format!("config {}", args.args.join(" ")),
-            Command::Context(args) => format!("context {}", args.args.join(" ")),
-            Command::Event(args) => format!("event {}", args.args.join(" ")),
-            Command::Job(args) => format!("job {}", args.args.join(" ")),
-            Command::Audit(args) => format!("audit {}", args.args.join(" ")),
-            Command::Schema(args) => format!("schema {}", args.args.join(" ")),
-            Command::Capabilities => "capabilities".to_string(),
-            Command::System(args) => match &args.cmd {
-                SystemCommand::Status => "system status".to_string(),
-                SystemCommand::Capabilities => "system capabilities".to_string(),
-                SystemCommand::Other(args) => format!("system {}", args.join(" ")),
-            },
-        }
-    }
-}
-
-/// Parser raiz do CLI.
-#[derive(Parser, Debug, Clone)]
-#[command(
-    name = "podstack",
-    version,
-    about = "PodStack — containers Podman e máquinas Linux (CLI agent-first)"
-)]
-pub struct Cli {
-    /// Envelope JSON estável (`--format json`)
-    #[arg(long, global = true)]
-    pub json: bool,
-    /// Formato de saída: table, json ou jsonl
-    #[arg(long, global = true, value_name = "FORMAT")]
-    pub format: Option<String>,
-    /// Socket de controle (default: $PODSTACK_CONTROL_SOCKET ou XDG runtime)
-    #[arg(long, global = true, value_name = "PATH")]
-    pub socket: Option<PathBuf>,
-    /// Nunca pede confirmação/input interativo
-    #[arg(long, global = true)]
-    pub no_input: bool,
-    /// Tempo limite em segundos para chamadas unárias
-    #[arg(long, global = true, value_name = "SECONDS")]
-    pub timeout: Option<u64>,
-    #[command(subcommand)]
-    pub command: Command,
 }
 
 /// Executa o CLI de forma síncrona, criando um runtime tokio atual.
@@ -253,159 +148,61 @@ pub fn run(argv: Vec<String>, io: &mut dyn CliIo) -> i32 {
 
 /// Executa o CLI de forma assíncrona (usado pelo MCP in-process).
 pub async fn run_async(argv: Vec<String>, io: &mut dyn CliIo) -> i32 {
-    let argv = hoist_global_flags(argv);
-    let cli = match Cli::try_parse_from(argv) {
-        Ok(cli) => cli,
-        Err(err) => {
-            let text = err.to_string();
-            if err.use_stderr() {
-                io.write_stderr(&text);
-                return 2;
-            }
-            io.write_stdout(&text);
-            return 0;
-        }
-    };
-    let json_mode = cli.json || matches!(cli.format.as_deref(), Some("json"));
-    match &cli.command {
-        Command::Capabilities => system_call(&cli, "system.capabilities", json_mode, io).await,
-        Command::System(args) => match &args.cmd {
-            SystemCommand::Status => system_call(&cli, "system.status", json_mode, io).await,
-            SystemCommand::Capabilities => {
-                system_call(&cli, "system.capabilities", json_mode, io).await
-            }
-            SystemCommand::Other(args) => {
-                not_implemented(&format!("system {}", args.join(" ")), json_mode, io)
-            }
-        },
-        other => not_implemented(&other.label(), json_mode, io),
-    }
-}
-
-/// Move flags globais (`--json`, `--no-input`, `--format`, `--socket`,
-/// `--timeout`) para antes do subcomando, para que funcionem mesmo depois de
-/// argumentos livres de recursos stub (`container ls --json`).
-fn hoist_global_flags(argv: Vec<String>) -> Vec<String> {
-    let Some(program) = argv.first().cloned() else {
-        return argv;
-    };
-    let mut rest = Vec::new();
-    let mut globals = Vec::new();
-    let mut iter = argv.into_iter().skip(1).peekable();
-    let mut after_double_dash = false;
-    while let Some(arg) = iter.next() {
-        if after_double_dash {
-            rest.push(arg);
-            continue;
-        }
-        if arg == "--" {
-            after_double_dash = true;
-            rest.push(arg);
-            continue;
-        }
-        match arg.as_str() {
-            "--json" | "--no-input" => globals.push(arg),
-            "--format" | "--socket" | "--timeout" => {
-                globals.push(arg);
-                if let Some(value) = iter.next() {
-                    globals.push(value);
-                }
-            }
-            _ if arg.starts_with("--format=")
-                || arg.starts_with("--socket=")
-                || arg.starts_with("--timeout=") =>
-            {
-                globals.push(arg)
-            }
-            _ => rest.push(arg),
-        }
-    }
-    let mut out = Vec::with_capacity(1 + globals.len() + rest.len());
-    out.push(program);
-    out.extend(globals);
-    out.extend(rest);
-    out
-}
-
-async fn system_call(cli: &Cli, method: &str, json_mode: bool, io: &mut dyn CliIo) -> i32 {
     let started = Instant::now();
-    let trace_id = CallContext::default().trace_id;
-    let params = match method {
-        "system.hello" => {
-            json!({"client": "podstack-cli", "version": env!("CARGO_PKG_VERSION"), "api": API_VERSION})
+    let (globals, tokens, want_help) = match extract_globals(argv) {
+        Ok(value) => value,
+        Err(failure) => {
+            let globals = Globals::default_with_env();
+            let trace_id = globals.trace_id.clone();
+            emit_error(&globals, &trace_id, &failure, io);
+            return failure.exit;
         }
-        _ => json!({}),
     };
-    let outcome = call_daemon(cli, method, params).await;
-    match outcome {
-        Ok(data) => {
-            if json_mode {
-                let meta = json!({
-                    "traceId": trace_id,
-                    "daemonApi": API_VERSION,
-                    "durationMs": started.elapsed().as_millis() as u64,
-                    "warnings": [],
-                });
-                let envelope = success_envelope(data, meta);
-                emit_json(io, &envelope);
-                0
-            } else {
-                match serde_json::to_string_pretty(&data) {
-                    Ok(text) => {
-                        io.write_stdout(&format!("{text}\n"));
-                        0
-                    }
-                    Err(err) => {
-                        io.write_stderr(&format!("podstack: falha ao serializar: {err}\n"));
-                        1
-                    }
-                }
-            }
-        }
-        Err(err) => {
-            let code = exit_code_for_error(&err);
-            if json_mode {
-                let envelope = error_envelope(&err, code);
-                emit_json(io, &envelope);
-            } else {
-                io.write_stderr(&format!("podstack: {err}\n"));
-            }
-            code
+    let trace_id = globals.trace_id.clone();
+    let raw_args: Vec<String> = tokens.iter().skip(1).cloned().collect();
+
+    if want_help {
+        let text = if raw_args.is_empty() {
+            help::general_help()
+        } else {
+            help::command_help(&raw_args)
+        };
+        io.write_stdout(&text);
+        return 0;
+    }
+    if raw_args.len() == 1 && matches!(raw_args[0].as_str(), "--version" | "-V" | "version") {
+        io.write_stdout(&format!("podstack {}\n", env!("CARGO_PKG_VERSION")));
+        return 0;
+    }
+    if raw_args.first().map(|s| s == "help").unwrap_or(false) {
+        let text = if raw_args.len() > 1 {
+            help::command_help(&raw_args[1..])
+        } else {
+            help::general_help()
+        };
+        io.write_stdout(&text);
+        return 0;
+    }
+
+    match dispatch::execute(globals.clone(), tokens, io).await {
+        Ok(out) => emit_success(&globals, &trace_id, started, out, io),
+        Err(failure) => {
+            emit_error(&globals, &trace_id, &failure, io);
+            failure.exit
         }
     }
 }
 
-async fn call_daemon(cli: &Cli, method: &str, params: Value) -> Result<Value, RpcError> {
-    let socket = cli
-        .socket
-        .clone()
-        .unwrap_or_else(podstack_core::paths::control_socket);
-    let mut client = RpcClient::connect(&socket).await?;
-    if let Some(seconds) = cli.timeout {
-        client = client.with_timeout(Some(std::time::Duration::from_secs(seconds)));
-    }
-    let meta = json!({
-        "client": "podstack-cli",
-        "traceId": CallContext::default().trace_id,
-    });
-    client.call_with_meta(method, params, Some(meta)).await
+/// Timestamp RFC3339 UTC (usado por extensões e testes).
+pub fn now_rfc3339() -> String {
+    Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
-fn emit_json(io: &mut dyn CliIo, value: &Value) {
-    match serde_json::to_string(value) {
-        Ok(text) => io.write_stdout(&format!("{text}\n")),
-        Err(err) => io.write_stderr(&format!("podstack: falha ao serializar envelope: {err}\n")),
-    }
+/// Evita warning de import não usado em builds sem a flag `--json`.
+pub fn parse_format_for_test(text: &str) -> Option<OutputFormat> {
+    OutputFormat::parse(text)
 }
 
-fn not_implemented(label: &str, json_mode: bool, io: &mut dyn CliIo) -> i32 {
-    let err = RpcError::not_implemented(label);
-    let code = exit_code_for_error(&err);
-    if json_mode {
-        let envelope = error_envelope(&err, code);
-        emit_json(io, &envelope);
-    } else {
-        io.write_stderr(&format!("podstack: {err}\n"));
-    }
-    code
+pub fn cli_failure_message(failure: &CliFailure) -> String {
+    failure.err.message.clone()
 }
