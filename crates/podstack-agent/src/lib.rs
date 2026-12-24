@@ -9,8 +9,8 @@
 
 use anyhow::{bail, Context, Result};
 use podstack_core::capabilities::{catalog_digest, Capability, CAPABILITIES};
-use podstack_core::policy::RiskClass;
 use podstack_core::paths::Paths;
+use podstack_core::policy::RiskClass;
 use serde_json::{json, Value};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -90,10 +90,12 @@ const SPECS: &[ClientSpec] = &[
 ];
 
 fn spec_for(client: &str) -> Result<&'static ClientSpec> {
-    SPECS
-        .iter()
-        .find(|spec| spec.id == client)
-        .ok_or_else(|| anyhow::anyhow!("cliente desconhecido '{client}' (suportados: {})", CLIENTS.join(", ")))
+    SPECS.iter().find(|spec| spec.id == client).ok_or_else(|| {
+        anyhow::anyhow!(
+            "cliente desconhecido '{client}' (suportados: {})",
+            CLIENTS.join(", ")
+        )
+    })
 }
 
 fn home_dir() -> PathBuf {
@@ -187,7 +189,7 @@ fn random_token() -> Result<String> {
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
-            .unwrap_or(0) as u128;
+            .unwrap_or(0);
         let pid = std::process::id() as u128;
         for (idx, byte) in bytes.iter_mut().enumerate() {
             *byte = ((stamp.rotate_left(idx as u32 * 7) ^ pid) >> ((idx % 8) * 8)) as u8;
@@ -320,7 +322,10 @@ fn merge_json_config(
             changed = true;
         }
     } else {
-        if let Some(container) = root_obj.get_mut(container_key).and_then(Value::as_object_mut) {
+        if let Some(container) = root_obj
+            .get_mut(container_key)
+            .and_then(Value::as_object_mut)
+        {
             if container.remove("podstack").is_some() {
                 changed = true;
             }
@@ -572,7 +577,11 @@ podstack agent status --json
     vec![
         ("SKILL.md".to_string(), skill_md, 0o644),
         ("references/tools.md".to_string(), tools_md, 0o644),
-        ("references/safety.md".to_string(), safety_md.to_string(), 0o644),
+        (
+            "references/safety.md".to_string(),
+            safety_md.to_string(),
+            0o644,
+        ),
         (
             "references/troubleshooting.md".to_string(),
             troubleshooting_md.to_string(),
@@ -715,7 +724,11 @@ fn load_manifest(paths: &Paths) -> Value {
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
     {
         Some(mut value) if value.is_object() => {
-            if !value.get("installations").map(Value::is_array).unwrap_or(false) {
+            if !value
+                .get("installations")
+                .map(Value::is_array)
+                .unwrap_or(false)
+            {
                 value["installations"] = json!([]);
             }
             value
@@ -731,12 +744,7 @@ fn save_manifest(paths: &Paths, manifest: &Value) -> Result<()> {
     write_atomic(&manifest_path(paths), text.as_bytes(), 0o600, false)
 }
 
-fn upsert_manifest(
-    paths: &Paths,
-    client: &str,
-    scope: &str,
-    entries: Value,
-) -> Result<()> {
+fn upsert_manifest(paths: &Paths, client: &str, scope: &str, entries: Value) -> Result<()> {
     let mut manifest = load_manifest(paths);
     let list = manifest["installations"]
         .as_array_mut()
@@ -840,8 +848,15 @@ pub fn install_with_options(
     let token_file = token_path(&paths, client);
 
     if print_only {
-        println!("[dry-run] cliente: {} ({}) escopo: {scope}", spec.display, spec.id);
-        println!("[dry-run] token: {}{}", token_file.display(), if rotate { " (rotacionar)" } else { "" });
+        println!(
+            "[dry-run] cliente: {} ({}) escopo: {scope}",
+            spec.display, spec.id
+        );
+        println!(
+            "[dry-run] token: {}{}",
+            token_file.display(),
+            if rotate { " (rotacionar)" } else { "" }
+        );
         println!("[dry-run] config MCP: {}", config_file.display());
         println!("[dry-run] skill: {}", skill_dir.display());
         println!("[dry-run] snippet MCP:");
@@ -873,7 +888,15 @@ pub fn install_with_options(
         "podstack agent install: {} ({}) instalado (escopo {scope})",
         spec.display, spec.id
     );
-    println!("  config: {} ({})", config_file.display(), if config_changed { "atualizado" } else { "sem alterações" });
+    println!(
+        "  config: {} ({})",
+        config_file.display(),
+        if config_changed {
+            "atualizado"
+        } else {
+            "sem alterações"
+        }
+    );
     println!("  skill:  {}", skill_dir.display());
     println!("  token:  {} (0600)", token_file.display());
     println!("  dica: reinicie o cliente MCP para carregar as tools; `podstack agent doctor` valida a instalação.");
@@ -908,7 +931,15 @@ pub fn uninstall(client: &str, project: bool) -> Result<()> {
         "podstack agent uninstall: {} ({}) removido (escopo {scope})",
         spec.display, spec.id
     );
-    println!("  config: {} ({})", config_file.display(), if config_changed { "limpo" } else { "sem entrada" });
+    println!(
+        "  config: {} ({})",
+        config_file.display(),
+        if config_changed {
+            "limpo"
+        } else {
+            "sem entrada"
+        }
+    );
     println!(
         "  skill:  {} ({})",
         skill_dir.display(),
@@ -917,7 +948,11 @@ pub fn uninstall(client: &str, project: bool) -> Result<()> {
     println!(
         "  token:  {} ({})",
         token_file.display(),
-        if token_removed { "revogado/removido" } else { "ausente" }
+        if token_removed {
+            "revogado/removido"
+        } else {
+            "ausente"
+        }
     );
     Ok(())
 }
@@ -945,8 +980,8 @@ pub fn status_report() -> Value {
             .to_string();
         let skill_outdated =
             !skill_version.is_empty() && skill_version != env!("CARGO_PKG_VERSION");
-        let skill_dir = skill_target(&spec, false);
-        let config_file = config_target(&spec, false);
+        let skill_dir = skill_target(spec, false);
+        let config_file = config_target(spec, false);
         clients.push(json!({
             "client": client,
             "display": spec.display,
@@ -959,7 +994,7 @@ pub fn status_report() -> Value {
             "skillOutdated": skill_outdated,
             "skillPresent": skill_dir.join("SKILL.md").exists(),
             "configPath": config_file.to_string_lossy(),
-            "configDrift": installed && !config_contains_entry(&spec, false, &token_file),
+            "configDrift": installed && !config_contains_entry(spec, false, &token_file),
             "currentVersion": env!("CARGO_PKG_VERSION"),
             "capabilitiesDigest": catalog_digest(),
         }));
@@ -1006,7 +1041,10 @@ pub fn status() -> Result<()> {
             }
         }
     }
-    let installations = report["installations"].as_array().cloned().unwrap_or_default();
+    let installations = report["installations"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
     if installations.is_empty() {
         println!("  nenhuma instalação registrada no manifesto");
     } else {
@@ -1051,7 +1089,11 @@ pub fn doctor_report() -> Value {
         "version",
         true,
         "info",
-        format!("{} (digest {})", env!("CARGO_PKG_VERSION"), catalog_digest()),
+        format!(
+            "{} (digest {})",
+            env!("CARGO_PKG_VERSION"),
+            catalog_digest()
+        ),
     );
     // paths/token dir
     let token_dir_ok = paths.token_dir.exists()
@@ -1077,7 +1119,11 @@ pub fn doctor_report() -> Value {
         let detail = if ok {
             format!("token de '{client}' em {} (0600)", path.display())
         } else {
-            format!("token de '{client}' em {} com modo {:o} (esperado 0600)", path.display(), mode)
+            format!(
+                "token de '{client}' em {} com modo {:o} (esperado 0600)",
+                path.display(),
+                mode
+            )
         };
         push("token_file", ok, if ok { "info" } else { "warn" }, detail);
     }
@@ -1090,7 +1136,11 @@ pub fn doctor_report() -> Value {
         format!(
             "{} ({})",
             socket.display(),
-            if socket_ok { "presente" } else { "ausente — daemon parado ou agent.sock desligado" }
+            if socket_ok {
+                "presente"
+            } else {
+                "ausente — daemon parado ou agent.sock desligado"
+            }
         ),
     );
     let manifest = load_manifest(&paths);
@@ -1101,7 +1151,7 @@ pub fn doctor_report() -> Value {
         if install.is_none() && !token_file.exists() {
             continue;
         }
-        let config_ok = config_contains_entry(&spec, false, &token_file);
+        let config_ok = config_contains_entry(spec, false, &token_file);
         push(
             "config",
             config_ok,
@@ -1109,10 +1159,10 @@ pub fn doctor_report() -> Value {
             format!(
                 "{}: {} (esperado entrada podstack com PODSTACK_AGENT_TOKEN_FILE)",
                 client,
-                config_target(&spec, false).display()
+                config_target(spec, false).display()
             ),
         );
-        let skill_dir = skill_target(&spec, false);
+        let skill_dir = skill_target(spec, false);
         let skill_ok = skill_dir.join("SKILL.md").exists();
         push(
             "skill",
@@ -1177,7 +1227,10 @@ fn list_token_files(paths: &Paths) -> Vec<(String, PathBuf)> {
 /// Diagnóstico de instalação (binário, paths, socket, permissões, token).
 pub fn doctor() -> Result<()> {
     let report = doctor_report();
-    println!("podstack agent doctor: versão {}", env!("CARGO_PKG_VERSION"));
+    println!(
+        "podstack agent doctor: versão {}",
+        env!("CARGO_PKG_VERSION")
+    );
     if let Some(checks) = report["checks"].as_array() {
         for check in checks {
             let ok = check["ok"].as_bool().unwrap_or(false);

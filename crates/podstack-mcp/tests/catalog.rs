@@ -9,75 +9,586 @@ use serde_json::json;
 
 fn sample_args(id: &str) -> (serde_json::Value, Vec<&'static str>) {
     match id {
-        "system.status" => (json!({}), vec!["podstack","system","status","--json"]),
-        "system.doctor" => (json!({"deep":true}), vec!["podstack","system","doctor","--deep","--json"]),
-        "system.df" => (json!({"detailed":true}), vec!["podstack","system","df","--detailed","--json"]),
-        "system.events" => (json!({"types":["container","image"],"durationSeconds":5,"limit":10}), vec!["podstack","system","events","--types","container,image","--for","5","--limit","10","--json"]),
-        "operations.get" => (json!({"operationId":"op_1"}), vec!["podstack","operations","get","op_1","--json"]),
-        "operations.cancel" => (json!({"operationId":"op_1"}), vec!["podstack","operations","cancel","op_1","--json"]),
-        "settings.get" => (json!({"key":"engine.mode"}), vec!["podstack","config","get","engine.mode","--json"]),
-        "settings.set" => (json!({"key":"general.language","value":"en-US"}), vec!["podstack","config","set","general.language","en-US","--json"]),
-        "contexts.list" => (json!({}), vec!["podstack","context","ls","--json"]),
-        "contexts.select" => (json!({"name":"linux"}), vec!["podstack","context","use","linux","--json"]),
-        "containers.list" => (json!({"all":true,"state":"running","filter":"web","labels":{"env":"dev"},"limit":10,"offset":0}), vec!["podstack","container","ls","--all","--state","running","--filter","web","--label","env=dev","--limit","10","--offset","0","--json"]),
-        "containers.inspect" => (json!({"id":"web"}), vec!["podstack","container","inspect","web","--json"]),
-        "containers.logs" => (json!({"id":"web","tail":50,"since":"10m","timestamps":true,"followSeconds":3}), vec!["podstack","container","logs","web","--tail","50","--since","10m","--timestamps","--follow","--for","3","--json"]),
-        "containers.stats" => (json!({"id":"web"}), vec!["podstack","container","stats","web","--once","--json"]),
-        "containers.create" => (json!({"image":"nginx:alpine","name":"web","command":["nginx","-g","daemon off;"],"env":{"B":"2","A":"1"},"ports":[{"hostPort":8080,"containerPort":80},{"hostPort":5353,"containerPort":53,"protocol":"udp"}],"mounts":[{"source":"/tmp","target":"/data","readOnly":true}],"restartPolicy":"unless-stopped","cpus":0.5,"memoryMb":128,"network":"bridge","labels":{"env":"dev"},"start":true}), vec!["podstack","container","create","--image","nginx:alpine","--name","web","--env","A=1","--env","B=2","--port","8080:80","--port","5353:53/udp","--mount","/tmp:/data:ro","--restart","unless-stopped","--cpus","0.5","--memory","128","--network","bridge","--label","env=dev","--start","--json","--","nginx","-g","daemon off;"]),
-        "containers.lifecycle" => (json!({"targets":["a","b"],"action":"restart","timeoutSeconds":10}), vec!["podstack","container","restart","a","b","--timeout","10","--json"]),
-        "containers.kill" => (json!({"id":"web","signal":"SIGTERM"}), vec!["podstack","container","kill","web","--signal","SIGTERM","--json"]),
-        "containers.remove" => (json!({"targets":["a","b"],"force":true,"volumes":true}), vec!["podstack","container","rm","a","b","--force","--volumes","--json"]),
-        "containers.rename" => (json!({"id":"web","name":"api"}), vec!["podstack","container","rename","web","api","--json"]),
-        "containers.duplicate" => (json!({"id":"web","name":"api"}), vec!["podstack","container","duplicate","web","--name","api","--json"]),
-        "containers.files" => (json!({"id":"web","action":"download","path":"/etc/hosts","localPath":"/tmp/hosts","maxBytes":1000}), vec!["podstack","container","files","download","web","/etc/hosts","-o","/tmp/hosts","--max-bytes","1000","--json"]),
-        "containers.publish_lan" => (json!({"id":"web","expose":true}), vec!["podstack","container","expose-lan","web","--on","--json"]),
-        "images.list" => (json!({"all":true}), vec!["podstack","image","ls","--all","--json"]),
-        "images.inspect" => (json!({"id":"nginx"}), vec!["podstack","image","inspect","nginx","--json"]),
-        "images.pull" => (json!({"reference":"nginx:alpine","platform":"linux/amd64"}), vec!["podstack","image","pull","nginx:alpine","--platform","linux/amd64","--json"]),
-        "images.tag" => (json!({"id":"abc","repo":"local/nginx","tag":"dev"}), vec!["podstack","image","tag","abc","local/nginx:dev","--json"]),
-        "images.remove" => (json!({"ids":["a","b"],"force":true}), vec!["podstack","image","rm","a","b","--force","--json"]),
-        "images.prune" => (json!({"all":true,"confirm":true}), vec!["podstack","image","prune","--all","--json"]),
-        "images.push" => (json!({"id":"abc","destination":"registry.local/app:1"}), vec!["podstack","image","push","abc","--destination","registry.local/app:1","--json"]),
-        "volumes.list" => (json!({}), vec!["podstack","volume","ls","--json"]),
-        "volumes.create" => (json!({"name":"data","driver":"local","labels":{"a":"b"}}), vec!["podstack","volume","create","data","--driver","local","--label","a=b","--json"]),
-        "volumes.remove" => (json!({"names":["a","b"],"force":true}), vec!["podstack","volume","rm","a","b","--force","--json"]),
-        "volumes.prune" => (json!({"confirm":true}), vec!["podstack","volume","prune","--json"]),
-        "networks.list" => (json!({}), vec!["podstack","network","ls","--json"]),
-        "networks.create" => (json!({"name":"net","driver":"bridge","subnet":"10.0.0.0/24","gateway":"10.0.0.1","ipv6":true,"labels":{"a":"b"}}), vec!["podstack","network","create","net","--driver","bridge","--subnet","10.0.0.0/24","--gateway","10.0.0.1","--ipv6","--label","a=b","--json"]),
-        "networks.remove" => (json!({"names":["a"],"force":true}), vec!["podstack","network","rm","a","--force","--json"]),
-        "networks.connect" => (json!({"network":"net","containerId":"web","aliases":["api","api2"]}), vec!["podstack","network","connect","net","web","--alias","api","--alias","api2","--json"]),
-        "networks.disconnect" => (json!({"network":"net","containerId":"web"}), vec!["podstack","network","disconnect","net","web","--json"]),
-        "machines.list" => (json!({}), vec!["podstack","machine","ls","--json"]),
-        "machines.inspect" => (json!({"id":"dev"}), vec!["podstack","machine","info","dev","--json"]),
-        "machines.create" => (json!({"name":"dev","distro":"ubuntu","version":"24.04","arch":"x86_64","cpus":2,"memoryBytes":4294967296u64,"diskBytes":21474836480u64,"user":"marcos","userDataPath":"/tmp/user.yaml","isolated":true,"forwardSshAgent":true,"mounts":[{"source":"/tmp","target":"/src"}],"start":true}), vec!["podstack","machine","create","ubuntu","dev","--version","24.04","--arch","x86_64","--cpus","2","--memory","4294967296","--disk","21474836480","--user","marcos","--user-data","/tmp/user.yaml","--isolated","--forward-ssh-agent","--mount","/tmp:/src","--start","--json"]),
-        "machines.lifecycle" => (json!({"id":"dev","action":"stop","force":true}), vec!["podstack","machine","stop","dev","--force","--json"]),
-        "machines.delete" => (json!({"id":"dev","force":true}), vec!["podstack","machine","delete","dev","--force","--json"]),
-        "machines.update" => (json!({"id":"dev","cpus":4,"memoryBytes":8589934592u64,"diskBytes":10737418240u64,"forwardSshAgent":false}), vec!["podstack","machine","update","dev","--cpus","4","--memory","8589934592","--disk","10737418240","--no-forward-agent","--json"]),
-        "machines.exec" => (json!({"id":"dev","command":["uname","-a"],"user":"root","workDir":"/tmp","timeoutSeconds":30,"stdin":"hi"}), vec!["podstack","machine","exec","dev","--user","root","--workdir","/tmp","--timeout","30","--stdin","hi","--json","--","uname","-a"]),
-        "machines.files" => (json!({"id":"dev","action":"list","path":"/var/log"}), vec!["podstack","machine","files","ls","dev","--path","/var/log","--json"]),
-        "machines.logs" => (json!({"id":"dev","tail":100}), vec!["podstack","machine","console","dev","--tail","100","--no-follow","--json"]),
-        "machines.stats" => (json!({"id":"dev"}), vec!["podstack","machine","stats","dev","--once","--json"]),
-        "machines.ports.list" => (json!({"id":"dev"}), vec!["podstack","machine","port","ls","dev","--json"]),
-        "machines.snapshots.list" => (json!({"id":"dev"}), vec!["podstack","machine","snapshot","ls","dev","--json"]),
-        "machines.ports.set" => (json!({"id":"dev","ports":[{"hostPort":8080,"guestPort":80},{"hostPort":5353,"guestPort":53,"protocol":"udp","label":"dns","lan":true}]}), vec!["podstack","machine","port","set","dev","--port","8080:80","--port","5353:53/udp","--label","dns","--lan","--json"]),
-        "machines.snapshots.create" => (json!({"id":"dev","name":"before"}), vec!["podstack","machine","snapshot","create","dev","before","--json"]),
-        "machines.snapshots.restore" => (json!({"id":"dev","name":"before"}), vec!["podstack","machine","snapshot","restore","dev","before","--json"]),
-        "machines.snapshots.remove" => (json!({"id":"dev","name":"before"}), vec!["podstack","machine","snapshot","rm","dev","before","--json"]),
-        "machines.rename" => (json!({"id":"dev","name":"prod"}), vec!["podstack","machine","rename","dev","prod","--json"]),
-        "machines.clone" => (json!({"id":"dev","name":"copy"}), vec!["podstack","machine","clone","dev","copy","--json"]),
-        "machines.default" => (json!({"name":"dev"}), vec!["podstack","machine","default","dev","--json"]),
-        "machines.export" => (json!({"id":"dev","path":"/tmp/dev.tar.zst","force":true}), vec!["podstack","machine","export","dev","/tmp/dev.tar.zst","--force","--json"]),
-        "machines.import" => (json!({"path":"/tmp/dev.tar.zst","name":"dev","force":true}), vec!["podstack","machine","import","/tmp/dev.tar.zst","--name","dev","--force","--json"]),
-        "compose.list" => (json!({}), vec!["podstack","compose","ls","--json"]),
-        "compose.up" => (json!({"projectDir":"/tmp/app","services":["web","db"],"detach":true}), vec!["podstack","compose","up","/tmp/app","--service","web","--service","db","--detach","--json"]),
-        "compose.lifecycle" => (json!({"project":"app","action":"restart"}), vec!["podstack","compose","restart","app","--json"]),
-        "compose.down" => (json!({"project":"app","volumes":true}), vec!["podstack","compose","down","app","--volumes","--json"]),
-        "compose.logs" => (json!({"project":"app","service":"web","tail":20,"followSeconds":2}), vec!["podstack","compose","logs","app","--service","web","--tail","20","--follow","--for","2","--json"]),
-        "pods.list" => (json!({}), vec!["podstack","pod","ls","--json"]),
-        "pods.create" => (json!({"name":"mypod","labels":{"a":"b"}}), vec!["podstack","pod","create","mypod","--label","a=b","--json"]),
-        "pods.lifecycle" => (json!({"id":"mypod","action":"stop"}), vec!["podstack","pod","stop","mypod","--json"]),
-        "pods.remove" => (json!({"id":"mypod","force":true}), vec!["podstack","pod","rm","mypod","--force","--json"]),
-        "images.build" => (json!({"contextDir":"/tmp/app","dockerfile":"Dockerfile.dev","tag":"local/app:dev","buildArgs":{"A":"1","B":"2"},"platform":"linux/amd64"}), vec!["podstack","build","create","/tmp/app","-t","local/app:dev","-f","Dockerfile.dev","--build-arg","A=1","--build-arg","B=2","--platform","linux/amd64","--json"]),
+        "system.status" => (json!({}), vec!["podstack", "system", "status", "--json"]),
+        "system.doctor" => (
+            json!({"deep":true}),
+            vec!["podstack", "system", "doctor", "--deep", "--json"],
+        ),
+        "system.df" => (
+            json!({"detailed":true}),
+            vec!["podstack", "system", "df", "--detailed", "--json"],
+        ),
+        "system.events" => (
+            json!({"types":["container","image"],"durationSeconds":5,"limit":10}),
+            vec![
+                "podstack",
+                "system",
+                "events",
+                "--types",
+                "container,image",
+                "--for",
+                "5",
+                "--limit",
+                "10",
+                "--json",
+            ],
+        ),
+        "operations.get" => (
+            json!({"operationId":"op_1"}),
+            vec!["podstack", "operations", "get", "op_1", "--json"],
+        ),
+        "operations.cancel" => (
+            json!({"operationId":"op_1"}),
+            vec!["podstack", "operations", "cancel", "op_1", "--json"],
+        ),
+        "settings.get" => (
+            json!({"key":"engine.mode"}),
+            vec!["podstack", "config", "get", "engine.mode", "--json"],
+        ),
+        "settings.set" => (
+            json!({"key":"general.language","value":"en-US"}),
+            vec![
+                "podstack",
+                "config",
+                "set",
+                "general.language",
+                "en-US",
+                "--json",
+            ],
+        ),
+        "contexts.list" => (json!({}), vec!["podstack", "context", "ls", "--json"]),
+        "contexts.select" => (
+            json!({"name":"linux"}),
+            vec!["podstack", "context", "use", "linux", "--json"],
+        ),
+        "containers.list" => (
+            json!({"all":true,"state":"running","filter":"web","labels":{"env":"dev"},"limit":10,"offset":0}),
+            vec![
+                "podstack",
+                "container",
+                "ls",
+                "--all",
+                "--state",
+                "running",
+                "--filter",
+                "web",
+                "--label",
+                "env=dev",
+                "--limit",
+                "10",
+                "--offset",
+                "0",
+                "--json",
+            ],
+        ),
+        "containers.inspect" => (
+            json!({"id":"web"}),
+            vec!["podstack", "container", "inspect", "web", "--json"],
+        ),
+        "containers.logs" => (
+            json!({"id":"web","tail":50,"since":"10m","timestamps":true,"followSeconds":3}),
+            vec![
+                "podstack",
+                "container",
+                "logs",
+                "web",
+                "--tail",
+                "50",
+                "--since",
+                "10m",
+                "--timestamps",
+                "--follow",
+                "--for",
+                "3",
+                "--json",
+            ],
+        ),
+        "containers.stats" => (
+            json!({"id":"web"}),
+            vec!["podstack", "container", "stats", "web", "--once", "--json"],
+        ),
+        "containers.create" => (
+            json!({"image":"nginx:alpine","name":"web","command":["nginx","-g","daemon off;"],"env":{"B":"2","A":"1"},"ports":[{"hostPort":8080,"containerPort":80},{"hostPort":5353,"containerPort":53,"protocol":"udp"}],"mounts":[{"source":"/tmp","target":"/data","readOnly":true}],"restartPolicy":"unless-stopped","cpus":0.5,"memoryMb":128,"network":"bridge","labels":{"env":"dev"},"start":true}),
+            vec![
+                "podstack",
+                "container",
+                "create",
+                "--image",
+                "nginx:alpine",
+                "--name",
+                "web",
+                "--env",
+                "A=1",
+                "--env",
+                "B=2",
+                "--port",
+                "8080:80",
+                "--port",
+                "5353:53/udp",
+                "--mount",
+                "/tmp:/data:ro",
+                "--restart",
+                "unless-stopped",
+                "--cpus",
+                "0.5",
+                "--memory",
+                "128",
+                "--network",
+                "bridge",
+                "--label",
+                "env=dev",
+                "--start",
+                "--json",
+                "--",
+                "nginx",
+                "-g",
+                "daemon off;",
+            ],
+        ),
+        "containers.lifecycle" => (
+            json!({"targets":["a","b"],"action":"restart","timeoutSeconds":10}),
+            vec![
+                "podstack",
+                "container",
+                "restart",
+                "a",
+                "b",
+                "--timeout",
+                "10",
+                "--json",
+            ],
+        ),
+        "containers.kill" => (
+            json!({"id":"web","signal":"SIGTERM"}),
+            vec![
+                "podstack",
+                "container",
+                "kill",
+                "web",
+                "--signal",
+                "SIGTERM",
+                "--json",
+            ],
+        ),
+        "containers.remove" => (
+            json!({"targets":["a","b"],"force":true,"volumes":true}),
+            vec![
+                "podstack",
+                "container",
+                "rm",
+                "a",
+                "b",
+                "--force",
+                "--volumes",
+                "--json",
+            ],
+        ),
+        "containers.rename" => (
+            json!({"id":"web","name":"api"}),
+            vec!["podstack", "container", "rename", "web", "api", "--json"],
+        ),
+        "containers.duplicate" => (
+            json!({"id":"web","name":"api"}),
+            vec![
+                "podstack",
+                "container",
+                "duplicate",
+                "web",
+                "--name",
+                "api",
+                "--json",
+            ],
+        ),
+        "containers.files" => (
+            json!({"id":"web","action":"download","path":"/etc/hosts","localPath":"/tmp/hosts","maxBytes":1000}),
+            vec![
+                "podstack",
+                "container",
+                "files",
+                "download",
+                "web",
+                "/etc/hosts",
+                "-o",
+                "/tmp/hosts",
+                "--max-bytes",
+                "1000",
+                "--json",
+            ],
+        ),
+        "containers.publish_lan" => (
+            json!({"id":"web","expose":true}),
+            vec![
+                "podstack",
+                "container",
+                "expose-lan",
+                "web",
+                "--on",
+                "--json",
+            ],
+        ),
+        "images.list" => (
+            json!({"all":true}),
+            vec!["podstack", "image", "ls", "--all", "--json"],
+        ),
+        "images.inspect" => (
+            json!({"id":"nginx"}),
+            vec!["podstack", "image", "inspect", "nginx", "--json"],
+        ),
+        "images.pull" => (
+            json!({"reference":"nginx:alpine","platform":"linux/amd64"}),
+            vec![
+                "podstack",
+                "image",
+                "pull",
+                "nginx:alpine",
+                "--platform",
+                "linux/amd64",
+                "--json",
+            ],
+        ),
+        "images.tag" => (
+            json!({"id":"abc","repo":"local/nginx","tag":"dev"}),
+            vec![
+                "podstack",
+                "image",
+                "tag",
+                "abc",
+                "local/nginx:dev",
+                "--json",
+            ],
+        ),
+        "images.remove" => (
+            json!({"ids":["a","b"],"force":true}),
+            vec!["podstack", "image", "rm", "a", "b", "--force", "--json"],
+        ),
+        "images.prune" => (
+            json!({"all":true,"confirm":true}),
+            vec!["podstack", "image", "prune", "--all", "--json"],
+        ),
+        "images.push" => (
+            json!({"id":"abc","destination":"registry.local/app:1"}),
+            vec![
+                "podstack",
+                "image",
+                "push",
+                "abc",
+                "--destination",
+                "registry.local/app:1",
+                "--json",
+            ],
+        ),
+        "volumes.list" => (json!({}), vec!["podstack", "volume", "ls", "--json"]),
+        "volumes.create" => (
+            json!({"name":"data","driver":"local","labels":{"a":"b"}}),
+            vec![
+                "podstack", "volume", "create", "data", "--driver", "local", "--label", "a=b",
+                "--json",
+            ],
+        ),
+        "volumes.remove" => (
+            json!({"names":["a","b"],"force":true}),
+            vec!["podstack", "volume", "rm", "a", "b", "--force", "--json"],
+        ),
+        "volumes.prune" => (
+            json!({"confirm":true}),
+            vec!["podstack", "volume", "prune", "--json"],
+        ),
+        "networks.list" => (json!({}), vec!["podstack", "network", "ls", "--json"]),
+        "networks.create" => (
+            json!({"name":"net","driver":"bridge","subnet":"10.0.0.0/24","gateway":"10.0.0.1","ipv6":true,"labels":{"a":"b"}}),
+            vec![
+                "podstack",
+                "network",
+                "create",
+                "net",
+                "--driver",
+                "bridge",
+                "--subnet",
+                "10.0.0.0/24",
+                "--gateway",
+                "10.0.0.1",
+                "--ipv6",
+                "--label",
+                "a=b",
+                "--json",
+            ],
+        ),
+        "networks.remove" => (
+            json!({"names":["a"],"force":true}),
+            vec!["podstack", "network", "rm", "a", "--force", "--json"],
+        ),
+        "networks.connect" => (
+            json!({"network":"net","containerId":"web","aliases":["api","api2"]}),
+            vec![
+                "podstack", "network", "connect", "net", "web", "--alias", "api", "--alias",
+                "api2", "--json",
+            ],
+        ),
+        "networks.disconnect" => (
+            json!({"network":"net","containerId":"web"}),
+            vec!["podstack", "network", "disconnect", "net", "web", "--json"],
+        ),
+        "machines.list" => (json!({}), vec!["podstack", "machine", "ls", "--json"]),
+        "machines.inspect" => (
+            json!({"id":"dev"}),
+            vec!["podstack", "machine", "info", "dev", "--json"],
+        ),
+        "machines.create" => (
+            json!({"name":"dev","distro":"ubuntu","version":"24.04","arch":"x86_64","cpus":2,"memoryBytes":4294967296u64,"diskBytes":21474836480u64,"user":"marcos","userDataPath":"/tmp/user.yaml","isolated":true,"forwardSshAgent":true,"mounts":[{"source":"/tmp","target":"/src"}],"start":true}),
+            vec![
+                "podstack",
+                "machine",
+                "create",
+                "ubuntu",
+                "dev",
+                "--version",
+                "24.04",
+                "--arch",
+                "x86_64",
+                "--cpus",
+                "2",
+                "--memory",
+                "4294967296",
+                "--disk",
+                "21474836480",
+                "--user",
+                "marcos",
+                "--user-data",
+                "/tmp/user.yaml",
+                "--isolated",
+                "--forward-ssh-agent",
+                "--mount",
+                "/tmp:/src",
+                "--start",
+                "--json",
+            ],
+        ),
+        "machines.lifecycle" => (
+            json!({"id":"dev","action":"stop","force":true}),
+            vec!["podstack", "machine", "stop", "dev", "--force", "--json"],
+        ),
+        "machines.delete" => (
+            json!({"id":"dev","force":true}),
+            vec!["podstack", "machine", "delete", "dev", "--force", "--json"],
+        ),
+        "machines.update" => (
+            json!({"id":"dev","cpus":4,"memoryBytes":8589934592u64,"diskBytes":10737418240u64,"forwardSshAgent":false}),
+            vec![
+                "podstack",
+                "machine",
+                "update",
+                "dev",
+                "--cpus",
+                "4",
+                "--memory",
+                "8589934592",
+                "--disk",
+                "10737418240",
+                "--no-forward-agent",
+                "--json",
+            ],
+        ),
+        "machines.exec" => (
+            json!({"id":"dev","command":["uname","-a"],"user":"root","workDir":"/tmp","timeoutSeconds":30,"stdin":"hi"}),
+            vec![
+                "podstack",
+                "machine",
+                "exec",
+                "dev",
+                "--user",
+                "root",
+                "--workdir",
+                "/tmp",
+                "--timeout",
+                "30",
+                "--stdin",
+                "hi",
+                "--json",
+                "--",
+                "uname",
+                "-a",
+            ],
+        ),
+        "machines.files" => (
+            json!({"id":"dev","action":"list","path":"/var/log"}),
+            vec![
+                "podstack", "machine", "files", "ls", "dev", "--path", "/var/log", "--json",
+            ],
+        ),
+        "machines.logs" => (
+            json!({"id":"dev","tail":100}),
+            vec![
+                "podstack",
+                "machine",
+                "console",
+                "dev",
+                "--tail",
+                "100",
+                "--no-follow",
+                "--json",
+            ],
+        ),
+        "machines.stats" => (
+            json!({"id":"dev"}),
+            vec!["podstack", "machine", "stats", "dev", "--once", "--json"],
+        ),
+        "machines.ports.list" => (
+            json!({"id":"dev"}),
+            vec!["podstack", "machine", "port", "ls", "dev", "--json"],
+        ),
+        "machines.snapshots.list" => (
+            json!({"id":"dev"}),
+            vec!["podstack", "machine", "snapshot", "ls", "dev", "--json"],
+        ),
+        "machines.ports.set" => (
+            json!({"id":"dev","ports":[{"hostPort":8080,"guestPort":80},{"hostPort":5353,"guestPort":53,"protocol":"udp","label":"dns","lan":true}]}),
+            vec![
+                "podstack",
+                "machine",
+                "port",
+                "set",
+                "dev",
+                "--port",
+                "8080:80",
+                "--port",
+                "5353:53/udp",
+                "--label",
+                "dns",
+                "--lan",
+                "--json",
+            ],
+        ),
+        "machines.snapshots.create" => (
+            json!({"id":"dev","name":"before"}),
+            vec![
+                "podstack", "machine", "snapshot", "create", "dev", "before", "--json",
+            ],
+        ),
+        "machines.snapshots.restore" => (
+            json!({"id":"dev","name":"before"}),
+            vec![
+                "podstack", "machine", "snapshot", "restore", "dev", "before", "--json",
+            ],
+        ),
+        "machines.snapshots.remove" => (
+            json!({"id":"dev","name":"before"}),
+            vec![
+                "podstack", "machine", "snapshot", "rm", "dev", "before", "--json",
+            ],
+        ),
+        "machines.rename" => (
+            json!({"id":"dev","name":"prod"}),
+            vec!["podstack", "machine", "rename", "dev", "prod", "--json"],
+        ),
+        "machines.clone" => (
+            json!({"id":"dev","name":"copy"}),
+            vec!["podstack", "machine", "clone", "dev", "copy", "--json"],
+        ),
+        "machines.default" => (
+            json!({"name":"dev"}),
+            vec!["podstack", "machine", "default", "dev", "--json"],
+        ),
+        "machines.export" => (
+            json!({"id":"dev","path":"/tmp/dev.tar.zst","force":true}),
+            vec![
+                "podstack",
+                "machine",
+                "export",
+                "dev",
+                "/tmp/dev.tar.zst",
+                "--force",
+                "--json",
+            ],
+        ),
+        "machines.import" => (
+            json!({"path":"/tmp/dev.tar.zst","name":"dev","force":true}),
+            vec![
+                "podstack",
+                "machine",
+                "import",
+                "/tmp/dev.tar.zst",
+                "--name",
+                "dev",
+                "--force",
+                "--json",
+            ],
+        ),
+        "compose.list" => (json!({}), vec!["podstack", "compose", "ls", "--json"]),
+        "compose.up" => (
+            json!({"projectDir":"/tmp/app","services":["web","db"],"detach":true}),
+            vec![
+                "podstack",
+                "compose",
+                "up",
+                "/tmp/app",
+                "--service",
+                "web",
+                "--service",
+                "db",
+                "--detach",
+                "--json",
+            ],
+        ),
+        "compose.lifecycle" => (
+            json!({"project":"app","action":"restart"}),
+            vec!["podstack", "compose", "restart", "app", "--json"],
+        ),
+        "compose.down" => (
+            json!({"project":"app","volumes":true}),
+            vec!["podstack", "compose", "down", "app", "--volumes", "--json"],
+        ),
+        "compose.logs" => (
+            json!({"project":"app","service":"web","tail":20,"followSeconds":2}),
+            vec![
+                "podstack",
+                "compose",
+                "logs",
+                "app",
+                "--service",
+                "web",
+                "--tail",
+                "20",
+                "--follow",
+                "--for",
+                "2",
+                "--json",
+            ],
+        ),
+        "pods.list" => (json!({}), vec!["podstack", "pod", "ls", "--json"]),
+        "pods.create" => (
+            json!({"name":"mypod","labels":{"a":"b"}}),
+            vec![
+                "podstack", "pod", "create", "mypod", "--label", "a=b", "--json",
+            ],
+        ),
+        "pods.lifecycle" => (
+            json!({"id":"mypod","action":"stop"}),
+            vec!["podstack", "pod", "stop", "mypod", "--json"],
+        ),
+        "pods.remove" => (
+            json!({"id":"mypod","force":true}),
+            vec!["podstack", "pod", "rm", "mypod", "--force", "--json"],
+        ),
+        "images.build" => (
+            json!({"contextDir":"/tmp/app","dockerfile":"Dockerfile.dev","tag":"local/app:dev","buildArgs":{"A":"1","B":"2"},"platform":"linux/amd64"}),
+            vec![
+                "podstack",
+                "build",
+                "create",
+                "/tmp/app",
+                "-t",
+                "local/app:dev",
+                "-f",
+                "Dockerfile.dev",
+                "--build-arg",
+                "A=1",
+                "--build-arg",
+                "B=2",
+                "--platform",
+                "linux/amd64",
+                "--json",
+            ],
+        ),
         other => panic!("sem amostra de args/argv para {other}"),
     }
 }
@@ -85,8 +596,14 @@ fn sample_args(id: &str) -> (serde_json::Value, Vec<&'static str>) {
 #[test]
 fn catalog_has_exactly_69_unique_ordered_tools_with_valid_schemas() {
     assert_eq!(CAPABILITIES.len(), 69);
-    assert_eq!(CAPABILITIES.iter().filter(|cap| !cap.conditional).count(), 59);
-    assert_eq!(CAPABILITIES.iter().filter(|cap| cap.conditional).count(), 10);
+    assert_eq!(
+        CAPABILITIES.iter().filter(|cap| !cap.conditional).count(),
+        59
+    );
+    assert_eq!(
+        CAPABILITIES.iter().filter(|cap| cap.conditional).count(),
+        10
+    );
 
     let tools = catalog::tools();
     assert_eq!(tools.len(), 69);
@@ -103,21 +620,34 @@ fn catalog_has_exactly_69_unique_ordered_tools_with_valid_schemas() {
         let name = tool["name"].as_str().unwrap();
         assert!(name.len() <= 64);
         assert!(name.starts_with("podstack_"));
-        assert!(name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'));
+        assert!(name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'));
         assert_eq!(cap.tool, name);
         assert!(!tool["description"].as_str().unwrap().is_empty());
         let schema = &tool["inputSchema"];
         assert_eq!(schema["type"], json!("object"));
         assert_eq!(schema["additionalProperties"], json!(false));
-        assert!(schema["$schema"].as_str().unwrap().contains("json-schema.org/draft/2020-12"));
+        assert!(schema["$schema"]
+            .as_str()
+            .unwrap()
+            .contains("json-schema.org/draft/2020-12"));
         if let Some(required) = schema.get("required") {
             for key in required.as_array().unwrap() {
                 assert!(schema["properties"].get(key.as_str().unwrap()).is_some());
             }
         }
         let annotations = &tool["annotations"];
-        for key in ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"] {
-            assert!(annotations.get(key).map(|v| v.is_boolean()).unwrap_or(false));
+        for key in [
+            "readOnlyHint",
+            "destructiveHint",
+            "idempotentHint",
+            "openWorldHint",
+        ] {
+            assert!(annotations
+                .get(key)
+                .map(|v| v.is_boolean())
+                .unwrap_or(false));
         }
         if cap.risk == RiskClass::Read {
             assert_eq!(annotations["readOnlyHint"], json!(true));
@@ -130,9 +660,15 @@ fn catalog_has_exactly_69_unique_ordered_tools_with_valid_schemas() {
         }
         assert_eq!(tool["_meta"]["podstack/risk"], json!(cap.risk as u8));
         assert_eq!(tool["_meta"]["podstack/capability"], json!(cap.id));
-        assert_eq!(tool["_meta"]["podstack/level"], json!(cap.level.to_string()));
+        assert_eq!(
+            tool["_meta"]["podstack/level"],
+            json!(cap.level.to_string())
+        );
     }
-    assert!(!catalog::manifest_json()["capabilitiesDigest"].as_str().unwrap().is_empty());
+    assert!(!catalog::manifest_json()["capabilitiesDigest"]
+        .as_str()
+        .unwrap()
+        .is_empty());
 }
 
 #[test]
@@ -141,7 +677,12 @@ fn every_tool_maps_to_deterministic_argv_and_valid_sample() {
     for cap in CAPABILITIES {
         let (args, expected) = sample_args(cap.id);
         let validation = catalog::validate_arguments(cap.tool, &args);
-        assert!(validation.is_ok(), "amostra inválida para {}: {:?}", cap.tool, validation);
+        assert!(
+            validation.is_ok(),
+            "amostra inválida para {}: {:?}",
+            cap.tool,
+            validation
+        );
         let argv = catalog::build_argv(cap.tool, &args).expect("argv");
         assert_eq!(argv, expected, "argv divergente para {}", cap.tool);
         assert_eq!(argv[0], "podstack");
@@ -155,30 +696,70 @@ fn every_tool_maps_to_deterministic_argv_and_valid_sample() {
 
 #[test]
 fn validator_rejects_extra_fields_wrong_types_ranges_enums_and_missing() {
-    let err = catalog::validate_arguments("podstack_containers_list", &json!({"extra": 1})).unwrap_err();
+    let err =
+        catalog::validate_arguments("podstack_containers_list", &json!({"extra": 1})).unwrap_err();
     assert_eq!(err.path, "extra");
-    let err = catalog::validate_arguments("podstack_containers_remove", &json!({"targets": "api"})).unwrap_err();
+    let err = catalog::validate_arguments("podstack_containers_remove", &json!({"targets": "api"}))
+        .unwrap_err();
     assert_eq!(err.path, "targets");
-    let err = catalog::validate_arguments("podstack_machines_create", &json!({"name": "dev"})).unwrap_err();
+    let err = catalog::validate_arguments("podstack_machines_create", &json!({"name": "dev"}))
+        .unwrap_err();
     assert_eq!(err.path, "distro");
     assert!(err.message.contains("obrigatório"));
-    let err = catalog::validate_arguments("podstack_containers_lifecycle", &json!({"targets": ["web"], "action": "explode"})).unwrap_err();
+    let err = catalog::validate_arguments(
+        "podstack_containers_lifecycle",
+        &json!({"targets": ["web"], "action": "explode"}),
+    )
+    .unwrap_err();
     assert_eq!(err.path, "action");
-    let err = catalog::validate_arguments("podstack_containers_create", &json!({"image": "nginx", "ports": [{"hostPort": 90000, "containerPort": 80}]})).unwrap_err();
+    let err = catalog::validate_arguments(
+        "podstack_containers_create",
+        &json!({"image": "nginx", "ports": [{"hostPort": 90000, "containerPort": 80}]}),
+    )
+    .unwrap_err();
     assert_eq!(err.path, "ports[0].hostPort");
-    let err = catalog::validate_arguments("podstack_containers_create", &json!({"image": "nginx", "ports": [{"hostPort": 8080, "containerPort": 80, "extra": 1}]})).unwrap_err();
+    let err = catalog::validate_arguments(
+        "podstack_containers_create",
+        &json!({"image": "nginx", "ports": [{"hostPort": 8080, "containerPort": 80, "extra": 1}]}),
+    )
+    .unwrap_err();
     assert_eq!(err.path, "ports[0].extra");
     assert!(catalog::validate_arguments("podstack_images_prune", &json!({})).is_err());
-    assert!(catalog::validate_arguments("podstack_images_prune", &json!({"confirm": false})).is_err());
-    assert!(catalog::validate_arguments("podstack_images_prune", &json!({"confirm": true})).is_ok());
-    assert!(catalog::validate_arguments("podstack_containers_remove", &json!({"targets": []})).is_err());
+    assert!(
+        catalog::validate_arguments("podstack_images_prune", &json!({"confirm": false})).is_err()
+    );
+    assert!(
+        catalog::validate_arguments("podstack_images_prune", &json!({"confirm": true})).is_ok()
+    );
+    assert!(
+        catalog::validate_arguments("podstack_containers_remove", &json!({"targets": []})).is_err()
+    );
     let too_many: Vec<String> = (0..21).map(|i| format!("c{i}")).collect();
-    assert!(catalog::validate_arguments("podstack_containers_remove", &json!({"targets": too_many})).is_err());
+    assert!(catalog::validate_arguments(
+        "podstack_containers_remove",
+        &json!({"targets": too_many})
+    )
+    .is_err());
     assert!(catalog::validate_arguments("podstack_compose_up", &json!({})).is_err());
-    assert!(catalog::validate_arguments("podstack_compose_up", &json!({"projectDir": "/tmp/app"})).is_ok());
-    assert!(catalog::validate_arguments("podstack_compose_up", &json!({"file": "/tmp/app/compose.yml"})).is_ok());
-    assert!(catalog::validate_arguments("podstack_containers_create", &json!({"image": "nginx", "name": "-invalido"})).is_err());
-    assert!(catalog::validate_arguments("podstack_containers_logs", &json!({"id": "web", "followSeconds": 11})).is_err());
+    assert!(
+        catalog::validate_arguments("podstack_compose_up", &json!({"projectDir": "/tmp/app"}))
+            .is_ok()
+    );
+    assert!(catalog::validate_arguments(
+        "podstack_compose_up",
+        &json!({"file": "/tmp/app/compose.yml"})
+    )
+    .is_ok());
+    assert!(catalog::validate_arguments(
+        "podstack_containers_create",
+        &json!({"image": "nginx", "name": "-invalido"})
+    )
+    .is_err());
+    assert!(catalog::validate_arguments(
+        "podstack_containers_logs",
+        &json!({"id": "web", "followSeconds": 11})
+    )
+    .is_err());
     assert!(catalog::validate_arguments("podstack_status", &json!({"x": 1})).is_err());
     assert!(catalog::validate_arguments("podstack_status", &json!({})).is_ok());
     assert!(catalog::validate_arguments("podstack_nao_existe", &json!({})).is_err());
@@ -189,7 +770,14 @@ fn build_argv_errors_on_missing_required_and_prune_confirm() {
     assert!(catalog::build_argv("podstack_containers_remove", &json!({})).is_err());
     assert!(catalog::build_argv("podstack_images_prune", &json!({"confirm": false})).is_err());
     assert!(catalog::build_argv("podstack_machines_exec", &json!({"id": "dev"})).is_err());
-    assert!(catalog::build_argv("podstack_containers_files", &json!({"id": "web", "action": "upload", "path": "/x"})).is_err());
+    assert!(catalog::build_argv(
+        "podstack_containers_files",
+        &json!({"id": "web", "action": "upload", "path": "/x"})
+    )
+    .is_err());
     assert!(catalog::build_argv("podstack_nao_existe", &json!({})).is_err());
-    assert_eq!(catalog::build_argv("podstack_volumes_prune", &json!({"confirm": true})).unwrap(), vec!["podstack","volume","prune","--json"]);
+    assert_eq!(
+        catalog::build_argv("podstack_volumes_prune", &json!({"confirm": true})).unwrap(),
+        vec!["podstack", "volume", "prune", "--json"]
+    );
 }

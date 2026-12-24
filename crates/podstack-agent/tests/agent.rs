@@ -26,10 +26,22 @@ impl TestEnv {
         let saved_cwd = std::env::current_dir().expect("cwd");
         let vars = [
             ("HOME", home.to_string_lossy().into_owned()),
-            ("XDG_DATA_HOME", dir.path().join("data").to_string_lossy().into_owned()),
-            ("XDG_CONFIG_HOME", dir.path().join("config").to_string_lossy().into_owned()),
-            ("XDG_STATE_HOME", dir.path().join("state").to_string_lossy().into_owned()),
-            ("XDG_RUNTIME_DIR", dir.path().join("run").to_string_lossy().into_owned()),
+            (
+                "XDG_DATA_HOME",
+                dir.path().join("data").to_string_lossy().into_owned(),
+            ),
+            (
+                "XDG_CONFIG_HOME",
+                dir.path().join("config").to_string_lossy().into_owned(),
+            ),
+            (
+                "XDG_STATE_HOME",
+                dir.path().join("state").to_string_lossy().into_owned(),
+            ),
+            (
+                "XDG_RUNTIME_DIR",
+                dir.path().join("run").to_string_lossy().into_owned(),
+            ),
         ];
         let mut saved = Vec::new();
         for (key, value) in vars {
@@ -168,7 +180,10 @@ fn assert_skill_contents(skill_dir: &Path) {
     ] {
         assert!(skill.contains(section), "SKILL.md sem '{section}'");
     }
-    assert!(skill.len() < 20_000, "SKILL.md grande demais (progressive disclosure)");
+    assert!(
+        skill.len() < 20_000,
+        "SKILL.md grande demais (progressive disclosure)"
+    );
     let tools = fs::read_to_string(skill_dir.join("references/tools.md")).expect("tools.md");
     for cap in CAPABILITIES {
         assert!(tools.contains(cap.tool), "tools.md sem {}", cap.tool);
@@ -178,8 +193,8 @@ fn assert_skill_contents(skill_dir: &Path) {
     assert!(safety.contains("Classes de risco"));
     assert!(safety.contains("Prompt injection"));
     assert!(safety.contains("aprovação"));
-    let trouble =
-        fs::read_to_string(skill_dir.join("references/troubleshooting.md")).expect("troubleshooting");
+    let trouble = fs::read_to_string(skill_dir.join("references/troubleshooting.md"))
+        .expect("troubleshooting");
     assert!(trouble.contains("PODSTACK_CONSENT_REQUIRED"));
     assert!(trouble.contains("PODSTACK_PERMISSION_DENIED"));
     assert!(trouble.contains("6 |"));
@@ -207,9 +222,18 @@ fn install_uninstall_all_clients_with_permissions_and_idempotency() {
         let cfg_path = config_path(&env, client, false);
         let cfg = fs::read_to_string(&cfg_path).expect("config");
         assert!(cfg.contains("PODSTACK_AGENT_TOKEN_FILE"), "config {client}");
-        assert!(cfg.contains(&client.to_string()), "client label em {client}");
-        assert!(cfg.contains(&token_file.to_string_lossy().to_string()), "token path em {client}");
-        assert!(!cfg.contains(token.trim()), "token cru não pode estar no config");
+        assert!(
+            cfg.contains(&client.to_string()),
+            "client label em {client}"
+        );
+        assert!(
+            cfg.contains(&token_file.to_string_lossy().to_string()),
+            "token path em {client}"
+        );
+        assert!(
+            !cfg.contains(token.trim()),
+            "token cru não pode estar no config"
+        );
         if *client == "codex" {
             assert!(cfg.contains("[mcp_servers.podstack]"), "TOML codex");
             assert!(cfg.contains("command = \"podstack\""));
@@ -217,18 +241,19 @@ fn install_uninstall_all_clients_with_permissions_and_idempotency() {
             let parsed: Value = serde_json::from_str(&cfg).expect("json opencode");
             assert_eq!(parsed["mcp"]["podstack"]["type"], "local");
             assert!(parsed["mcp"]["podstack"]["command"].is_array());
-            assert!(parsed["mcp"]["podstack"]["environment"]["PODSTACK_AGENT_TOKEN_FILE"].is_string());
+            assert!(
+                parsed["mcp"]["podstack"]["environment"]["PODSTACK_AGENT_TOKEN_FILE"].is_string()
+            );
         } else {
             let parsed: Value = serde_json::from_str(&cfg).expect("json mcpServers");
-            assert_eq!(
-                parsed["mcpServers"]["podstack"]["command"],
-                "podstack"
-            );
+            assert_eq!(parsed["mcpServers"]["podstack"]["command"], "podstack");
             assert_eq!(
                 parsed["mcpServers"]["podstack"]["args"],
                 serde_json::json!(["mcp", "serve", "--client", client])
             );
-            assert!(parsed["mcpServers"]["podstack"]["env"]["PODSTACK_AGENT_TOKEN_FILE"].is_string());
+            assert!(
+                parsed["mcpServers"]["podstack"]["env"]["PODSTACK_AGENT_TOKEN_FILE"].is_string()
+            );
         }
 
         // skill completa e permissões
@@ -238,7 +263,8 @@ fn install_uninstall_all_clients_with_permissions_and_idempotency() {
         // manifesto 0600 e registro correto
         let manifest_path = env.manifest();
         assert_eq!(mode(&manifest_path), 0o600);
-        let manifest: Value = serde_json::from_str(&fs::read_to_string(&manifest_path).unwrap()).unwrap();
+        let manifest: Value =
+            serde_json::from_str(&fs::read_to_string(&manifest_path).unwrap()).unwrap();
         let entries = manifest["installations"].as_array().unwrap();
         let entry = entries
             .iter()
@@ -256,7 +282,10 @@ fn install_uninstall_all_clients_with_permissions_and_idempotency() {
 
         // idempotência: segunda instalação mantém token e não duplica entries/blocos
         agent::install(client, false, false).expect("install 2");
-        assert_eq!(fs::read_to_string(&token_file).unwrap().trim(), token.trim());
+        assert_eq!(
+            fs::read_to_string(&token_file).unwrap().trim(),
+            token.trim()
+        );
         let cfg2 = fs::read_to_string(&cfg_path).unwrap();
         assert_eq!(cfg2, cfg, "config idempotente {client}");
         if *client == "codex" {
@@ -287,8 +316,14 @@ fn install_uninstall_all_clients_with_permissions_and_idempotency() {
         } else {
             String::new()
         };
-        assert!(!cfg_after.contains("\"podstack\""), "config limpo {client}: {cfg_after}");
-        assert!(!cfg_after.contains("[mcp_servers.podstack]"), "toml limpo {client}");
+        assert!(
+            !cfg_after.contains("\"podstack\""),
+            "config limpo {client}: {cfg_after}"
+        );
+        assert!(
+            !cfg_after.contains("[mcp_servers.podstack]"),
+            "toml limpo {client}"
+        );
         let manifest3: Value =
             serde_json::from_str(&fs::read_to_string(&manifest_path).unwrap()).unwrap();
         assert!(manifest3["installations"]
@@ -326,7 +361,11 @@ fn backup_preserves_existing_json_and_toml_and_uninstall_keeps_other_keys() {
         }
     });
     fs::create_dir_all(claude_cfg.parent().unwrap()).unwrap();
-    fs::write(&claude_cfg, serde_json::to_string_pretty(&original_json).unwrap()).unwrap();
+    fs::write(
+        &claude_cfg,
+        serde_json::to_string_pretty(&original_json).unwrap(),
+    )
+    .unwrap();
     agent::install("claude-code", false, false).expect("install claude");
     let backup = claude_cfg.with_extension("json.podstack.bak");
     assert!(backup.exists(), "backup JSON .podstack.bak ausente");
@@ -380,8 +419,12 @@ fn project_scope_uses_relative_paths_and_manifest_scope() {
     assert!(cfg.is_file());
     assert!(skill.is_file());
     let parsed: Value = serde_json::from_str(&fs::read_to_string(&cfg).unwrap()).unwrap();
-    assert_eq!(parsed["mcpServers"]["podstack"]["args"], serde_json::json!(["mcp", "serve", "--client", "pi"]));
-    let manifest: Value = serde_json::from_str(&fs::read_to_string(env.manifest()).unwrap()).unwrap();
+    assert_eq!(
+        parsed["mcpServers"]["podstack"]["args"],
+        serde_json::json!(["mcp", "serve", "--client", "pi"])
+    );
+    let manifest: Value =
+        serde_json::from_str(&fs::read_to_string(env.manifest()).unwrap()).unwrap();
     let entry = manifest["installations"]
         .as_array()
         .unwrap()
@@ -428,11 +471,19 @@ fn status_doctor_report_drift_and_status_command() {
 
     let doctor = agent::doctor_report();
     let checks = doctor["checks"].as_array().unwrap();
-    assert!(checks.iter().any(|c| c["name"] == "binary" && c["ok"] == true));
+    assert!(checks
+        .iter()
+        .any(|c| c["name"] == "binary" && c["ok"] == true));
     assert!(checks.iter().any(|c| c["name"] == "version"));
-    assert!(checks.iter().any(|c| c["name"] == "token_file" && c["ok"] == true));
-    assert!(checks.iter().any(|c| c["name"] == "config" && c["ok"] == true));
-    assert!(checks.iter().any(|c| c["name"] == "skill" && c["ok"] == true));
+    assert!(checks
+        .iter()
+        .any(|c| c["name"] == "token_file" && c["ok"] == true));
+    assert!(checks
+        .iter()
+        .any(|c| c["name"] == "config" && c["ok"] == true));
+    assert!(checks
+        .iter()
+        .any(|c| c["name"] == "skill" && c["ok"] == true));
     assert!(checks.iter().any(|c| c["name"] == "agent_socket"));
 
     // status()/doctor() humanos retornam Ok
@@ -480,7 +531,11 @@ fn status_doctor_report_drift_and_status_command() {
     let mut manifest: Value =
         serde_json::from_str(&fs::read_to_string(&manifest_path).unwrap()).unwrap();
     manifest["installations"][0]["skillVersion"] = serde_json::json!("0.0.1");
-    fs::write(&manifest_path, serde_json::to_string_pretty(&manifest).unwrap()).unwrap();
+    fs::write(
+        &manifest_path,
+        serde_json::to_string_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
     let report = agent::status_report();
     let claude = report["clients"]
         .as_array()
@@ -511,12 +566,11 @@ fn print_config_clients_and_unknown_client_error() {
     let cursor = agent::config_snippet("cursor").expect("cursor");
     assert!(cursor.contains("\"mcpServers\""));
     let unknown = agent::config_snippet("cliente-x").expect("fallback");
-    assert!(unknown.contains("\"claude-code\"") == false);
+    assert!(!unknown.contains("\"claude-code\""));
     assert!(unknown.contains("cliente-x"));
     assert!(agent::install("desconhecido", false, false).is_err());
     assert!(agent::uninstall("desconhecido", false).is_err());
 }
-
 
 #[test]
 fn project_uninstall_preserves_shared_user_token() {
@@ -535,7 +589,10 @@ fn project_uninstall_preserves_shared_user_token() {
 
     // remover o escopo projeto não pode revogar o token do escopo usuário
     agent::uninstall("pi", true).expect("uninstall project pi");
-    assert!(token_file.is_file(), "token do usuário removido pelo uninstall de projeto");
+    assert!(
+        token_file.is_file(),
+        "token do usuário removido pelo uninstall de projeto"
+    );
     let user_cfg = config_path(&env, "pi", false);
     let parsed: Value = serde_json::from_str(&fs::read_to_string(&user_cfg).unwrap()).unwrap();
     assert!(parsed["mcpServers"]["podstack"].is_object());
@@ -548,6 +605,9 @@ fn project_uninstall_preserves_shared_user_token() {
         .any(|e| e["client"] == "pi" && e["scope"] == "user"));
 
     agent::uninstall("pi", false).expect("uninstall user pi");
-    assert!(!token_file.exists(), "uninstall de usuário deve revogar o token");
+    assert!(
+        !token_file.exists(),
+        "uninstall de usuário deve revogar o token"
+    );
     std::env::set_current_dir(env.saved_cwd.clone()).unwrap();
 }

@@ -48,8 +48,8 @@ async fn main() -> ExitCode {
         config.control_socket = socket;
     }
     // `agent.mcp.enabled` (default false) controla a abertura do agent.sock.
-    let settings = Settings::load(&paths.config_file)
-        .unwrap_or_else(|_| Settings::defaults_for(&paths));
+    let settings =
+        Settings::load(&paths.config_file).unwrap_or_else(|_| Settings::defaults_for(&paths));
     let agent_enabled = settings.bool_value("agent.mcp.enabled").unwrap_or(false);
     config.agent_socket = agent_enabled.then(|| paths.agent_socket.clone());
     if args.no_agent {

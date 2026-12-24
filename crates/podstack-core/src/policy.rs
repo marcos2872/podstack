@@ -97,10 +97,7 @@ impl PolicyConfig {
             || lower.contains(".import")
             || lower.contains(".prune")
             || lower.contains(".push");
-        if files_related && !self.files_enabled {
-            return false;
-        }
-        true
+        !files_related || self.files_enabled
     }
 }
 

@@ -6,7 +6,7 @@ use podstack_mcp::server::McpServer;
 use serde_json::{json, Value};
 use std::os::unix::fs::PermissionsExt;
 
-fn resp_for<'a>(messages: &'a [Value], id: i64) -> &'a Value {
+fn resp_for(messages: &[Value], id: i64) -> &Value {
     messages
         .iter()
         .find(|m| m.get("id") == Some(&json!(id)))
@@ -24,12 +24,12 @@ async fn protocol_eras_discover_initialize_ping_and_errors() {
     let out = server.handle_line("[1,2]").await;
     assert_eq!(out[0]["error"]["code"], json!(-32600));
     // método ausente → -32600
-    let out = server
-        .handle_line(r#"{"jsonrpc":"2.0","id":1}"#)
-        .await;
+    let out = server.handle_line(r#"{"jsonrpc":"2.0","id":1}"#).await;
     assert_eq!(out[0]["error"]["code"], json!(-32600));
     // método desconhecido → -32601
-    let out = server.handle_line(r#"{"jsonrpc":"2.0","id":2,"method":"nope"}"#).await;
+    let out = server
+        .handle_line(r#"{"jsonrpc":"2.0","id":2,"method":"nope"}"#)
+        .await;
     assert_eq!(out[0]["error"]["code"], json!(-32601));
 
     // notificação não responde
@@ -46,7 +46,10 @@ async fn protocol_eras_discover_initialize_ping_and_errors() {
         .await;
     let result = &resp_for(&out, 3)["result"];
     assert_eq!(result["serverInfo"]["name"], json!("podstack"));
-    assert_eq!(result["serverInfo"]["version"], json!(env!("CARGO_PKG_VERSION")));
+    assert_eq!(
+        result["serverInfo"]["version"],
+        json!(env!("CARGO_PKG_VERSION"))
+    );
     assert_eq!(result["resultType"], json!("complete"));
     let versions = result["protocolVersions"].as_array().unwrap();
     assert!(versions.contains(&json!("2026-07-28")));
@@ -78,7 +81,9 @@ async fn protocol_eras_discover_initialize_ping_and_errors() {
     assert_eq!(result["serverInfo"]["name"], json!("podstack"));
 
     // ping
-    let out = server.handle_line(r#"{"jsonrpc":"2.0","id":5,"method":"ping"}"#).await;
+    let out = server
+        .handle_line(r#"{"jsonrpc":"2.0","id":5,"method":"ping"}"#)
+        .await;
     assert_eq!(resp_for(&out, 5)["result"]["resultType"], json!("complete"));
 }
 
@@ -131,9 +136,15 @@ async fn tools_call_validation_unknown_tool_and_stub_error() {
         .await;
     let result = &resp_for(&out, 3)["result"];
     assert_eq!(result["isError"], json!(true));
-    assert_eq!(result["structuredContent"]["code"], json!("PODSTACK_INVALID_PARAMS"));
+    assert_eq!(
+        result["structuredContent"]["code"],
+        json!("PODSTACK_INVALID_PARAMS")
+    );
     for key in ["code", "message", "detail", "remediation", "retryable"] {
-        assert!(result["structuredContent"].get(key).is_some(), "falta {key}");
+        assert!(
+            result["structuredContent"].get(key).is_some(),
+            "falta {key}"
+        );
     }
     assert_eq!(result["structuredContent"]["retryable"], json!(false));
     assert_eq!(result["content"][0]["type"], json!("text"));
@@ -146,7 +157,10 @@ async fn tools_call_validation_unknown_tool_and_stub_error() {
             r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"podstack_containers_remove","arguments":{"targets":"api"}}}"#,
         )
         .await;
-    assert_eq!(resp_for(&out, 4)["result"]["structuredContent"]["code"], json!("PODSTACK_INVALID_PARAMS"));
+    assert_eq!(
+        resp_for(&out, 4)["result"]["structuredContent"]["code"],
+        json!("PODSTACK_INVALID_PARAMS")
+    );
 
     // prune sem confirm
     let out = server
@@ -156,19 +170,39 @@ async fn tools_call_validation_unknown_tool_and_stub_error() {
         .await;
     assert_eq!(resp_for(&out, 5)["result"]["isError"], json!(true));
 
-    // argumentos válidos, CLI stub responde NOT_IMPLEMENTED → isError true
+    // argumentos válidos: CLI stub (NOT_IMPLEMENTED) ou engine/daemon ausente
+    // (ENGINE_UNAVAILABLE/DAEMON_UNAVAILABLE) → isError true com erro estável
     let out = server
         .handle_line(
             r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"podstack_containers_list","arguments":{"all":true}}}"#,
         )
         .await;
     let result = &resp_for(&out, 6)["result"];
-    assert_eq!(result["isError"], json!(true));
-    assert_eq!(result["structuredContent"]["code"], json!("PODSTACK_NOT_IMPLEMENTED"));
-    assert!(result["structuredContent"].get("remediation").is_some());
-    assert!(result["structuredContent"]["detail"].is_object() || result["structuredContent"]["detail"].is_null());
-    let text: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!(&text, &result["structuredContent"]);
+    if result["isError"] == json!(true) {
+        let code = result["structuredContent"]["code"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(
+            matches!(
+                code,
+                "PODSTACK_NOT_IMPLEMENTED"
+                    | "PODSTACK_ENGINE_UNAVAILABLE"
+                    | "PODSTACK_DAEMON_UNAVAILABLE"
+            ),
+            "código de erro inesperado: {code}"
+        );
+        assert!(result["structuredContent"].get("remediation").is_some());
+        assert!(
+            result["structuredContent"]["detail"].is_object()
+                || result["structuredContent"]["detail"].is_null()
+        );
+        let text: Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(&text, &result["structuredContent"]);
+    } else {
+        // Se um daemon real responder, o envelope de sucesso continua válido.
+        assert_eq!(result["structuredContent"]["ok"], json!(true));
+    }
 
     // arguments ausente equivale a {} (status não precisa de args, mas stub falha)
     let out = server
@@ -212,7 +246,10 @@ printf '{"api":1,"ok":true,"data":{"cap":"%s","leak":"%s","noInput":"%s","output
     let prev_socket = std::env::var_os("PODSTACK_SOCKET");
     std::env::set_var("PODSTACK_MCP_BIN", &script);
     std::env::set_var("PODSTACK_SENTINEL", "LEAK_SHOULD_NOT_PASS");
-    std::env::set_var("PODSTACK_AGENT_TOKEN_FILE", dir.path().join("nao-existe.token"));
+    std::env::set_var(
+        "PODSTACK_AGENT_TOKEN_FILE",
+        dir.path().join("nao-existe.token"),
+    );
     std::env::set_var("PODSTACK_SOCKET", dir.path().join("nao-existe.sock"));
 
     let mut server = McpServer::new("test", Some("subprocess"));

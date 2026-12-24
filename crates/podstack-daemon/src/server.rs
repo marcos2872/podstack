@@ -579,8 +579,14 @@ async fn handle_agent_request(
                     target.to_string()
                 };
                 let summary = format!("{tool} ({capability_id}) em {target_text}");
-                let wait =
-                    runtime.request_approval(&identity, capability_id, tool, risk, &params, summary);
+                let wait = runtime.request_approval(
+                    &identity,
+                    capability_id,
+                    tool,
+                    risk,
+                    &params,
+                    summary,
+                );
                 let wait_id = wait.id().to_string();
                 let timeout = runtime.approval_timeout();
                 match wait.wait(timeout).await {

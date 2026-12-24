@@ -80,7 +80,7 @@ impl RpcService for BuiltinService {
                         "mode": "rootless",
                         "socket": self.engine_socket,
                         "reachable": false,
-                        "note": "engine stub: backend Libpod a implementar",
+                        "note": "alcance do engine não é sondado por system.status; use o doctor",
                     },
                     "agent": {
                         "policy": "trusted",

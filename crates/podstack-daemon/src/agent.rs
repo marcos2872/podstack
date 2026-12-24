@@ -217,7 +217,8 @@ impl AgentRuntime {
         let audit_path = paths.audit_file();
         let audit = AuditLog::open(&audit_path).unwrap_or_else(|_| {
             // Fallback em memória não é possível; usa um caminho temporário.
-            let fallback = std::env::temp_dir().join(format!("podstack-audit-{}.jsonl", std::process::id()));
+            let fallback =
+                std::env::temp_dir().join(format!("podstack-audit-{}.jsonl", std::process::id()));
             AuditLog::open(fallback).expect("abrir auditoria temporária")
         });
         let operations = OperationStore::open(paths.operations_file())
@@ -250,16 +251,30 @@ impl AgentRuntime {
         let allow_tools = settings
             .get("agent.allowTools")
             .and_then(Value::as_array)
-            .map(|items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
             .unwrap_or_default();
         let deny_tools = settings
             .get("agent.denyTools")
             .and_then(Value::as_array)
-            .map(|items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
             .unwrap_or_default();
         PolicyConfig {
             mode: settings.policy_mode(),
-            trust_destructive: settings.bool_value("agent.trustDestructive").unwrap_or(false),
+            trust_destructive: settings
+                .bool_value("agent.trustDestructive")
+                .unwrap_or(false),
             exec_enabled: settings.bool_value("agent.exec.enabled").unwrap_or(true),
             files_enabled: settings.bool_value("agent.files.enabled").unwrap_or(true),
             allow_rootful: settings.bool_value("agent.allowRootful").unwrap_or(false),
@@ -404,16 +419,19 @@ impl AgentRuntime {
     }
 
     /// Verifica se há aprovação de sessão válida para `(client, cap, args)`.
-    pub fn has_session_approval(&self, client_id: &str, capability: &str, hash: &str) -> Option<String> {
+    pub fn has_session_approval(
+        &self,
+        client_id: &str,
+        capability: &str,
+        hash: &str,
+    ) -> Option<String> {
         let mut state = self.approvals.lock().ok()?;
         let now = Instant::now();
         state.sessions.retain(|s| s.expires_instant > now);
         state
             .sessions
             .iter()
-            .find(|s| {
-                s.client_id == client_id && s.capability == capability && s.args_hash == hash
-            })
+            .find(|s| s.client_id == client_id && s.capability == capability && s.args_hash == hash)
             .map(|s| s.approval_id.clone())
     }
 
@@ -562,7 +580,9 @@ impl AgentRuntime {
     pub fn ops_get(&self, id: &str) -> Result<Value, RpcError> {
         let store = self.operations.lock().expect("trava de operações");
         let Some(op) = store.get(id) else {
-            return Err(RpcError::not_found(format!("operação '{id}' não encontrada")));
+            return Err(RpcError::not_found(format!(
+                "operação '{id}' não encontrada"
+            )));
         };
         Ok(serde_json::to_value(op).unwrap_or(Value::Null))
     }
@@ -590,7 +610,9 @@ impl AgentRuntime {
                             == Some(wanted)
                     })
                     .unwrap_or(true);
-                let cap_ok = capability.map(|wanted| op.capability == wanted).unwrap_or(true);
+                let cap_ok = capability
+                    .map(|wanted| op.capability == wanted)
+                    .unwrap_or(true);
                 state_ok && cap_ok
             })
             .map(|op| serde_json::to_value(op).unwrap_or(Value::Null))
@@ -634,7 +656,10 @@ pub fn classify_method(method: &str) -> Option<(RiskClass, &'static str, &'stati
         return Some((cap.risk, cap.id, cap.tool));
     }
     match method {
-        "system.hello" | "system.capabilities" | "operations.create" | "agent.status"
+        "system.hello"
+        | "system.capabilities"
+        | "operations.create"
+        | "agent.status"
         | "agent.policy.get" => Some((RiskClass::Read, "internal", "internal")),
         _ => None,
     }

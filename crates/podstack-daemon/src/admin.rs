@@ -6,7 +6,7 @@
 use crate::agent::AgentRuntime;
 use podstack_core::audit::AuditLog;
 use podstack_core::policy::ApprovalDecision;
-use podstack_protocol::{codes, CallContext, RpcError, RpcService};
+use podstack_protocol::{CallContext, RpcError, RpcService};
 use serde_json::{json, Value};
 use std::future::Future;
 use std::io::Write;
@@ -129,10 +129,7 @@ fn export_entries(entries: &[Value], format: &str) -> Result<(String, &'static s
                     .get("target")
                     .map(Value::to_string)
                     .unwrap_or_default();
-                let args = entry
-                    .get("args")
-                    .map(Value::to_string)
-                    .unwrap_or_default();
+                let args = entry.get("args").map(Value::to_string).unwrap_or_default();
                 let result = entry
                     .get("result")
                     .map(Value::to_string)
@@ -169,8 +166,9 @@ fn export_entries(entries: &[Value], format: &str) -> Result<(String, &'static s
 fn write_export_0600(path: &Path, contents: &str) -> Result<(), RpcError> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() && !parent.exists() {
-            std::fs::create_dir_all(parent)
-                .map_err(|err| RpcError::internal(format!("criar diretório de exportação: {err}")))?;
+            std::fs::create_dir_all(parent).map_err(|err| {
+                RpcError::internal(format!("criar diretório de exportação: {err}"))
+            })?;
             let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
         }
     }
@@ -207,9 +205,7 @@ impl RpcService for AgentAdminService {
             let result: Result<Value, RpcError> = match method {
                 "agent.hello" => (|| {
                     let Some(token) = params.get("token").and_then(Value::as_str) else {
-                        return Err(RpcError::permission_denied(
-                            "token de cliente ausente",
-                        ));
+                        return Err(RpcError::permission_denied("token de cliente ausente"));
                     };
                     match runtime.authenticate(token) {
                         Some(client_id) => Ok(json!({
@@ -293,8 +289,7 @@ impl RpcService for AgentAdminService {
                                 }
                             }
                             if let Some(decision) = decision_filter {
-                                if entry.get("decision").and_then(Value::as_str) != Some(decision)
-                                {
+                                if entry.get("decision").and_then(Value::as_str) != Some(decision) {
                                     return false;
                                 }
                             }
@@ -399,7 +394,10 @@ impl RpcService for OperationsService {
                         .get("capability")
                         .and_then(Value::as_str)
                         .unwrap_or("unknown");
-                    let state = params.get("state").and_then(Value::as_str).unwrap_or("queued");
+                    let state = params
+                        .get("state")
+                        .and_then(Value::as_str)
+                        .unwrap_or("queued");
                     runtime.ops_create(capability, state)
                 }
                 "operations.get" => {
@@ -429,13 +427,7 @@ impl RpcService for OperationsService {
                 }
                 _ => return None,
             };
-            Some(result.map_err(|err| {
-                if err.code == codes::PODSTACK_NOT_FOUND {
-                    err
-                } else {
-                    err
-                }
-            }))
+            Some(result)
         })
     }
 

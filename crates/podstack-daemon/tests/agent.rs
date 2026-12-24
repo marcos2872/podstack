@@ -31,7 +31,9 @@ impl Running {
     }
 
     async fn control(&self) -> RpcClient {
-        RpcClient::connect(&self.control).await.expect("connect control")
+        RpcClient::connect(&self.control)
+            .await
+            .expect("connect control")
     }
 
     async fn agent_client(&self) -> RpcClient {
@@ -128,6 +130,23 @@ fn assert_err_code(err: &RpcError, expected: &str) {
     assert_eq!(err.error_code(), expected, "erro inesperado: {err:?}");
 }
 
+/// Aceita sucesso ou os erros de domínio esperados quando engine/machines/CLI
+/// não têm backend real no ambiente hermético (stub ou socket ausente).
+fn assert_allowed_result(result: Result<Value, RpcError>, context: &str) {
+    const ALLOWED: &[&str] = &[
+        "PODSTACK_NOT_IMPLEMENTED",
+        "PODSTACK_ENGINE_UNAVAILABLE",
+        "PODSTACK_DAEMON_UNAVAILABLE",
+    ];
+    if let Err(err) = result {
+        let code = err.error_code();
+        assert!(
+            ALLOWED.contains(&code),
+            "{context}: erro de domínio inesperado: {err:?}"
+        );
+    }
+}
+
 async fn wait_for_pending(control: &mut RpcClient) -> Value {
     for _ in 0..100 {
         let list = control
@@ -181,12 +200,11 @@ async fn agent_hello_token_and_socket_isolation() {
         .starts_with("sha256:"));
     assert_eq!(hello["expiresAt"], Value::Null);
 
-    // leitura permitida chega ao serviço stub
-    let list_err = raw_agent
+    // leitura permitida chega ao serviço (stub ou engine indisponível no ambiente hermético)
+    let list_result = raw_agent
         .call("containers.list", json!({"all": true}))
-        .await
-        .expect_err("stub");
-    assert_err_code(&list_err, "PODSTACK_NOT_IMPLEMENTED");
+        .await;
+    assert_allowed_result(list_result, "containers.list autenticado");
 
     // agente não tem acesso a auditoria/aprovações/agent.admin
     let audit_denied = raw_agent
@@ -195,7 +213,10 @@ async fn agent_hello_token_and_socket_isolation() {
         .expect_err("audit negado");
     assert_err_code(&audit_denied, "PODSTACK_PERMISSION_DENIED");
     let approve_denied = raw_agent
-        .call("agent.approvals.decide", json!({"id": "x", "decision": "deny"}))
+        .call(
+            "agent.approvals.decide",
+            json!({"id": "x", "decision": "deny"}),
+        )
         .await
         .expect_err("approvals.decide negado");
     assert_err_code(&approve_denied, "PODSTACK_PERMISSION_DENIED");
@@ -221,11 +242,8 @@ async fn agent_hello_token_and_socket_isolation() {
     assert_eq!(agent_policy["auditRetentionDays"], json!(30));
     assert_eq!(agent_policy["execEnabled"], json!(true));
     assert_eq!(agent_policy["filesEnabled"], json!(true));
-    let control_list = control
-        .call("containers.list", json!({}))
-        .await
-        .expect_err("stub no control");
-    assert_err_code(&control_list, "PODSTACK_NOT_IMPLEMENTED");
+    let control_list = control.call("containers.list", json!({})).await;
+    assert_allowed_result(control_list, "containers.list no control.sock");
 
     // auditoria registrou o call de leitura e o negado, com redaction
     let audit_path = running.audit_file.clone();
@@ -234,7 +252,11 @@ async fn agent_hello_token_and_socket_isolation() {
     assert!(log_text.contains("\"tool\":\"agent.hello\""));
     assert!(log_text.contains("\"decision\":\"auto-allow\""));
     assert!(!log_text.contains("tok_test_secret_123"));
-    let mode = std::fs::metadata(&audit_path).expect("meta").permissions().mode() & 0o777;
+    let mode = std::fs::metadata(&audit_path)
+        .expect("meta")
+        .permissions()
+        .mode()
+        & 0o777;
     assert_eq!(mode, 0o600);
 
     let verify = control
@@ -277,8 +299,7 @@ async fn destructive_approval_flow_session_deny_and_redaction() {
         .expect("decide allow-once");
     assert_eq!(decide["id"], json!(approval_id));
     let result = call.await.expect("join");
-    let err = result.expect_err("stub");
-    assert_err_code(&err, "PODSTACK_NOT_IMPLEMENTED");
+    assert_allowed_result(result, "containers.remove após allow-once");
 
     // 2) sessão: segunda chamada com mesmos args → approval, decide allow-session;
     // terceira chamada igual não pede aprovação
@@ -300,12 +321,11 @@ async fn destructive_approval_flow_session_deny_and_redaction() {
         )
         .await
         .expect("allow-session");
-    assert_err_code(&call2.await.unwrap().unwrap_err(), "PODSTACK_NOT_IMPLEMENTED");
+    assert_allowed_result(call2.await.unwrap(), "containers.remove após allow-session");
     let third = agent
         .call("containers.remove", json!({"id": "api", "force": true}))
-        .await
-        .expect_err("stub");
-    assert_err_code(&third, "PODSTACK_NOT_IMPLEMENTED");
+        .await;
+    assert_allowed_result(third, "containers.remove com sessão aprovada");
 
     // 3) args diferentes → pede de novo; usuário nega → CONSENT_REQUIRED
     let call3 = {
@@ -344,7 +364,7 @@ async fn destructive_approval_flow_session_deny_and_redaction() {
     assert!(audit.contains("\"decision\":\"approved-once\""));
     assert!(audit.contains("\"decision\":\"approved-session\""));
     assert!(audit.contains("\"decision\":\"denied-user\""));
-    assert!(audit.contains("hunter2") == false);
+    assert!(!audit.contains("hunter2"));
     let query = control
         .call(
             "audit.query",
@@ -353,7 +373,7 @@ async fn destructive_approval_flow_session_deny_and_redaction() {
         .await
         .expect("audit.query");
     assert!(query["total"].as_u64().unwrap_or(0) >= 1);
-    assert_eq!(query["items"][0]["approvalId"].as_str().unwrap().is_empty(), false);
+    assert!(!query["items"][0]["approvalId"].as_str().unwrap().is_empty());
     drop(agent);
     running.stop().await;
 }
@@ -389,11 +409,8 @@ async fn policy_matrix_readonly_trusted_class4_and_gates() {
     )
     .await;
     let mut agent = running.agent_client().await;
-    let read = agent
-        .call("containers.list", json!({}))
-        .await
-        .expect_err("stub");
-    assert_err_code(&read, "PODSTACK_NOT_IMPLEMENTED");
+    let read = agent.call("containers.list", json!({})).await;
+    assert_allowed_result(read, "containers.list em read-only");
     let mutate = agent
         .call("containers.start", json!({"id": "api"}))
         .await
@@ -409,19 +426,14 @@ async fn policy_matrix_readonly_trusted_class4_and_gates() {
     // trustDestructive=true auto-aprova classe 2
     let running = start(
         |_, settings| {
-            settings
-                .set("agent.trustDestructive", json!(true))
-                .unwrap();
+            settings.set("agent.trustDestructive", json!(true)).unwrap();
         },
         Some(Duration::from_millis(80)),
     )
     .await;
     let mut agent = running.agent_client().await;
-    let err = agent
-        .call("containers.remove", json!({"id": "api"}))
-        .await
-        .expect_err("stub");
-    assert_err_code(&err, "PODSTACK_NOT_IMPLEMENTED");
+    let result = agent.call("containers.remove", json!({"id": "api"})).await;
+    assert_allowed_result(result, "containers.remove com trustDestructive");
     let audit = std::fs::read_to_string(&running.audit_file).expect("audit");
     assert!(audit.contains("\"decision\":\"auto-allow\""));
     running.stop().await;
@@ -434,14 +446,17 @@ async fn policy_matrix_readonly_trusted_class4_and_gates() {
         ("updates.check", json!({})),
         ("helper.BindPorts", json!({"ports": [80]})),
         ("system.report", json!({})),
-        ("settings.set", json!({"key": "agent.policy", "value": "trusted"})),
-        ("settings.set", json!({"key": "engine.mode", "value": "rootful"})),
+        (
+            "settings.set",
+            json!({"key": "agent.policy", "value": "trusted"}),
+        ),
+        (
+            "settings.set",
+            json!({"key": "engine.mode", "value": "rootful"}),
+        ),
         ("audit.query", json!({})),
     ] {
-        let err = agent
-            .call(method, params)
-            .await
-            .expect_err("deve negar");
+        let err = agent.call(method, params).await.expect_err("deve negar");
         assert_err_code(&err, "PODSTACK_PERMISSION_DENIED");
     }
     running.stop().await;
@@ -457,13 +472,12 @@ async fn policy_matrix_readonly_trusted_class4_and_gates() {
     )
     .await;
     let mut agent = running.agent_client().await;
-    for method in [
-        "machines.exec",
-        "containers.files.list",
-        "containers.start",
-    ] {
+    for method in ["machines.exec", "containers.files.list", "containers.start"] {
         let err = agent
-            .call(method, json!({"id": "x", "command": ["id"], "path": "/tmp"}))
+            .call(
+                method,
+                json!({"id": "x", "command": ["id"], "path": "/tmp"}),
+            )
             .await
             .expect_err("gate/rootful");
         assert_err_code(&err, "PODSTACK_PERMISSION_DENIED");
@@ -481,9 +495,7 @@ async fn audit_query_export_verify_tamper_and_operations_rpc() {
     let _ = agent
         .call("containers.list", json!({"all": true, "filter": "web"}))
         .await;
-    let _ = agent
-        .call("containers.remove", json!({"id": "api"}))
-        .await;
+    let _ = agent.call("containers.remove", json!({"id": "api"})).await;
     drop(agent);
 
     // query com filtro e paginação
