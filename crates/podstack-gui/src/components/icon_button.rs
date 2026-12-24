@@ -5,7 +5,7 @@ use crate::components::button::ButtonVariant;
 use crate::theme::tokens::{self, radius, size};
 use crate::theme::Theme;
 use gpui::prelude::*;
-use gpui::{div, px, Div, ElementId, Rgba, SharedString, Stateful};
+use gpui::{div, px, Div, ElementId, SharedString, Stateful};
 
 pub fn icon_button(
     theme: &Theme,

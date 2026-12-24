@@ -4,7 +4,7 @@
 use crate::theme::tokens::{self, radius};
 use crate::theme::Theme;
 use gpui::prelude::*;
-use gpui::{div, px, App, Context, InteractiveElement, IntoElement, Render, SharedString, Window};
+use gpui::{div, px, Context, IntoElement, Render, SharedString, Window};
 
 pub struct TooltipView {
     text: SharedString,

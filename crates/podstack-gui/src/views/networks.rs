@@ -6,8 +6,9 @@ use crate::app::{AppModel, ConfirmAction, ContextMenuTarget, DialogState, MenuKi
 use crate::backend::backend::ResourceKind;
 use crate::backend::view_models::NetworkVm;
 use crate::components::badge::{badge, BadgeKind};
-use crate::components::button::{button, icon_button, ButtonSize, ButtonVariant};
+use crate::components::button::{button, ButtonSize, ButtonVariant};
 use crate::components::empty_state::{empty_state, empty_state_compact};
+use crate::components::icon_button::icon_button;
 use crate::components::key_value::key_value_row;
 use crate::components::segmented::{segment, segmented_bar};
 use crate::components::skeleton::skeleton_table;
@@ -266,7 +267,7 @@ impl AppModel {
                         "{}, {}, {}, {}",
                         network.name, network.driver, subnet, containers
                     ))
-                    .on_click(cx.listener(move |this, ev, _, cx| {
+                    .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
                         let mods = ev.modifiers();
                         let index = ids_for_click
                             .iter()
@@ -283,7 +284,7 @@ impl AppModel {
                     }))
                     .on_mouse_down(
                         MouseButton::Right,
-                        cx.listener(move |this, ev, _, cx| {
+                        cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
                             this.network_sel.right_click(&ctx_id, idx);
                             this.open_context_menu(
                                 ContextMenuTarget::Network(ctx_id.clone()),
@@ -452,12 +453,14 @@ impl AppModel {
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let net = remove_net.clone();
+                        let in_use = net.in_use();
+                        let containers = net.containers.len();
                         this.open_confirm(
                             ConfirmAction::RemoveNetwork {
                                 id: net.id,
                                 name: net.name,
-                                in_use: net.in_use(),
-                                containers: net.containers.len(),
+                                in_use,
+                                containers,
                             },
                             cx,
                         );

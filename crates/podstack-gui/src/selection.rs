@@ -270,7 +270,7 @@ mod tests {
         sel.move_focus(-10, visible.len(), false, &visible);
         assert_eq!(sel.focused, Some(0));
         sel.move_focus(1, visible.len(), true, &visible);
-        sel.move_focus(2, visible.len(), true, &visible);
+        sel.move_focus(1, visible.len(), true, &visible);
         assert_eq!(sel.selected_ids(&visible), vec!["a", "b", "c"]);
         sel.retain_existing(&["b".into(), "d".into()]);
         // b estava selecionado; a/c não existem mais

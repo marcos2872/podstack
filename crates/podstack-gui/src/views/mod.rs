@@ -19,7 +19,7 @@ pub mod volumes;
 use crate::app::{engine_summary, AppModel, DaemonStatus, Route};
 use crate::components::banner::{banner, BannerKind};
 use crate::components::button::{button, ButtonSize, ButtonVariant};
-use crate::components::toast::{toast_card, ToastKind};
+use crate::components::toast::toast_card;
 use crate::patterns::announcer::render_announcer;
 use crate::patterns::app_shell::{content_area, main_column, shell_root, status_bar};
 use crate::theme::tokens::{self, radius, size, UI_FONT};

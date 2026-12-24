@@ -39,7 +39,7 @@ pub fn skeleton_row(theme: &Theme, id: impl Into<ElementId>, widths: &[f32]) -> 
         .border_b_1()
         .border_color(theme.palette.border_subtle);
     for (idx, width) in widths.iter().enumerate() {
-        row = row.child(skeleton_bar(theme, (id.clone(), idx), *width, 10.0));
+        row = row.child(skeleton_bar(theme, format!("{id}-{idx}"), *width, 10.0));
     }
     row.into_any_element()
 }
@@ -47,7 +47,7 @@ pub fn skeleton_row(theme: &Theme, id: impl Into<ElementId>, widths: &[f32]) -> 
 /// Bloco de 6 linhas esqueleto.
 pub fn skeleton_table(theme: &Theme, id: &'static str, widths: &[f32]) -> AnyElement {
     let mut col = div().flex().flex_col().w_full().aria_busy_placeholder();
-    for idx in 0..6 {
+    for idx in 0..6usize {
         col = col.child(skeleton_row(theme, (id, idx), widths));
     }
     col.into_any_element()

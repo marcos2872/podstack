@@ -193,7 +193,7 @@ impl AppModel {
             .flex_col()
             .items_center()
             .pt(px(80.0))
-            .bg(p.scrim())
+            .bg(theme.scrim())
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {

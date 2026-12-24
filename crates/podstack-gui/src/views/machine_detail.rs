@@ -765,29 +765,34 @@ impl AppModel {
             let focus = focus.clone();
             move |_, window, cx| window.focus(&focus, cx)
         })
-        .on_key_down(cx.listener(move |this, event, _window, cx| {
-            let key = event.keystroke.key.as_str();
-            if key == "escape" {
-                cx.stop_propagation();
-                cx.notify();
-                return;
-            }
-            match crate::components::input::handle_text_key(event, &mut this.machine_files_path, cx)
-            {
-                crate::components::input::TextKeyOutcome::Edited => cx.notify(),
-                crate::components::input::TextKeyOutcome::Submit => {
-                    let path = this.machine_files_path.clone();
-                    this.inflight.remove(&ResourceKind::Files);
-                    this.request(crate::backend::BackendCommand::MachineFiles {
-                        id: id_owned.clone(),
-                        path,
-                    });
+        .on_key_down(
+            cx.listener(move |this, event: &gpui::KeyDownEvent, _window, cx| {
+                let key = event.keystroke.key.as_str();
+                if key == "escape" {
+                    cx.stop_propagation();
                     cx.notify();
+                    return;
                 }
-                crate::components::input::TextKeyOutcome::Cancel => cx.notify(),
-                crate::components::input::TextKeyOutcome::Ignored => {}
-            }
-        }));
+                match crate::components::input::handle_text_key(
+                    event,
+                    &mut this.machine_files_path,
+                    cx,
+                ) {
+                    crate::components::input::TextKeyOutcome::Edited => cx.notify(),
+                    crate::components::input::TextKeyOutcome::Submit => {
+                        let path = this.machine_files_path.clone();
+                        this.inflight.remove(&ResourceKind::Files);
+                        this.request(crate::backend::BackendCommand::MachineFiles {
+                            id: id_owned.clone(),
+                            path,
+                        });
+                        cx.notify();
+                    }
+                    crate::components::input::TextKeyOutcome::Cancel => cx.notify(),
+                    crate::components::input::TextKeyOutcome::Ignored => {}
+                }
+            }),
+        );
         let id_refresh = machine_id.to_string();
         div()
             .flex()

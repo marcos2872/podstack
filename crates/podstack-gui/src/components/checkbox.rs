@@ -4,7 +4,7 @@
 use crate::theme::tokens::{self, radius, size};
 use crate::theme::Theme;
 use gpui::prelude::*;
-use gpui::{div, px, ElementId, SharedString, Stateful, Toggled};
+use gpui::{div, px, Div, ElementId, SharedString, Stateful, Toggled};
 
 pub fn checkbox(
     theme: &Theme,

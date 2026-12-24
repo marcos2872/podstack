@@ -61,7 +61,7 @@ pub fn audit_row(
     selected: bool,
     now: chrono::DateTime<chrono::Utc>,
     on_select: ClickCb,
-) -> Div {
+) -> gpui::Stateful<Div> {
     let p = theme.palette;
     let hover = p.bg_hover;
     div()

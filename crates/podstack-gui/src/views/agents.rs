@@ -4,11 +4,11 @@
 
 use crate::app::{AgentsTab, AppModel, MenuKind, Route};
 use crate::backend::backend::ResourceKind;
-use crate::backend::view_models::{AuditEventVm, SettingsCategory};
+use crate::backend::view_models::SettingsCategory;
 use crate::backend::BackendCommand;
 use crate::components::button::{button, ButtonSize, ButtonVariant};
 use crate::components::empty_state::{empty_state, empty_state_compact};
-use crate::components::key_value::{key_value_row, key_value_wrap};
+use crate::components::key_value::key_value_row;
 use crate::components::segmented::{segment, segmented_bar};
 use crate::components::skeleton::skeleton_table;
 use crate::components::tabs::{tab, tab_bar};
@@ -37,7 +37,6 @@ impl AppModel {
     ) -> AnyElement {
         let p = theme.palette;
         let wide = window.viewport_size().width.as_f32() >= tokens::size::COMPACT_BREAKPOINT;
-        let pending_count = self.approvals.len();
         let connections_count = self.connections.len();
         let configure = button(
             theme,
@@ -123,7 +122,7 @@ impl AppModel {
             );
         }
 
-        let mut tabs = tab_bar(theme)
+        let tabs = tab_bar(theme)
             .child(
                 tab(
                     theme,
@@ -184,7 +183,7 @@ impl AppModel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = theme.palette;
-        let mut bar = toolbar(theme)
+        let bar = toolbar(theme)
             .child(
                 div()
                     .text_color(p.text_secondary)

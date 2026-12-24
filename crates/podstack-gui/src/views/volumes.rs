@@ -4,8 +4,9 @@
 use crate::app::{AppModel, ConfirmAction, ContextMenuTarget, DialogState, MenuKind};
 use crate::backend::backend::ResourceKind;
 use crate::backend::view_models::VolumeVm;
-use crate::components::button::{button, icon_button, ButtonSize, ButtonVariant};
+use crate::components::button::{button, ButtonSize, ButtonVariant};
 use crate::components::empty_state::{empty_state, empty_state_compact};
+use crate::components::icon_button::icon_button;
 use crate::components::key_value::key_value_row;
 use crate::components::segmented::{segment, segmented_bar};
 use crate::components::skeleton::skeleton_table;
@@ -260,6 +261,7 @@ impl AppModel {
                             count = volume.containers.len(),
                             names = volume.containers.join(", ")
                         )
+                        .to_string()
                     };
                     let size = volume
                         .size_bytes
@@ -275,7 +277,7 @@ impl AppModel {
                         true,
                     )
                     .aria_label(format!("{}, {}, {}", name, volume.driver, size))
-                    .on_click(cx.listener(move |this, ev, _, cx| {
+                    .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
                         let mods = ev.modifiers();
                         let index = ids_for_click
                             .iter()
@@ -292,7 +294,7 @@ impl AppModel {
                     }))
                     .on_mouse_down(
                         MouseButton::Right,
-                        cx.listener(move |this, ev, _, cx| {
+                        cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
                             this.volume_sel.right_click(&ctx_name, idx);
                             this.open_context_menu(
                                 ContextMenuTarget::Volume(ctx_name.clone()),

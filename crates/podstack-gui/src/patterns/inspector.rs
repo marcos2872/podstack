@@ -42,7 +42,7 @@ pub fn inspector_header(theme: &Theme) -> Div {
         .border_color(p.border_subtle)
 }
 
-pub fn inspector_body(theme: &Theme) -> Stateful<Div> {
+pub fn inspector_body(_theme: &Theme) -> Stateful<Div> {
     div()
         .id("inspector-body")
         .flex()

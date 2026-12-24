@@ -4,7 +4,7 @@
 
 use crate::app::AppModel;
 use crate::components::badge::{badge, BadgeKind};
-use crate::components::button::{button, dialog_button, ButtonVariant};
+use crate::components::button::{dialog_button, ButtonVariant};
 use crate::components::dialog::{dialog_body, dialog_card, dialog_footer, dialog_header, scrim};
 use crate::format::{format_countdown, format_decimal};
 use crate::patterns::app_shell::divider_v;
