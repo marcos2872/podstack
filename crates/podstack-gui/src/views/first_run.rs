@@ -8,7 +8,7 @@ use crate::components::key_value::key_value_row;
 use crate::theme::tokens::{self, size, UI_FONT};
 use crate::theme::Theme;
 use gpui::prelude::*;
-use gpui::{div, px, AnyElement, Context, IntoElement, MouseButton, Window};
+use gpui::{div, px, AnyElement, Context, IntoElement, MouseButton};
 use rust_i18n::t;
 
 impl AppModel {

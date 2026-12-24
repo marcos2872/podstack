@@ -13,7 +13,6 @@ use crate::components::menu::{menu_item, menu_panel, menu_separator};
 use crate::components::progress::progress_bar;
 use crate::theme::tokens::{self, size, UI_FONT};
 use crate::theme::Theme;
-use crate::validation::{parse_port_mapping, validate_image_ref};
 use gpui::prelude::*;
 use gpui::{div, px, AnyElement, Context, IntoElement, MouseButton, SharedString, Window};
 use rust_i18n::t;
@@ -43,7 +42,7 @@ impl AppModel {
         };
         let form_focus = self.form_focus.clone();
         let mut body = dialog_body(theme);
-        let mut width = size::DIALOG_SM;
+        let width: f32;
         let mut can_submit = true;
 
         macro_rules! field {
@@ -67,9 +66,11 @@ impl AppModel {
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                     window.focus(&focus_click, cx)
                 })
-                .on_key_down($cx.listener(move |this, event, window, cx| {
-                    this.on_dialog_key(idx, event, window, cx);
-                }))
+                .on_key_down($cx.listener(
+                    move |this, event: &gpui::KeyDownEvent, window, cx| {
+                        this.on_dialog_key(idx, event, window, cx);
+                    },
+                ))
             }};
         }
 
@@ -94,7 +95,7 @@ impl AppModel {
                     theme,
                     &t!("Imagem"),
                     err_text(0).as_deref(),
-                    Some(t!("Obrigatória, ex.: nginx:1.27").as_str()),
+                    Some(t!("Obrigatória, ex.: nginx:1.27").to_string().as_str()),
                     field!(cx, 0, &form.image, "nginx:1.27", true, err_field == 0),
                     None,
                 ));
@@ -102,7 +103,7 @@ impl AppModel {
                     theme,
                     &t!("Nome"),
                     err_text(1).as_deref(),
-                    Some(t!("Opcional, RFC 1123").as_str()),
+                    Some(t!("Opcional, RFC 1123").to_string().as_str()),
                     field!(cx, 1, &form.name, "api", false, err_field == 1),
                     None,
                 ));
@@ -110,7 +111,11 @@ impl AppModel {
                     theme,
                     &t!("Portas"),
                     err_text(2).as_deref(),
-                    Some(t!("host:container, separadas por vírgula").as_str()),
+                    Some(
+                        t!("host:container, separadas por vírgula")
+                            .to_string()
+                            .as_str(),
+                    ),
                     field!(cx, 2, &form.ports, "8080:80", true, err_field == 2),
                     None,
                 ));
@@ -118,7 +123,11 @@ impl AppModel {
                     theme,
                     &t!("Volumes"),
                     err_text(3).as_deref(),
-                    Some(t!("origem:destino[:ro], separados por vírgula").as_str()),
+                    Some(
+                        t!("origem:destino[:ro], separados por vírgula")
+                            .to_string()
+                            .as_str(),
+                    ),
                     field!(cx, 3, &form.volumes, "data:/data", true, err_field == 3),
                     None,
                 ));
@@ -126,7 +135,11 @@ impl AppModel {
                     theme,
                     &t!("Variáveis"),
                     err_text(4).as_deref(),
-                    Some(t!("CHAVE=valor, separadas por vírgula").as_str()),
+                    Some(
+                        t!("CHAVE=valor, separadas por vírgula")
+                            .to_string()
+                            .as_str(),
+                    ),
                     field!(cx, 4, &form.env, "PORT=8080", true, err_field == 4),
                     None,
                 ));
@@ -186,7 +199,11 @@ impl AppModel {
                         theme,
                         &t!("Política de reinício"),
                         err_text(8).as_deref(),
-                        Some(t!("no, on-failure, always, unless-stopped").as_str()),
+                        Some(
+                            t!("no, on-failure, always, unless-stopped")
+                                .to_string()
+                                .as_str(),
+                        ),
                         field!(
                             cx,
                             8,
@@ -238,7 +255,7 @@ impl AppModel {
                     theme,
                     &t!("Imagem"),
                     error.as_ref().map(crate::i18n::field_error_text).as_deref(),
-                    Some(t!("nome:tag, ex.: nginx:1.27").as_str()),
+                    Some(t!("nome:tag, ex.: nginx:1.27").to_string().as_str()),
                     field!(cx, 0, &reference, "nginx:1.27", true, error.is_some()),
                     None,
                 ));
@@ -286,7 +303,11 @@ impl AppModel {
                         theme,
                         &t!("Nome"),
                         error.as_ref().map(crate::i18n::field_error_text).as_deref(),
-                        Some(t!("RFC 1123: minúsculas, números e hífen").as_str()),
+                        Some(
+                            t!("RFC 1123: minúsculas, números e hífen")
+                                .to_string()
+                                .as_str(),
+                        ),
                         field!(cx, 0, &name, "pgdata", false, error.is_some()),
                         None,
                     ))
@@ -365,7 +386,7 @@ impl AppModel {
                     theme,
                     &t!("Subnet (CIDR)"),
                     err_for(2).as_deref(),
-                    Some(t!("Opcional, ex.: 10.88.0.0/24").as_str()),
+                    Some(t!("Opcional, ex.: 10.88.0.0/24").to_string().as_str()),
                     field!(cx, 2, &subnet, "10.88.0.0/24", true, error_field == 2),
                     None,
                 ));
@@ -373,7 +394,7 @@ impl AppModel {
                     theme,
                     &t!("Gateway"),
                     err_for(3).as_deref(),
-                    Some(t!("Opcional, IPv4").as_str()),
+                    Some(t!("Opcional, IPv4").to_string().as_str()),
                     field!(cx, 3, &gateway, "10.88.0.1", true, error_field == 3),
                     None,
                 ));
@@ -408,7 +429,7 @@ impl AppModel {
                     theme,
                     &t!("Nome"),
                     err_text(0).as_deref(),
-                    Some(t!("RFC 1123 único").as_str()),
+                    Some(t!("RFC 1123 único").to_string().as_str()),
                     field!(cx, 0, &form.name, "web-01", false, form.error_field == 0),
                     None,
                 ));
@@ -416,7 +437,7 @@ impl AppModel {
                     theme,
                     &t!("Distro / versão"),
                     err_text(1).as_deref(),
-                    Some(t!("ubuntu:24.04, fedora:42").as_str()),
+                    Some(t!("ubuntu:24.04, fedora:42").to_string().as_str()),
                     field!(
                         cx,
                         1,
@@ -561,7 +582,7 @@ impl AppModel {
                         theme,
                         &t!("cloud-init (user-data)"),
                         None,
-                        Some(t!("Opcional; texto YAML").as_str()),
+                        Some(t!("Opcional; texto YAML").to_string().as_str()),
                         field!(cx, 6, &form.cloud_init, "#cloud-config", true, false),
                         None,
                     ));
@@ -588,7 +609,7 @@ impl AppModel {
                     theme,
                     &t!("Nome do snapshot"),
                     error.as_ref().map(crate::i18n::field_error_text).as_deref(),
-                    Some(t!("letras, números, . _ -").as_str()),
+                    Some(t!("letras, números, . _ -").to_string().as_str()),
                     field!(cx, 0, &name, "antes-upgrade", false, error.is_some()),
                     None,
                 ));
@@ -724,7 +745,7 @@ impl AppModel {
                         theme,
                         &t!("Nome da cópia"),
                         error.as_ref().map(crate::i18n::field_error_text).as_deref(),
-                        Some(t!("RFC 1123 único").as_str()),
+                        Some(t!("RFC 1123 único").to_string().as_str()),
                         field!(cx, 0, &name, "web-02", false, error.is_some()),
                         None,
                     ));
@@ -797,7 +818,11 @@ impl AppModel {
                     theme,
                     &label,
                     error.as_ref().map(crate::i18n::field_error_text).as_deref(),
-                    Some(t!("Separar listas por vírgula; JSON para objetos").as_str()),
+                    Some(
+                        t!("Separar listas por vírgula; JSON para objetos")
+                            .to_string()
+                            .as_str(),
+                    ),
                     field!(cx, 0, &value, "", true, error.is_some()),
                     None,
                 ));
@@ -887,6 +912,7 @@ fn segmented_driver(
     for option in options {
         let selected = *option == current;
         let option_string = option.to_string();
+        let option_value = option_string.clone();
         let hover = p.bg_hover;
         row = row.child(
             div()
@@ -912,13 +938,13 @@ fn segmented_driver(
                 .on_click(cx.listener(move |this, _, _, cx| {
                     match this.dialog.as_mut() {
                         Some(DialogState::NewVolume { driver, .. }) if id == "volume-driver" => {
-                            *driver = option_string.clone();
+                            *driver = option_value.clone();
                         }
                         Some(DialogState::NewNetwork { driver, .. }) if id == "network-driver" => {
-                            *driver = option_string.clone();
+                            *driver = option_value.clone();
                         }
                         Some(DialogState::AddPort { protocol, .. }) if id == "port-protocol" => {
-                            *protocol = option_string.clone();
+                            *protocol = option_value.clone();
                         }
                         _ => {}
                     }
@@ -937,7 +963,6 @@ impl AppModel {
         menu: &OpenMenu,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let p = theme.palette;
         let mut panel = menu_panel(theme)
             .id("open-menu")
             .role(gpui::Role::Menu)

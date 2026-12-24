@@ -4,17 +4,18 @@
 use crate::app::{AppModel, ConfirmAction, ContextMenuTarget, DialogState, MenuKind, Route};
 use crate::backend::backend::ResourceKind;
 use crate::backend::view_models::ImageVm;
-use crate::components::button::{button, icon_button, ButtonSize, ButtonVariant};
+use crate::components::button::{button, ButtonSize, ButtonVariant};
 use crate::components::empty_state::{empty_state, empty_state_compact};
+use crate::components::icon_button::icon_button;
 use crate::components::key_value::key_value_row;
 use crate::components::segmented::{segment, segmented_bar};
 use crate::components::skeleton::skeleton_table;
-use crate::filter::{filter_images, ImageSort, SortOrder, UsageFilter};
+use crate::filter::{filter_images, ImageSort, UsageFilter};
 use crate::format::{format_bytes, format_relative_age, short_id};
 use crate::patterns::page_header::page_header;
 use crate::patterns::resource_row::{col_cell, name_cell, row_frame};
 use crate::patterns::toolbar::{spacer, toolbar, toolbar_count};
-use crate::theme::tokens::{self, radius, UI_FONT};
+use crate::theme::tokens::{self, UI_FONT};
 use crate::theme::Theme;
 use gpui::prelude::*;
 use gpui::{div, px, AnyElement, Context, IntoElement, MouseButton, Window};
@@ -36,7 +37,6 @@ impl AppModel {
             .filter(|i| !i.in_use())
             .cloned()
             .collect();
-        let reclaimable: u64 = unused.iter().map(|i| i.size_bytes).sum();
 
         let header = page_header(
             theme,
@@ -337,7 +337,7 @@ impl AppModel {
                     format_bytes(image.size_bytes, crate::i18n::is_pt_br()),
                     t!("%{count} containers usam", count = image.containers)
                 ))
-                .on_click(cx.listener(move |this, ev, _, cx| {
+                .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
                     let mods = ev.modifiers();
                     let index = ids_for_click
                         .iter()
@@ -354,7 +354,7 @@ impl AppModel {
                 }))
                 .on_mouse_down(
                     MouseButton::Right,
-                    cx.listener(move |this, ev, _, cx| {
+                    cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
                         this.image_sel.right_click(&ctx_id, idx);
                         this.open_context_menu(
                             ContextMenuTarget::Image(ctx_id.clone()),
@@ -396,12 +396,15 @@ impl AppModel {
                         cx.stop_propagation();
                         if let Some(image) = this.images.iter().find(|i| i.id == remove_id).cloned()
                         {
+                            let reference = image.repo_tag();
+                            let in_use = image.in_use();
+                            let used_by = image.containers.max(image.used_by.len());
                             this.open_confirm(
                                 ConfirmAction::RemoveImage {
                                     id: image.id,
-                                    reference: image.repo_tag(),
-                                    in_use: image.in_use(),
-                                    used_by: image.containers.max(image.used_by.len()),
+                                    reference,
+                                    in_use,
+                                    used_by,
                                 },
                                 cx,
                             );
@@ -461,7 +464,7 @@ impl AppModel {
         let run_id = image.id.clone();
         let remove_image = image.clone();
         let view_containers_query = name.clone();
-        let mut header = div()
+        let header = div()
             .flex()
             .items_center()
             .justify_between()

@@ -433,7 +433,6 @@ impl AppModel {
     }
 
     fn render_advanced_section(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let p = theme.palette;
         let mut col = div().flex().flex_col().gap(px(tokens::space::XL)).w_full();
         col = col.child(section_heading(
             theme,

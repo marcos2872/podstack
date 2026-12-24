@@ -50,7 +50,7 @@ pub fn format_bytes(bytes: u64, decimal_comma: bool) -> String {
         value /= 1024.0;
         unit += 1;
     }
-    let sep = if decimal_comma { ',' } else { '.' };
+    let sep: &str = if decimal_comma { "," } else { "." };
     if unit == 0 {
         return format!("{bytes} B");
     }
@@ -123,7 +123,7 @@ pub fn format_duration_ms(ms: u64, pt_br: bool) -> String {
     }
     let secs = ms as f64 / 1000.0;
     if secs < 60.0 {
-        let sep = if pt_br { ',' } else { '.' };
+        let sep: &str = if pt_br { "," } else { "." };
         return format!("{:.1} s", secs).replace('.', sep);
     }
     let total = ms / 1000;

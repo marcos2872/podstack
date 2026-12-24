@@ -4,7 +4,8 @@
 //! Nenhum hex literal, duração ou pixel mágico deve existir fora deste módulo
 //! (e de `theme/code.rs`, para a paleta ANSI).
 
-use gpui::{px, FontWeight, Pixels, Rgba};
+pub use gpui::Rgba;
+use gpui::{px, FontWeight, Pixels};
 use std::time::Duration;
 
 /// Constrói uma cor sRGB a partir de um inteiro `0xRRGGBB` e alfa linear.
@@ -81,7 +82,7 @@ macro_rules! palette {
     };
 }
 
-palette!(Palette,
+palette!(
     bg_canvas: 0x0E1116 => 0xF2F4F8,  bg_surface: 0x151920 => 0xFFFFFF,
     bg_raised: 0x1B2029 => 0xF8FAFC,  bg_overlay: 0x222833 => 0xFFFFFF,
     bg_hover: 0x1F2530 => 0xF1F3F7,   bg_active: 0x28303D => 0xE8ECF2,
@@ -462,6 +463,12 @@ impl Theme {
 ///
 /// Usa bisseção em x(t) e devolve y(t); `t` é saturado em `[0, 1]`.
 pub fn ease_standard(t: f32) -> f32 {
+    if t <= 0.0 {
+        return 0.0;
+    }
+    if t >= 1.0 {
+        return 1.0;
+    }
     let t = t.clamp(0.0, 1.0);
     let x1 = 0.2_f32;
     let x2 = 1.0_f32;

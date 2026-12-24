@@ -2,7 +2,7 @@
 //! Filtros e ordenação puros para as listas (§2.4).
 
 use crate::backend::view_models::{
-    ContainerState, ContainerVm, ImageVm, MachineState, MachineVm, NetworkVm, VolumeVm,
+    ContainerVm, ImageVm, MachineState, MachineVm, NetworkVm, VolumeVm,
 };
 use crate::format::matches_query;
 

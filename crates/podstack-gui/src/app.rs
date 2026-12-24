@@ -16,7 +16,7 @@ use crate::components::input::{handle_text_key, TextKeyOutcome};
 use crate::components::toast::ToastKind;
 use crate::filter::{
     AuditFilter, ContainerFilter, ContainerSort, MachineFilter, MachineSort, NetworkFilter,
-    SortOrder, SortSpec, UsageFilter,
+    SortSpec, UsageFilter,
 };
 use crate::selection::Selection;
 use crate::theme::tokens::{self, Density, Theme, ThemeMode};
@@ -27,9 +27,7 @@ use crate::validation::{
 };
 use chrono::{DateTime, Duration, Utc};
 use gpui::prelude::*;
-use gpui::{
-    div, px, App, Context, FocusHandle, KeyDownEvent, MouseButton, Render, SharedString, Window,
-};
+use gpui::{Context, FocusHandle, KeyDownEvent, Render, Window};
 use podstack_core::paths::Paths;
 use podstack_core::policy::ApprovalDecision;
 use podstack_core::PolicyMode;
@@ -1179,8 +1177,8 @@ impl AppModel {
                 } else {
                     self.announce("Ação de agente permitida".to_string());
                 }
-                self.request(BackendCommand::ApprovalsList);
-                self.request(BackendCommand::ConnectionsList);
+                self.request(BackendCommand::ApprovalsLoad);
+                self.request(BackendCommand::ConnectionsLoad);
                 self.request(BackendCommand::AuditQuery {
                     since: None,
                     actor: None,
@@ -1332,7 +1330,7 @@ impl AppModel {
                 }
             }
             ResourceKind::Connections => {
-                self.request(BackendCommand::ConnectionsList);
+                self.request(BackendCommand::ConnectionsLoad);
                 if done.action == "connection.revokeAll" {
                     self.selected_connection = None;
                 }
@@ -2137,7 +2135,9 @@ impl AppModel {
         };
         let host_port: Result<u16, _> = host.trim().parse();
         let guest_port: Result<u16, _> = guest.trim().parse();
-        if host_port.map(|p| p == 0).unwrap_or(true) || guest_port.map(|p| p == 0).unwrap_or(true) {
+        if host_port.as_ref().map(|p| *p == 0).unwrap_or(true)
+            || guest_port.as_ref().map(|p| *p == 0).unwrap_or(true)
+        {
             if let Some(DialogState::AddPort {
                 error, error_field, ..
             }) = self.dialog.as_mut()
@@ -2873,7 +2873,7 @@ impl AppModel {
                         ConfirmAction::RemoveNetwork {
                             id: net.id,
                             name: net.name,
-                            in_use: net.in_use(),
+                            in_use: !net.containers.is_empty(),
                             containers: net.containers.len(),
                         },
                         cx,
@@ -3081,7 +3081,7 @@ impl AppModel {
                             ConfirmAction::RemoveNetwork {
                                 id: net.id,
                                 name: net.name,
-                                in_use: net.in_use(),
+                                in_use: !net.containers.is_empty(),
                                 containers: net.containers.len(),
                             },
                             cx,

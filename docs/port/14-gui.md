@@ -14,7 +14,8 @@ crates/podstack-gui/
 ├── Cargo.toml
 ├── locales/{pt-BR.json,en-US.json}   # catálogos rust-i18n (pt-BR fonte)
 └── src/
-    ├── main.rs                       # janela 1280×800 (mín. 960×600), app_id dev.podstack.PodStack
+    ├── lib.rs                        # biblioteca da GUI + `run()` (i18n! no root) e testes unitários
+    ├── main.rs                       # binário fino que chama `podstack_gui::run()`
     ├── app.rs                        # AppModel: estado, loop RPC, atalhos, paleta, diálogos, aprovações
     ├── theme/{mod.rs,tokens.rs,code.rs} # paletas dark/light §8.2, spacing/radius/size/type/motion, Theme Global
     ├── components/*                  # primitivas §4 (button, icon_button, input, search_field, select, checkbox, switch, tabs, segmented, badge, status, tooltip, menu, dialog, toast, banner, skeleton, empty_state, progress, key_value, breadcrumb)
@@ -238,7 +239,7 @@ caixa alta).
   (captura por `on_key_down` + colar); o terminal é externo (D5), com leitura
   de logs como alternativa textual.
 
-## Testes unitários (puros, sem abrir janela)
+## Testes unitários (puros, sem abrir janela; `cargo test -p podstack-gui --lib`)
 
 - `theme/tokens.rs`: paletas/semântica/contraste WCAG, resolução de tema,
   densidade, `ease_standard`, luminância.
@@ -280,9 +281,9 @@ caixa alta).
 - Sem bandeja SNI/notificações do sistema nesta crate (o `TrayController`
   observa a mesma fila de aprovações no merge); sem instância única/autostart
   ainda.
-- `gpui-component` permanece como dependência aceita (D10), mas as primitivas
-  visuais foram implementadas em `components/*` para não acoplar o layout ao
-  tema do kit; `gpui_component::init` não é chamado.
+- O GPUI Kit (`gpui-component`) foi aceito como opção (D10), mas as primitivas
+  visuais foram implementadas em `components/*`; a dependência não é usada no
+  build atual.
 - Ícones usam glifos monocromáticos (sem SVGs Lucide embutidos ainda); marca no
   sidebar é uma cápsula desenhada (sem monograma P).
 - O parser de campos usa `on_key_down` (sem cursor/seleção/IME); densidade e
@@ -296,7 +297,7 @@ caixa alta).
 export CARGO_BUILD_JOBS=2 CARGO_PROFILE_DEV_DEBUG=0
 export CARGO_TARGET_DIR=/home/marcos/Projetos/podstack/target
 cargo check -p podstack-gui
-cargo test -p podstack-gui          # testes puros de tokens/format/validation/selection/filter/backend/i18n
+cargo test -p podstack-gui --lib    # 37 testes puros (tokens/format/validation/selection/filter/backend/i18n)
 cargo fmt -p podstack-gui -- --check
 ```
 

@@ -21,7 +21,6 @@ impl AppModel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let _ = window;
-        let p = theme.palette;
         let header = page_header(
             theme,
             t!("Início").to_string(),

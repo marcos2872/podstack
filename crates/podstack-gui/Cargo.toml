@@ -14,7 +14,6 @@ path = "src/main.rs"
 
 [dependencies]
 gpui = "=0.3.0"
-gpui-component = "1.1.0"
 gpui_platform = "=0.3.0"
 podstack-protocol = { workspace = true }
 podstack-core = { workspace = true }

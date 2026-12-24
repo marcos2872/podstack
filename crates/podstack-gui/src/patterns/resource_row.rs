@@ -5,7 +5,7 @@ use crate::components::status::{status_dot, StatusTone};
 use crate::theme::tokens::{self, size, UI_FONT};
 use crate::theme::Theme;
 use gpui::prelude::*;
-use gpui::{div, px, AnyElement, Div, ElementId, Rgba, SharedString, Stateful};
+use gpui::{div, px, Div, ElementId, SharedString, Stateful};
 
 pub fn container_tone(state: crate::backend::view_models::ContainerState) -> StatusTone {
     use crate::backend::view_models::ContainerState as S;

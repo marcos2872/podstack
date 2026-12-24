@@ -2,35 +2,32 @@
 //! Containers: lista por projeto Compose + inspetor/drawer com abas
 //! Visão geral, Logs, Stats, Terminal (externo, D5), Arquivos e JSON.
 
-use crate::app::{AppModel, ContextMenuTarget, DialogState, InspectorTab, MenuKind, Route};
+use crate::app::{AppModel, ContextMenuTarget, DialogState, InspectorTab, MenuKind};
 use crate::backend::backend::{ContainerActionKind, ResourceKind, TerminalTarget};
-use crate::backend::view_models::{ContainerState, ContainerVm, LogLine};
-use crate::components::button::{button, icon_button, ButtonSize, ButtonVariant};
+use crate::backend::view_models::{ContainerState, ContainerVm};
+use crate::components::button::{button, ButtonSize, ButtonVariant};
 use crate::components::empty_state::{empty_state, empty_state_compact};
+use crate::components::icon_button::icon_button;
 use crate::components::input::input_box;
 use crate::components::key_value::{key_value_copy_row, key_value_row, key_value_wrap};
 use crate::components::skeleton::{skeleton_bar, skeleton_table};
-use crate::components::status::{status_badge, status_pill_with_dot, StatusTone};
+use crate::components::status::{status_badge, StatusTone};
 use crate::components::tabs::{tab, tab_bar};
-use crate::components::tooltip::with_tooltip;
-use crate::filter::{
-    compose_projects, container_status_counts, filter_containers, ContainerSort, SortOrder,
-};
+use crate::filter::{compose_projects, container_status_counts, filter_containers, ContainerSort};
 use crate::format::{format_bytes, format_percent, format_relative_age, short_id};
 use crate::patterns::listener_cb;
 use crate::patterns::log_view::{external_terminal_panel, log_body, log_toolbar};
 use crate::patterns::page_header::page_header;
 use crate::patterns::resource_list::{header_cell, table_header};
 use crate::patterns::resource_row::{
-    col_cell, container_tone, name_cell, row_checkbox, row_frame, status_cell,
+    container_tone, name_cell, row_checkbox, row_frame, status_cell,
 };
-use crate::patterns::sparkline::sparkline;
 use crate::patterns::stat_card::stat_card;
 use crate::patterns::toolbar::{batch_bar, spacer, toolbar, toolbar_count};
-use crate::theme::tokens::{self, radius, size, UI_FONT};
+use crate::theme::tokens::{self, UI_FONT};
 use crate::theme::Theme;
 use gpui::prelude::*;
-use gpui::{div, px, AnyElement, Context, IntoElement, MouseButton, SharedString, Window};
+use gpui::{div, px, AnyElement, Context, IntoElement, MouseButton, Window};
 use rust_i18n::t;
 
 impl AppModel {
@@ -552,7 +549,7 @@ impl AppModel {
         .aria_label(aria)
         .aria_position_in_set(idx + 1)
         .aria_size_of_set(visible_len)
-        .on_click(cx.listener(move |this, ev, window, cx| {
+        .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, window, cx| {
             let mods = ev.modifiers();
             let index = visible_ids
                 .iter()
@@ -569,7 +566,7 @@ impl AppModel {
         }))
         .on_mouse_down(
             MouseButton::Right,
-            cx.listener(move |this, ev, _, cx| {
+            cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
                 let index = idx_ctx;
                 this.container_sel.right_click(&row_id_for_ctx, index);
                 this.open_context_menu(
@@ -762,7 +759,7 @@ impl AppModel {
         let status_text = t_state(container.state);
 
         let close_id = id.clone();
-        let mut header = div()
+        let header = div()
             .flex()
             .items_center()
             .justify_between()
@@ -1092,18 +1089,24 @@ impl AppModel {
             let focus = log_focus.clone();
             move |_, window, cx| window.focus(&focus, cx)
         })
-        .on_key_down(cx.listener(|this, event, _window, cx| {
-            let key = event.keystroke.key.as_str();
-            if key == "escape" {
-                cx.stop_propagation();
-                this.container_logs_query.clear();
-                cx.notify();
-            } else if let crate::components::input::TextKeyOutcome::Edited =
-                crate::components::input::handle_text_key(event, &mut this.container_logs_query, cx)
-            {
-                cx.notify();
-            }
-        }));
+        .on_key_down(
+            cx.listener(|this, event: &gpui::KeyDownEvent, _window, cx| {
+                let key = event.keystroke.key.as_str();
+                if key == "escape" {
+                    cx.stop_propagation();
+                    this.container_logs_query.clear();
+                    cx.notify();
+                } else if let crate::components::input::TextKeyOutcome::Edited =
+                    crate::components::input::handle_text_key(
+                        event,
+                        &mut this.container_logs_query,
+                        cx,
+                    )
+                {
+                    cx.notify();
+                }
+            }),
+        );
         bar = bar.child(log_input);
         bar = bar.child(
             icon_button(
@@ -1372,11 +1375,10 @@ impl AppModel {
     fn render_inspector_files(
         &mut self,
         theme: &Theme,
-        container: &ContainerVm,
+        _container: &ContainerVm,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = theme.palette;
-        let id = container.id.clone();
         let mut body = div()
             .id("inspector-files")
             .flex()

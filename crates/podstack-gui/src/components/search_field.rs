@@ -4,7 +4,7 @@
 use crate::theme::tokens::{self, radius, size};
 use crate::theme::Theme;
 use gpui::prelude::*;
-use gpui::{div, px, App, ClickEvent, ElementId, FocusHandle, SharedString, Stateful, Window};
+use gpui::{div, px, App, ClickEvent, Div, ElementId, FocusHandle, SharedString, Stateful, Window};
 use rust_i18n::t;
 use std::rc::Rc;
 

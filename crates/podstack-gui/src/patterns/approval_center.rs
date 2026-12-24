@@ -41,7 +41,7 @@ impl AppModel {
             let id_deny = approval.id.clone();
             let id_allow = approval.id.clone();
             let title = format!("{} · {}", t!("Aprovação pendente"), approval.client);
-            let mut card = div()
+            let card = div()
                 .id(gpui::SharedString::from(format!(
                     "approval-card-{}",
                     approval.id
@@ -182,7 +182,6 @@ impl AppModel {
                         p.warning_fg
                     }),
                 ));
-            let _ = card;
             col = col.child(card);
         }
         if self.approvals.len() > 2 {

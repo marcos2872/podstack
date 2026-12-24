@@ -7,8 +7,8 @@
 use chrono::{DateTime, TimeZone, Utc};
 use podstack_core::policy::{ApprovalRequest, PolicyMode, RiskClass};
 use podstack_core::Settings;
-use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, HashMap};
+use serde_json::{Map, Value};
+use std::collections::BTreeMap;
 
 // ---------------------------------------------------------------------------
 // Helpers de extração JSON
@@ -274,20 +274,20 @@ impl ContainerState {
         if state.starts_with("restart") || status.contains("restart") {
             return ContainerState::Restarting;
         }
+        if state == "running" || state == "up" || status.starts_with("up") {
+            return ContainerState::Running;
+        }
+        if state == "exited" || state == "stopped" || state == "dead" || status.contains("exited") {
+            return ContainerState::Stopped;
+        }
+        if state == "created" || state == "configured" {
+            return ContainerState::Created;
+        }
         if state.starts_with("stop") || status.contains("stopping") {
             return ContainerState::Stopping;
         }
         if state.starts_with("start") || status.contains("starting") {
             return ContainerState::Starting;
-        }
-        if state == "running" || state == "up" || status.starts_with("up") {
-            return ContainerState::Running;
-        }
-        if state == "created" || state == "configured" {
-            return ContainerState::Created;
-        }
-        if state == "exited" || state == "stopped" || state == "dead" || status.contains("exited") {
-            return ContainerState::Stopped;
         }
         ContainerState::Unknown
     }
@@ -639,7 +639,14 @@ pub fn parse_image(item: &Value) -> ImageVm {
     let used_by = strings_of(item, &["containers", "UsedBy", "usedBy", "Containers"]);
     let containers = u64_field(
         item,
-        &["containersCount", "containers_count", "usage", "useCount"],
+        &[
+            "containersCount",
+            "containers_count",
+            "usage",
+            "useCount",
+            "Containers",
+            "containers",
+        ],
     )
     .map(|n| n as usize)
     .unwrap_or(used_by.len());
@@ -856,14 +863,14 @@ impl MachineState {
             MachineState::Error
         } else if s.starts_with("provision") || s == "creating" {
             MachineState::Provisioning
-        } else if s.starts_with("start") || s.contains("booting") {
-            MachineState::Starting
-        } else if s.starts_with("stop") || s.contains("shutting") {
-            MachineState::Stopping
         } else if s == "running" || s == "up" || s == "ready" {
             MachineState::Running
         } else if s == "stopped" || s == "shutdown" || s == "exited" || s == "created" {
             MachineState::Stopped
+        } else if s.starts_with("start") || s.contains("booting") {
+            MachineState::Starting
+        } else if s.starts_with("stop") || s.contains("shutting") {
+            MachineState::Stopping
         } else {
             MachineState::Unknown
         }
@@ -890,6 +897,31 @@ pub struct MachineVm {
     pub created_at: Option<DateTime<Utc>>,
     pub ip: Option<String>,
     pub ssh_agent_running: Option<bool>,
+}
+
+impl Default for MachineVm {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            distro: String::new(),
+            distro_version: String::new(),
+            state: MachineState::Unknown,
+            raw_status: String::new(),
+            ssh_host: "127.0.0.1".to_string(),
+            ssh_port: 2222,
+            user: "dev".to_string(),
+            cpus: 2,
+            memory_mib: 4096,
+            disk_gib: 40,
+            disk_used_bytes: None,
+            isolated: false,
+            forward_ssh_agent: false,
+            created_at: None,
+            ip: None,
+            ssh_agent_running: None,
+        }
+    }
 }
 
 impl MachineVm {
@@ -2268,8 +2300,8 @@ pub fn parse_settings(
         }
     }
     let mut values: Map<String, Value> = Map::new();
-    if let Some(Value::Object(map)) = Settings::defaults().to_json().as_object() {
-        values = map.clone();
+    if let Value::Object(map) = Settings::defaults().to_json() {
+        values = map;
     }
     if let Some(result) = values_result {
         if let Some(Value::Object(map)) = value_field(result, &["values"]) {
@@ -2298,7 +2330,7 @@ pub fn parse_settings(
             let value = values.get(&key).cloned().unwrap_or(default.clone());
             let category = str_field(item, &["category"])
                 .map(|c| SettingsCategory::from_key(&c))
-                .unwrap_or_else(|| SettingsCategory::from_key(&key));
+                .unwrap_or_else(|| SettingsCategory::from_setting_key(&key));
             let mut kind = kind_from_schema(item);
             // Heurística para enums conhecidos quando o schema não traz `enum`.
             if key == "agent.policy" && matches!(kind, SettingKind::String) {
@@ -2362,6 +2394,7 @@ pub fn parse_settings_values(result: &Value) -> Map<String, Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn parses_containers_with_compose_project_and_ports() {

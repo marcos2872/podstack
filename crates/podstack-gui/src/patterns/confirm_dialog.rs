@@ -3,7 +3,7 @@
 //! inicial; frase de confirmação apenas para perda ampla.
 
 use crate::app::{AppModel, ConfirmAction};
-use crate::components::button::{button, dialog_button, ButtonVariant};
+use crate::components::button::{dialog_button, ButtonVariant};
 use crate::components::dialog::{dialog_body, dialog_card, dialog_footer, dialog_header, scrim};
 use crate::components::input::input_box;
 use crate::format::format_bytes;

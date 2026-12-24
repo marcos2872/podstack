@@ -8,7 +8,7 @@ use crate::components::button::{button, ButtonSize, ButtonVariant};
 use crate::components::empty_state::empty_state;
 use crate::format::format_relative_age;
 use crate::patterns::ClickCb;
-use crate::theme::tokens::{self, radius, UI_FONT};
+use crate::theme::tokens::{self, UI_FONT};
 use crate::theme::Theme;
 use gpui::prelude::*;
 use gpui::{div, px, Div, SharedString};
@@ -62,7 +62,7 @@ pub fn connection_row(
     now: chrono::DateTime<chrono::Utc>,
     on_select: ClickCb,
     on_revoke: ClickCb,
-) -> Div {
+) -> gpui::Stateful<Div> {
     let p = theme.palette;
     let hover = p.bg_hover;
     let since = format_relative_age(conn.since, now, crate::i18n::is_pt_br());

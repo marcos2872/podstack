@@ -3,18 +3,19 @@
 //! página de detalhe (D15). Diálogo de criação: CPU/memória/disco/distro/
 //! usuário/SSH/agent/modo isolado/cloud-init.
 
-use crate::app::{AppModel, ConfirmAction, ContextMenuTarget, DialogState, MachineForm, MenuKind};
+use crate::app::{AppModel, ContextMenuTarget, DialogState, MachineForm, MenuKind};
 use crate::backend::backend::{MachineActionKind, ResourceKind, TerminalTarget};
 use crate::backend::view_models::{MachineState, MachineVm};
-use crate::components::button::{button, icon_button, ButtonSize, ButtonVariant};
+use crate::components::button::{button, ButtonSize, ButtonVariant};
 use crate::components::empty_state::{empty_state, empty_state_compact};
+use crate::components::icon_button::icon_button;
 use crate::components::segmented::{segment, segmented_bar};
 use crate::components::skeleton::skeleton_table;
 use crate::filter::{filter_machines, MachineFilter, MachineSort};
 use crate::patterns::page_header::page_header;
 use crate::patterns::resource_row::{col_cell, machine_tone, name_cell, row_frame, status_cell};
 use crate::patterns::toolbar::{spacer, toolbar, toolbar_count};
-use crate::theme::tokens::{self, UI_FONT};
+use crate::theme::tokens::{self};
 use crate::theme::Theme;
 use gpui::prelude::*;
 use gpui::{div, px, AnyElement, Context, IntoElement, MouseButton, Window};
@@ -337,7 +338,7 @@ impl AppModel {
                     }))
                     .on_mouse_down(
                         MouseButton::Right,
-                        cx.listener(move |this, ev, _, cx| {
+                        cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
                             this.machine_sel.right_click(&ctx_id, idx);
                             this.open_context_menu(
                                 ContextMenuTarget::Machine(ctx_id.clone()),
