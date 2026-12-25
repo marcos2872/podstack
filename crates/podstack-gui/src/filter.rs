@@ -44,8 +44,9 @@ pub enum MachineFilter {
     Stopped,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ContainerSort {
+    #[default]
     Name,
     Created,
     Status,
@@ -72,15 +73,17 @@ impl ContainerSort {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ImageSort {
+    #[default]
     Name,
     Size,
     Usage,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum MachineSort {
+    #[default]
     Name,
     State,
     Created,
@@ -113,24 +116,6 @@ impl<T: Default> Default for SortSpec<T> {
             key: T::default(),
             order: SortOrder::Asc,
         }
-    }
-}
-
-impl Default for ContainerSort {
-    fn default() -> Self {
-        ContainerSort::Name
-    }
-}
-
-impl Default for ImageSort {
-    fn default() -> Self {
-        ImageSort::Name
-    }
-}
-
-impl Default for MachineSort {
-    fn default() -> Self {
-        MachineSort::Name
     }
 }
 
@@ -190,24 +175,22 @@ pub fn filter_containers<'a>(
             )
         })
         .collect();
-    out.sort_by(|a, b| {
-        let ord = match sort {
-            ContainerSort::Name => order_str(&a.name, &b.name, order),
-            ContainerSort::Image => order_str(&a.image, &b.image, order)
-                .then_with(|| order_str(&a.name, &b.name, order)),
-            ContainerSort::Status => {
-                let sa = a.state as u8;
-                let sb = b.state as u8;
-                order_num(sa as i64, sb as i64, order)
-                    .then_with(|| order_str(&a.name, &b.name, SortOrder::Asc))
-            }
-            ContainerSort::Created => {
-                let ta = a.created_at.map(|t| t.timestamp()).unwrap_or(0);
-                let tb = b.created_at.map(|t| t.timestamp()).unwrap_or(0);
-                order_num(ta, tb, order).then_with(|| order_str(&a.name, &b.name, SortOrder::Asc))
-            }
-        };
-        ord
+    out.sort_by(|a, b| match sort {
+        ContainerSort::Name => order_str(&a.name, &b.name, order),
+        ContainerSort::Image => {
+            order_str(&a.image, &b.image, order).then_with(|| order_str(&a.name, &b.name, order))
+        }
+        ContainerSort::Status => {
+            let sa = a.state as u8;
+            let sb = b.state as u8;
+            order_num(sa as i64, sb as i64, order)
+                .then_with(|| order_str(&a.name, &b.name, SortOrder::Asc))
+        }
+        ContainerSort::Created => {
+            let ta = a.created_at.map(|t| t.timestamp()).unwrap_or(0);
+            let tb = b.created_at.map(|t| t.timestamp()).unwrap_or(0);
+            order_num(ta, tb, order).then_with(|| order_str(&a.name, &b.name, SortOrder::Asc))
+        }
     });
     out
 }
@@ -402,18 +385,13 @@ pub fn filter_audit<'a>(
         .collect()
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AuditFilter {
+    #[default]
     All,
     Allowed,
     Denied,
     Errors,
-}
-
-impl Default for AuditFilter {
-    fn default() -> Self {
-        AuditFilter::All
-    }
 }
 
 #[cfg(test)]

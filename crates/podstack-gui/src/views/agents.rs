@@ -3,7 +3,7 @@
 //! Conexões e Auditoria com inspetor de evento e exportação redigida.
 
 use crate::app::{AgentsTab, AppModel, MenuKind, Route};
-use crate::backend::backend::ResourceKind;
+use crate::backend::rpc::ResourceKind;
 use crate::backend::view_models::SettingsCategory;
 use crate::backend::BackendCommand;
 use crate::components::banner::{banner, BannerKind};
@@ -397,7 +397,7 @@ impl AppModel {
             this.search_query.clear();
             this.on_search_changed(cx);
         });
-        let on_focus: std::rc::Rc<dyn Fn(&gpui::MouseDownEvent, &mut Window, &mut gpui::App)> = {
+        let on_focus: crate::views::SearchFocusHandler = {
             let focus = focus.clone();
             std::rc::Rc::new(
                 move |_ev: &gpui::MouseDownEvent, window: &mut Window, cx: &mut gpui::App| {

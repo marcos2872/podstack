@@ -528,7 +528,7 @@ pub enum BackendEvent {
     },
     MachineDetail {
         id: String,
-        detail: MachineDetailVm,
+        detail: Box<MachineDetailVm>,
     },
     MachineLogs {
         id: String,
@@ -804,7 +804,10 @@ async fn execute_command(
                     crate::backend::view_models::parse_machine_from_get(&value, &id)
                 });
             let detail = parse_machine_detail(machine, &value);
-            let _ = tx.send(BackendEvent::MachineDetail { id, detail });
+            let _ = tx.send(BackendEvent::MachineDetail {
+                id,
+                detail: Box::new(detail),
+            });
         }
         BackendCommand::MachineLogs { id } => {
             if let Some(value) = list_call(

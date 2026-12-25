@@ -1636,6 +1636,8 @@ impl AppModel {
             if let Some(first) = self.approvals.first().cloned() {
                 if first.is_destructive() && !typing {
                     self.approval_dialog_id = Some(first.id.clone());
+                    // O modal de aprovação é a camada superior: fecha a folha F1 se aberta.
+                    self.show_shortcuts = false;
                     self.focus_request = Some(FocusTarget::ApprovalDeny);
                     self.announce(
                         t!("Aprovação pendente: %{title}", title = first.title()).to_string(),

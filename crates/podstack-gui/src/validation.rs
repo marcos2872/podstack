@@ -83,10 +83,9 @@ pub fn validate_image_ref(reference: &str) -> Result<(), FieldError> {
     }
     if let Some(tag) = r.rsplit(':').next() {
         // Host com porta (`registry:5000/repo`) não é tag.
-        if !r.contains('/') || r.rsplit('/').next().unwrap_or("").contains(':') {
-            if tag.is_empty() || tag.len() > 128 {
-                return Err(FieldError::ImageInvalid);
-            }
+        let has_tag = !r.contains('/') || r.rsplit('/').next().unwrap_or("").contains(':');
+        if has_tag && (tag.is_empty() || tag.len() > 128) {
+            return Err(FieldError::ImageInvalid);
         }
     }
     let allowed = r
