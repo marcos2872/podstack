@@ -424,8 +424,7 @@ fn container_create_payload_validation_and_lan_dry() {
         let lan_request = server
             .recorded()
             .into_iter()
-            .filter(|r| r.method == "POST" && r.decoded_path().ends_with("/containers/create"))
-            .last()
+            .rfind(|r| r.method == "POST" && r.decoded_path().ends_with("/containers/create"))
             .expect("lan create");
         let lan_body = lan_request.json_body();
         assert_eq!(lan_body["portmappings"][0]["host_ip"], "0.0.0.0");

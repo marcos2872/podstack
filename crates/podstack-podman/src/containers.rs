@@ -273,10 +273,10 @@ fn firewall_instructions(ports: &[(i64, String)], open: bool) -> Vec<String> {
     instructions
 }
 
-fn parse_ports(
-    params: &Value,
-    expose_lan: bool,
-) -> HandlerResult<(Vec<Value>, Vec<(i64, String)>)> {
+/// Mapeamentos prontos para o payload do Libpod e pares (porta, protocolo) expostos.
+type ParsedPorts = (Vec<Value>, Vec<(i64, String)>);
+
+fn parse_ports(params: &Value, expose_lan: bool) -> HandlerResult<ParsedPorts> {
     let mut mappings = Vec::new();
     let mut exposed = Vec::new();
     let Some(value) = params.get("ports") else {

@@ -211,12 +211,11 @@ pub async fn exec(inner: &Arc<Inner>, params: &Value) -> HandlerResult<Value> {
             data.insert(
                 "detail".into(),
                 Value::String(redact_str(
-                    &err.data
+                    err.data
                         .as_ref()
                         .and_then(|d| d.get("detail"))
                         .and_then(|v| v.as_str())
-                        .unwrap_or("tempo limite do exec")
-                        .to_string(),
+                        .unwrap_or("tempo limite do exec"),
                 )),
             );
             data.insert("retryable".into(), Value::Bool(true));

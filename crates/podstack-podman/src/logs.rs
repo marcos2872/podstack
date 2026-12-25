@@ -202,6 +202,8 @@ impl Demux {
 }
 
 /// Coleta logs de um container (usado por `containers.logs.subscribe` e Compose).
+/// Assinatura espelha os parâmetros RPC de `containers.logs`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn collect_logs(
     inner: &Arc<Inner>,
     id: &str,

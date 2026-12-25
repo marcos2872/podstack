@@ -328,7 +328,7 @@ fn dir_record(extent: u32, size: u32, flags: u8, fi: &[u8], susp: &[u8]) -> Vec<
     rec.extend_from_slice(&both_u16(1));
     rec.push(fi.len() as u8);
     rec.extend_from_slice(fi);
-    if fi.len() % 2 == 0 {
+    if fi.len().is_multiple_of(2) {
         rec.push(0);
     }
     if !susp.is_empty() {
@@ -362,7 +362,7 @@ fn build_iso9660(entries: &[(&str, &str, &[u8])]) -> Result<Vec<u8>, RpcError> {
     let mut next_lba = 21u32;
     let mut file_locs: Vec<(u32, u32)> = Vec::new();
     for (_, _, data) in entries {
-        let sectors = ((data.len() + 2047) / 2048).max(1) as u32;
+        let sectors = data.len().div_ceil(2048).max(1) as u32;
         file_locs.push((next_lba, data.len() as u32));
         next_lba += sectors;
     }
@@ -502,7 +502,7 @@ mod tests {
                 pos += len;
                 continue;
             }
-            let susp_start = 33 + fi_len + if fi_len % 2 == 0 { 1 } else { 0 };
+            let susp_start = 33 + fi_len + if fi_len.is_multiple_of(2) { 1 } else { 0 };
             let susp = &rec[susp_start..];
             let mut name = None;
             let mut i = 0;

@@ -8,6 +8,10 @@ use serde_json::Value;
 use std::future::Future;
 use std::pin::Pin;
 
+/// Future devolvido por [`RpcService::handle`]: boxed e `Send`, mantendo o
+/// serviço emprestado por `'a` para permitir `Arc<dyn RpcService>`.
+pub type RpcFuture<'a> = Pin<Box<dyn Future<Output = Option<Result<Value, RpcError>>> + Send + 'a>>;
+
 /// Serviço RPC. `handle` devolve `None` quando o método não pertence ao
 /// serviço (o daemon tenta o próximo e, se nenhum aceitar, responde
 /// `METHOD_NOT_FOUND`). Métodos conhecidos porém ainda não implementados
@@ -15,12 +19,7 @@ use std::pin::Pin;
 pub trait RpcService: Send + Sync {
     /// Processa uma chamada. O boxed future mantém o serviço emprestado por
     /// `'a`; a assinatura é congelada para permitir `Arc<dyn RpcService>`.
-    fn handle<'a>(
-        &'a self,
-        method: &'a str,
-        params: Value,
-        ctx: &'a CallContext,
-    ) -> Pin<Box<dyn Future<Output = Option<Result<Value, RpcError>>> + Send + 'a>>;
+    fn handle<'a>(&'a self, method: &'a str, params: Value, ctx: &'a CallContext) -> RpcFuture<'a>;
 
     /// Métodos (ou prefixos `foo.*`) que este serviço declara.
     fn methods(&self) -> &'static [&'static str];

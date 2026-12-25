@@ -1157,9 +1157,11 @@ pub fn collect_stats(machine: &MachineMeta, state: &mut StatsState) -> Result<Va
     Ok(stats)
 }
 
-pub fn parse_stats_output(
-    output: &str,
-) -> Result<(u64, u64, i64, i64, u64, u64, u64, u64, u64, u64), RpcError> {
+/// Estatísticas brutas de uma VM: `(cpu_total, cpu_idle, mem_used, mem_total,
+/// net_rx, net_tx, disk_read, disk_write, disk_used, disk_total)`.
+pub type RawStats = (u64, u64, i64, i64, u64, u64, u64, u64, u64, u64);
+
+pub fn parse_stats_output(output: &str) -> Result<RawStats, RpcError> {
     let mem_marker = "__PODSTACK_MEM__";
     let net_marker = "__PODSTACK_NET__";
     let disk_marker = "__PODSTACK_DISK__";
@@ -1257,7 +1259,7 @@ mod tests {
     fn parse_proc_metrics_and_rates() {
         let stat = "cpu  10 2 3 100 5 1 0 0 0 0\ncpu0 1 2 3 4";
         let (total, idle) = parse_proc_stat(stat);
-        assert_eq!(total, 10 + 2 + 3 + 100 + 5 + 1 + 0);
+        assert_eq!(total, 10 + 2 + 3 + 100 + 5 + 1);
         assert_eq!(idle, 105);
         let mem = "MemTotal:       2048 kB\nMemAvailable:    1024 kB\n";
         assert_eq!(parse_mem_info(mem), (1024 * 1024, 2048 * 1024));

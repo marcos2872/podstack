@@ -158,12 +158,7 @@ pub fn kvm_available() -> bool {
         return false;
     }
     // access(2) verifica leitura/escrita para o uid atual sem abrir o device.
-    unsafe {
-        libc::access(
-            b"/dev/kvm\0".as_ptr() as *const libc::c_char,
-            libc::R_OK | libc::W_OK,
-        ) == 0
-    }
+    unsafe { libc::access(c"/dev/kvm".as_ptr(), libc::R_OK | libc::W_OK) == 0 }
 }
 
 fn absolute_nonempty(path: &str, message: &str) -> Result<(), RpcError> {
@@ -566,10 +561,20 @@ fn process_machine_id(pid: i64) -> Option<String> {
         return None;
     }
     let payload = read_cmdline(pid)?;
+    let tokens: Vec<&[u8]> = payload.split(|b| *b == 0).collect();
     let mut ids: Vec<String> = Vec::new();
-    for token in payload.split(|b| *b == 0) {
-        if let Ok(text) = std::str::from_utf8(token) {
-            if let Some(rest) = text.strip_prefix("podstack:") {
+    // Só o valor de `-name` identifica a VM (`-name podstack:<id>` em
+    // `qemu_arguments`); outros processos podem carregar `podstack:<nome>`
+    // em argumentos próprios (ex.: o comentário `-C` do `ssh-keygen`).
+    for pair in tokens.windows(2) {
+        if pair[0] != b"-name" {
+            continue;
+        }
+        let Ok(text) = std::str::from_utf8(pair[1]) else {
+            continue;
+        };
+        for part in text.split(',') {
+            if let Some(rest) = part.strip_prefix("podstack:") {
                 let id = rest.trim();
                 if crate::util::valid_machine_id(id) && !ids.iter().any(|x| x == id) {
                     ids.push(id.to_string());

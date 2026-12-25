@@ -891,9 +891,7 @@ impl Manager {
         }
         if let Some(disk) = req.disk_bytes {
             if disk > meta.disk_bytes {
-                if let Err(e) = qemu::resize_disk(Path::new(&meta.disk_path), disk) {
-                    return Err(e);
-                }
+                qemu::resize_disk(Path::new(&meta.disk_path), disk)?;
                 meta.disk_bytes = disk;
                 resized = true;
             }
@@ -1732,9 +1730,7 @@ impl Manager {
         };
         if was_running {
             progress("stopping", 5);
-            if let Err(e) = self.stop_vm(&mut source, false) {
-                return Err(e);
-            }
+            self.stop_vm(&mut source, false)?;
         }
         if is_cancelled() {
             resume(self, &mut source);

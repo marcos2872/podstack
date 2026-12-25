@@ -299,7 +299,7 @@ impl RpcService for EngineService {
     ) -> Pin<Box<dyn Future<Output = Option<Result<Value, RpcError>>> + Send + 'a>> {
         let inner = Arc::clone(&self.inner);
         Box::pin(async move {
-            if !METHODS.iter().any(|known| *known == method) {
+            if !METHODS.contains(&method) {
                 return None;
             }
             let params = params_object(&params);

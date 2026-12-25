@@ -44,10 +44,7 @@ pub fn archive_error(context: &str, err: impl std::fmt::Display) -> podstack_pro
 pub fn validate_mountpoint(raw: &str, label: &str) -> HandlerResult<PathBuf> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err(internal_error(
-            &format!("{label} não tem mountpoint."),
-            None,
-        ));
+        return Err(internal_error(format!("{label} não tem mountpoint."), None));
     }
     if has_traversal(trimmed) {
         return Err(invalid_params_detail(
@@ -66,7 +63,7 @@ pub fn validate_mountpoint(raw: &str, label: &str) -> HandlerResult<PathBuf> {
         coded_error(
             codes::JSONRPC_INTERNAL_ERROR,
             "PODSTACK_IO_ERROR",
-            &format!("Não foi possível acessar o mountpoint do volume ({label})."),
+            format!("Não foi possível acessar o mountpoint do volume ({label})."),
             Some(format!("{trimmed}: {err}")),
             None,
             false,
