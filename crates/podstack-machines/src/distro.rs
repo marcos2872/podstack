@@ -445,6 +445,7 @@ impl LockGuard {
         let deadline = Instant::now() + timeout;
         let mut file = OpenOptions::new()
             .create(true)
+            .truncate(false)
             .read(true)
             .write(true)
             .mode(0o600)
