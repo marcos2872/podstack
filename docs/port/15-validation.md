@@ -405,3 +405,37 @@ clippy --fix` e validar; não afeta produção nem o harness visual.
 - Recaptura visual/screenshots das correções da rodada 3 no harness (validadas por
   compilação/testes/clippy/smoke; runtime Wayland/niri só testado na Rodada 3).
 - X11/llvmpipe/IME/tray/acessibilidade, Podman/QEMU reais, operações longas, RPM/DEB.
+
+## Rodada 7 — probe real do engine e versão do Podman (HEAD `d49cc18`)
+
+> **Data:** 2026-12-25 · branch `feat/rust-gpui-port`, merge de `fix/engine-status`:
+> `0b758b5` (daemon sonda o socket do Podman em `system.status` e retorna
+> `engine.reachable/version/apiVersion` reais, cache 2 s e timeout curto), `cf4c18b` (GUI
+> parseia `engine.version` separado de `daemonVersion` e exibe `Podman <versão>`/`Podman —`)
+> e atualização de `docs/engineering/api-rpc.md`. Env de hardware usual; comandos sequenciais.
+
+| Etapa / alvo | Resultado | Evidência |
+|---|---|---|
+| `git status` | **PASS** | apenas `?? target-mcp/` pré-existente; `Cargo.lock` sem diff |
+| `cargo fmt --all -- --check` | **PASS** | exit 0, 0 diffs |
+| `cargo check --workspace --exclude podstack-gui --all-targets` | **PASS** | exit 0, 0 warnings |
+| `cargo test --workspace --exclude podstack-gui -- --test-threads=2` | **PASS** | **90/90** — 83 anteriores + **7 novos** unitários em `podstack-daemon` (probe/cache/status; esperado 83 no checklist, atualizado pelo fix) |
+| `cargo clippy --workspace --exclude podstack-gui --all-targets -- -D warnings` | **PASS** | **exit 0**, 0 warnings |
+| `cargo check -p podstack-gui --all-targets` | **PASS** | exit 0 em 3,82 s, 0 warnings |
+| `cargo test -p podstack-gui --lib` | **PASS** | **86/86** em 0,01 s (84 + 2 novos de versão do engine) |
+| `cargo clippy -p podstack-gui --all-targets -- -D warnings` | **PASS** | **exit 0**, 0 warnings |
+| `cargo build -p podstack-gui -p podstack-daemon -p podstack` | **PASS** | 0,56 s up-to-date; `target/debug/podstack-gui` 131.345.952 bytes, mtime `2026-12-25 01:19:23 -0300`, sha256 `5b59af083cdd59e51f90730fb47a14c663c64baf61b1c9e66075197b713f8052`; `podstackd`/`podstack` `01:19:16/17` |
+| **Smoke real do engine** (Podman 6.2.1 em `/run/user/1000/podman/podman.sock`) | **PASS** | `podstack --socket <tmp> system status --json` → exit 0, **115 ms** (1ª chamada; 2ª = 8 ms com cache): `{"mode":"rootless","socket":"/run/user/1000/podman/podman.sock","reachable":true,"version":"6.2.1","apiVersion":"1.44"}` |
+| **Smoke engine offline** (`PODSTACK_PODMAN_SOCKET=/tmp/nao-existe.sock`) | **PASS** | exit 0, **9 ms**: `{"mode":"rootless","socket":"/tmp/nao-existe.sock","reachable":false,"version":null,"apiVersion":null,"note":"socket do Podman indisponível"}` (2ª = 8 ms) |
+| Smoke e2e padrão | **PASS** | daemon temp: `capabilities --json` 162 comandos (`R65/M76/D18/P3`); `system status --json` `ok:true,state:"ok",engine.reachable:false` (socket Podman ausente no XDG temp); MCP discover 3 eras + **69 tools** únicas; `agent install claude-code --print` exit 0 sem arquivos; `container list --json` exit 7 `PODSTACK_ENGINE_UNAVAILABLE`; temporários/processos do teste removidos |
+
+**Totais:** non-GUI **90/90** (83 pré-existentes + 7 novos do probe) + GUI **86/86** =
+**176/176 testes**; **0 lints** em clippy `-D warnings` (non-GUI e GUI all-targets). Binário
+GUI e daemon atualizados para o harness visual.
+
+### Não verificado nesta rodada
+
+- Recaptura visual/screenshots da UIs exibindo `Podman 6.2.1` vs `Podman —` no harness.
+- Runtime GUI interativo (Wayland/niri validado na Rodada 3), X11/llvmpipe/IME/tray/
+  acessibilidade, QEMU/machines reais (Podman real exercitado só em `system.status`),
+  operações longas, RPM/DEB.
