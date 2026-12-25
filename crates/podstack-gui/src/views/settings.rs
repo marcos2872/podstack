@@ -80,7 +80,7 @@ impl AppModel {
                             .text_size(px(tokens::SMALL.size))
                             .font_family(UI_FONT)
                             .child(
-                                t!("Aplicação imediata · alterações persistem no daemon")
+                                t!("Aplicação imediata · alterações persistem no daemon ou em preferências locais")
                                     .to_string(),
                             ),
                     ),
@@ -164,6 +164,7 @@ impl AppModel {
         if searching {
             let matches: Vec<SettingVm> = settings
                 .iter()
+                .filter(|s| !is_handled_appearance_key(&s.key))
                 .filter(|s| {
                     let hay = crate::format::normalize_search(&format!(
                         "{} {} {} {}",
@@ -227,12 +228,11 @@ impl AppModel {
                 content = content.child(self.render_setting_row(theme, setting, cx));
             }
         } else if self.settings_category == SettingsCategory::Appearance {
-            // Extras locais (tema/densidade/movimento) além do schema.
+            // Extras locais (tema/densidade/movimento); evita duplicar chaves appearance.*.
             content = content.child(self.render_appearance_extras(theme, cx));
-            for setting in settings
-                .into_iter()
-                .filter(|s| s.category == SettingsCategory::Appearance)
-            {
+            for setting in settings.into_iter().filter(|s| {
+                s.category == SettingsCategory::Appearance && !is_handled_appearance_key(&s.key)
+            }) {
                 content = content.child(self.render_setting_row(theme, setting, cx));
             }
         } else if self.settings_category == SettingsCategory::Advanced {
@@ -302,7 +302,6 @@ impl AppModel {
     }
 
     fn render_appearance_extras(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let p = theme.palette;
         let mut col = div().flex().flex_col().gap(px(tokens::space::XL)).w_full();
         col = col.child(section_heading(
             theme,
@@ -310,11 +309,6 @@ impl AppModel {
         ));
 
         // Tema (local; sincronizado com settings quando existir appearance.theme)
-        let theme_label = match self.theme_mode {
-            ThemeMode::Dark => t!("Escuro"),
-            ThemeMode::Light => t!("Claro"),
-            ThemeMode::System => t!("Sistema"),
-        };
         let mut theme_row = setting_row_shell(
             theme,
             &t!("Tema"),
@@ -339,37 +333,11 @@ impl AppModel {
                     self.theme_mode == mode,
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.theme_mode = mode;
-                    let value = match mode {
-                        ThemeMode::Dark => "dark",
-                        ThemeMode::Light => "light",
-                        ThemeMode::System => "system",
-                    };
-                    if this.settings.iter().any(|s| s.key == "appearance.theme") {
-                        this.set_setting_value(
-                            "appearance.theme".to_string(),
-                            serde_json::json!(value),
-                            cx,
-                        );
-                    }
-                    cx.notify();
+                    this.set_theme_mode(mode, cx);
                 })),
             );
         }
-        theme_row = theme_row.child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(tokens::space::MD))
-                .child(opts)
-                .child(
-                    div()
-                        .text_color(p.text_muted)
-                        .text_size(px(tokens::SMALL.size))
-                        .font_family(UI_FONT)
-                        .child(theme_label),
-                ),
-        );
+        theme_row = theme_row.child(opts);
         col = col.child(theme_row);
 
         // Densidade
@@ -391,8 +359,7 @@ impl AppModel {
                     self.density == density,
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.density = density;
-                    cx.notify();
+                    this.set_density(density, cx);
                 })),
             );
         }
@@ -423,8 +390,7 @@ impl AppModel {
             .child(
                 switch(theme, "reduced-motion", self.reduced_motion, None, false).on_click(
                     cx.listener(|this, _, _, cx| {
-                        this.reduced_motion = !this.reduced_motion;
-                        cx.notify();
+                        this.set_reduced_motion(!this.reduced_motion, cx);
                     }),
                 ),
             ),
@@ -648,6 +614,14 @@ impl AppModel {
 
 use std::time::Duration as StdDuration;
 
+/// Chaves `appearance.*` tratadas pelos controles locais (não repetir no schema).
+pub fn is_handled_appearance_key(key: &str) -> bool {
+    matches!(
+        key,
+        "appearance.theme" | "appearance.density" | "appearance.reducedMotion"
+    )
+}
+
 pub fn setting_category_label(category: SettingsCategory) -> String {
     match category {
         SettingsCategory::General => t!("Geral").to_string(),
@@ -726,4 +700,18 @@ pub fn setting_row_shell(
                     )
                 }),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn appearance_schema_filter_excludes_handled_keys() {
+        assert!(is_handled_appearance_key("appearance.theme"));
+        assert!(is_handled_appearance_key("appearance.density"));
+        assert!(is_handled_appearance_key("appearance.reducedMotion"));
+        assert!(!is_handled_appearance_key("appearance.fontScale"));
+        assert!(!is_handled_appearance_key("general.language"));
+    }
 }

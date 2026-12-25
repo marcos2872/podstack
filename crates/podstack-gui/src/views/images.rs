@@ -7,11 +7,13 @@ use crate::backend::view_models::ImageVm;
 use crate::components::button::{button, ButtonSize, ButtonVariant};
 use crate::components::empty_state::{empty_state, empty_state_compact};
 use crate::components::icon_button::icon_button;
-use crate::components::key_value::key_value_row;
+use crate::components::key_value::{key_value_copy_row, key_value_row};
 use crate::components::segmented::{segment, segmented_bar};
 use crate::components::skeleton::skeleton_table;
+use crate::components::tooltip::with_tooltip;
 use crate::filter::{filter_images, ImageSort, UsageFilter};
 use crate::format::{format_bytes, format_relative_age, short_id};
+use crate::patterns::listener_cb;
 use crate::patterns::page_header::page_header;
 use crate::patterns::resource_row::{col_cell, name_cell, row_frame};
 use crate::patterns::toolbar::{spacer, toolbar, toolbar_count};
@@ -178,8 +180,13 @@ impl AppModel {
                     ButtonSize::Sm,
                     false,
                 )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.open_toolbar_menu(MenuKind::ImageSort, cx);
+                .on_click(cx.listener(|this, ev: &gpui::ClickEvent, _, cx| {
+                    this.open_toolbar_menu_at(
+                        MenuKind::ImageSort,
+                        ev.position().x.as_f32(),
+                        ev.position().y.as_f32() + 4.0,
+                        cx,
+                    );
                 })),
             )
             .child(spacer())
@@ -306,6 +313,7 @@ impl AppModel {
             )
             .into_any_element()
         } else {
+            let scroll = self.image_scroll.clone();
             let mut rows = div()
                 .id("images-list")
                 .role(gpui::Role::ListBox)
@@ -314,7 +322,8 @@ impl AppModel {
                 .flex_col()
                 .flex_1()
                 .min_h(px(0.0))
-                .overflow_y_scroll();
+                .overflow_y_scroll()
+                .track_scroll(&scroll);
             let ids: Vec<String> = visible.iter().map(|i| i.id.clone()).collect();
             for (idx, image) in visible.iter().enumerate() {
                 let id = image.id.clone();
@@ -322,7 +331,12 @@ impl AppModel {
                 let ctx_id = id.clone();
                 let selected = self.image_sel.is_selected(&id);
                 let focused = self.image_sel.focused == Some(idx);
+                let hovered = self.hovered_row.as_deref() == Some(id.as_str());
+                let show_actions = selected || focused || hovered;
+                let hover_id = id.clone();
+                let hover_id_leave = id.clone();
                 let ids_for_click = ids.clone();
+                let aria_usage = usage_label(image.containers.max(image.used_by.len()));
                 let mut row = row_frame(
                     theme,
                     ("image-row", idx),
@@ -335,8 +349,19 @@ impl AppModel {
                     "{}, {}, {}",
                     image.repo_tag(),
                     format_bytes(image.size_bytes, crate::i18n::is_pt_br()),
-                    t!("%{count} containers usam", count = image.containers)
+                    aria_usage
                 ))
+                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                    if *hovered {
+                        if this.hovered_row.as_deref() != Some(hover_id.as_str()) {
+                            this.hovered_row = Some(hover_id.clone());
+                            cx.notify();
+                        }
+                    } else if this.hovered_row.as_deref() == Some(hover_id_leave.as_str()) {
+                        this.hovered_row = None;
+                        cx.notify();
+                    }
+                }))
                 .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
                     let mods = ev.modifiers();
                     let index = ids_for_click
@@ -382,35 +407,56 @@ impl AppModel {
                         .child(image.containers.to_string()),
                 );
                 let remove_id = image.id.clone();
-                row = row.child(
-                    icon_button(
-                        theme,
-                        ("image-remove", idx),
-                        "⌫",
+                if show_actions {
+                    row = row.child(with_tooltip(
+                        icon_button(
+                            theme,
+                            ("image-remove", idx),
+                            "✕",
+                            t!("Remover imagem").to_string(),
+                            26.0,
+                            ButtonVariant::DangerGhost,
+                            false,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            if let Some(image) =
+                                this.images.iter().find(|i| i.id == remove_id).cloned()
+                            {
+                                if image.in_use() {
+                                    let visible_ids = this.visible_image_ids();
+                                    let index = visible_ids
+                                        .iter()
+                                        .position(|id| id == &image.id)
+                                        .unwrap_or(0);
+                                    this.image_sel.click(
+                                        &image.id,
+                                        index,
+                                        &visible_ids,
+                                        false,
+                                        false,
+                                    );
+                                    this.inspector_open = true;
+                                }
+                                let reference = image.repo_tag();
+                                let in_use = image.in_use();
+                                let used_by = image.containers.max(image.used_by.len());
+                                this.open_confirm(
+                                    ConfirmAction::RemoveImage {
+                                        id: image.id,
+                                        reference,
+                                        in_use,
+                                        used_by,
+                                    },
+                                    cx,
+                                );
+                            }
+                        })),
                         t!("Remover imagem").to_string(),
-                        26.0,
-                        ButtonVariant::DangerGhost,
-                        false,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        if let Some(image) = this.images.iter().find(|i| i.id == remove_id).cloned()
-                        {
-                            let reference = image.repo_tag();
-                            let in_use = image.in_use();
-                            let used_by = image.containers.max(image.used_by.len());
-                            this.open_confirm(
-                                ConfirmAction::RemoveImage {
-                                    id: image.id,
-                                    reference,
-                                    in_use,
-                                    used_by,
-                                },
-                                cx,
-                            );
-                        }
-                    })),
-                );
+                    ));
+                } else {
+                    row = row.child(div().w(px(48.0)).flex_none());
+                }
                 rows = rows.child(row);
             }
             rows.into_any_element()
@@ -433,8 +479,12 @@ impl AppModel {
             .w_full()
             .overflow_hidden();
         content = content.child(table);
-        if wide && self.inspector_open {
-            content = content.child(self.render_image_inspector(theme, selected_image, cx));
+        if !wide && self.inspector_open {
+            if let Some(image) = selected_image.clone() {
+                content = content.child(self.render_image_inspector(theme, Some(image), true, cx));
+            }
+        } else if wide && self.inspector_open {
+            content = content.child(self.render_image_inspector(theme, selected_image, false, cx));
         }
 
         div()
@@ -451,11 +501,15 @@ impl AppModel {
         &mut self,
         theme: &Theme,
         image: Option<ImageVm>,
+        drawer: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = theme.palette;
         let mut panel =
-            crate::patterns::inspector::inspector_panel(theme, tokens::size::INSPECTOR, false);
+            crate::patterns::inspector::inspector_panel(theme, tokens::size::INSPECTOR, drawer);
+        if self.active_panel == crate::app::PanelFocus::Inspector {
+            panel = panel.border_l_2().border_color(p.focus_ring);
+        }
         let Some(image) = image else {
             panel = panel.child(crate::patterns::inspector::inspector_empty_hint(theme));
             return panel.into_any_element();
@@ -464,6 +518,28 @@ impl AppModel {
         let run_id = image.id.clone();
         let remove_image = image.clone();
         let view_containers_query = name.clone();
+        let full_id = image.id.clone();
+        let full_digest = image.digest.clone();
+        let id_key = format!("image-id:{full_id}");
+        let copied_id = self.copied_key.as_deref() == Some(id_key.as_str());
+        let digest_key = full_digest
+            .as_deref()
+            .map(|d| format!("image-digest:{d}"))
+            .unwrap_or_default();
+        let copied_digest =
+            !digest_key.is_empty() && self.copied_key.as_deref() == Some(digest_key.as_str());
+        let id_cb = listener_cb(cx, {
+            let full_id = full_id.clone();
+            move |this, _, _, cx| {
+                this.copy_to_clipboard(format!("image-id:{full_id}"), full_id.clone(), cx);
+            }
+        });
+        let digest_cb = listener_cb(cx, {
+            let digest = full_digest.clone().unwrap_or_default();
+            move |this, _, _, cx| {
+                this.copy_to_clipboard(format!("image-digest:{digest}"), digest.clone(), cx);
+            }
+        });
         let header = div()
             .flex()
             .items_center()
@@ -476,6 +552,7 @@ impl AppModel {
             .border_color(p.border_subtle)
             .child(
                 div()
+                    .min_w(px(0.0))
                     .text_color(p.text_primary)
                     .text_size(px(tokens::TITLE_CARD.size))
                     .font_weight(tokens::TITLE_CARD.weight)
@@ -484,23 +561,48 @@ impl AppModel {
                     .child(name.clone()),
             )
             .child(
-                button(
-                    theme,
-                    "image-run-container",
-                    t!("Executar container").to_string(),
-                    ButtonVariant::Primary,
-                    ButtonSize::Sm,
-                    false,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let mut form = crate::app::ContainerForm::default();
-                    form.image = if let Some(img) = this.images.iter().find(|i| i.id == run_id) {
-                        img.repo_tag()
-                    } else {
-                        String::new()
-                    };
-                    this.open_dialog(DialogState::NewContainer(form), cx);
-                })),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(tokens::space::XS))
+                    .child(
+                        button(
+                            theme,
+                            "image-run-container",
+                            t!("Executar container").to_string(),
+                            ButtonVariant::Primary,
+                            ButtonSize::Sm,
+                            false,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let image = this
+                                .images
+                                .iter()
+                                .find(|i| i.id == run_id)
+                                .map(|img| img.repo_tag())
+                                .unwrap_or_default();
+                            let form = crate::app::ContainerForm {
+                                image,
+                                ..crate::app::ContainerForm::default()
+                            };
+                            this.open_dialog(DialogState::NewContainer(form), cx);
+                        })),
+                    )
+                    .child(
+                        icon_button(
+                            theme,
+                            "image-inspector-close",
+                            "×",
+                            t!("Fechar inspetor").to_string(),
+                            28.0,
+                            ButtonVariant::Ghost,
+                            false,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.inspector_open = false;
+                            cx.notify();
+                        })),
+                    ),
             );
         panel = panel.child(header);
         let mut body = crate::patterns::inspector::inspector_body(theme);
@@ -509,19 +611,27 @@ impl AppModel {
                 .text_color(p.text_secondary)
                 .text_size(px(tokens::SMALL.size))
                 .font_family(UI_FONT)
-                .child(if image.in_use() {
-                    t!(
-                        "%{count} containers usam esta imagem",
-                        count = image.containers.max(image.used_by.len())
-                    )
-                    .to_string()
-                } else {
-                    t!("Nenhum container usa esta imagem").to_string()
-                }),
+                .child(usage_label(image.containers.max(image.used_by.len()))),
         );
-        body = body.child(key_value_row(theme, &t!("ID"), &short_id(&image.id), true));
+        body = body.child(key_value_copy_row(
+            theme,
+            "image-id-row",
+            &t!("ID"),
+            &short_id(&image.id),
+            true,
+            copied_id,
+            Some(id_cb),
+        ));
         if let Some(digest) = &image.digest {
-            body = body.child(key_value_row(theme, &t!("Digest"), &short_id(digest), true));
+            body = body.child(key_value_copy_row(
+                theme,
+                "image-digest-row",
+                &t!("Digest"),
+                &short_id(digest),
+                true,
+                copied_digest,
+                Some(digest_cb),
+            ));
         }
         body = body.child(key_value_row(
             theme,
@@ -598,5 +708,26 @@ impl AppModel {
         );
         panel = panel.child(body);
         panel.into_any_element()
+    }
+}
+
+fn usage_label(count: usize) -> String {
+    match count {
+        0 => t!("Nenhum container usa esta imagem").to_string(),
+        1 => t!("1 container usa esta imagem").to_string(),
+        n => t!("%{count} containers usam esta imagem", count = n).to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn usage_label_pluralizes() {
+        let _ = crate::i18n::set_locale("pt-BR");
+        assert_eq!(usage_label(0), "Nenhum container usa esta imagem");
+        assert_eq!(usage_label(1), "1 container usa esta imagem");
+        assert_eq!(usage_label(3), "3 containers usam esta imagem");
     }
 }

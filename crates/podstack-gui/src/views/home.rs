@@ -21,10 +21,10 @@ impl AppModel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let _ = window;
-        let header = page_header(
-            theme,
-            t!("Início").to_string(),
-            t!("Estado do engine, contadores e ações rápidas").to_string(),
+        let offline = self.daemon.is_offline();
+        let header_actions = if offline {
+            Vec::new()
+        } else {
             vec![button(
                 theme,
                 "home-new-container",
@@ -36,13 +36,20 @@ impl AppModel {
             .on_click(cx.listener(|this, _, _, cx| {
                 this.open_dialog(DialogState::NewContainer(Default::default()), cx);
             }))
-            .into_any_element()],
+            .into_any_element()]
+        };
+        let header = page_header(
+            theme,
+            t!("Início").to_string(),
+            if offline {
+                t!("Daemon indisponível — ações de escrita desabilitadas").to_string()
+            } else {
+                t!("Estado do engine, contadores e ações rápidas").to_string()
+            },
+            header_actions,
         );
 
-        let offline_empty = self.daemon.is_offline()
-            && self.containers.is_empty()
-            && self.machines.is_empty()
-            && !self.containers_loaded;
+        let offline_empty = offline;
 
         let body: AnyElement = if offline_empty {
             self.render_offline_full(theme, cx)
@@ -151,7 +158,7 @@ impl AppModel {
                             .text_size(px(tokens::LABEL.size))
                             .font_weight(tokens::LABEL.weight)
                             .font_family(UI_FONT)
-                            .child(label),
+                            .child(label.to_uppercase()),
                     )
                     .child(
                         div()
@@ -261,9 +268,9 @@ impl AppModel {
                 theme,
                 "home-quick-container",
                 t!("Novo container").to_string(),
-                ButtonVariant::Primary,
+                ButtonVariant::Secondary,
                 ButtonSize::Md,
-                false,
+                self.daemon.is_offline(),
             )
             .on_click(cx.listener(|this, _, _, cx| {
                 this.open_dialog(DialogState::NewContainer(Default::default()), cx);
@@ -276,7 +283,7 @@ impl AppModel {
                 t!("Nova máquina").to_string(),
                 ButtonVariant::Secondary,
                 ButtonSize::Md,
-                false,
+                self.daemon.is_offline(),
             )
             .on_click(cx.listener(|this, _, _, cx| {
                 this.open_dialog(DialogState::NewMachine(MachineForm::default()), cx);
@@ -289,7 +296,7 @@ impl AppModel {
                 t!("Puxar imagem").to_string(),
                 ButtonVariant::Secondary,
                 ButtonSize::Md,
-                false,
+                self.daemon.is_offline(),
             )
             .on_click(cx.listener(|this, _, _, cx| {
                 this.open_dialog(
@@ -309,7 +316,7 @@ impl AppModel {
                 t!("Criar volume").to_string(),
                 ButtonVariant::Secondary,
                 ButtonSize::Md,
-                false,
+                self.daemon.is_offline(),
             )
             .on_click(cx.listener(|this, _, _, cx| {
                 this.open_dialog(
@@ -329,7 +336,7 @@ impl AppModel {
                 t!("Criar rede").to_string(),
                 ButtonVariant::Secondary,
                 ButtonSize::Md,
-                false,
+                self.daemon.is_offline(),
             )
             .on_click(cx.listener(|this, _, _, cx| {
                 this.open_dialog(
@@ -361,7 +368,11 @@ impl AppModel {
                     .text_color(p.text_secondary)
                     .text_size(px(tokens::BODY.size))
                     .font_family(UI_FONT)
-                    .child(t!("Nenhum evento recente.").to_string()),
+                    .child(if !self.containers_loaded {
+                        t!("Carregando eventos…").to_string()
+                    } else {
+                        t!("Nenhum evento recente.").to_string()
+                    }),
             );
         }
         let recent: Vec<_> = self.recent_events.iter().rev().take(8).cloned().collect();
@@ -412,7 +423,7 @@ impl AppModel {
             .display()
             .to_string();
         let message = match &self.daemon {
-            DaemonStatus::Offline { message, .. } => message.clone(),
+            DaemonStatus::Offline { message, .. } => crate::i18n::safe_message(message),
             _ => String::new(),
         };
         div()
@@ -500,7 +511,7 @@ impl AppModel {
                             let diag = serde_json::json!({
                                 "socket": socket,
                                 "daemon": match &this.daemon {
-                                    DaemonStatus::Offline { message, since } => serde_json::json!({"state": "offline", "message": message, "since": since.to_rfc3339()}),
+                                    DaemonStatus::Offline { message, since } => serde_json::json!({"state": "offline", "message": crate::i18n::safe_message(message), "since": since.to_rfc3339()}),
                                     _ => serde_json::json!({"state": "unknown"}),
                                 },
                                 "version": env!("CARGO_PKG_VERSION"),
@@ -520,8 +531,8 @@ impl AppModel {
 fn section_title(theme: &Theme, title: String) -> gpui::Div {
     div()
         .text_color(theme.palette.text_secondary)
-        .text_size(px(tokens::TITLE_CARD.size))
-        .font_weight(tokens::TITLE_CARD.weight)
+        .text_size(px(tokens::LABEL.size))
+        .font_weight(tokens::LABEL.weight)
         .font_family(UI_FONT)
-        .child(title)
+        .child(title.to_uppercase())
 }

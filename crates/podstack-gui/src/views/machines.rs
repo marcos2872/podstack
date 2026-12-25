@@ -11,6 +11,7 @@ use crate::components::empty_state::{empty_state, empty_state_compact};
 use crate::components::icon_button::icon_button;
 use crate::components::segmented::{segment, segmented_bar};
 use crate::components::skeleton::skeleton_table;
+use crate::components::tooltip::with_tooltip;
 use crate::filter::{filter_machines, MachineFilter, MachineSort};
 use crate::patterns::page_header::page_header;
 use crate::patterns::resource_row::{col_cell, machine_tone, name_cell, row_frame, status_cell};
@@ -174,27 +175,37 @@ impl AppModel {
                     ButtonSize::Sm,
                     false,
                 )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.open_toolbar_menu(MenuKind::MachineSort, cx);
+                .on_click(cx.listener(|this, ev: &gpui::ClickEvent, _, cx| {
+                    this.open_toolbar_menu_at(
+                        MenuKind::MachineSort,
+                        ev.position().x.as_f32(),
+                        ev.position().y.as_f32() + 4.0,
+                        cx,
+                    );
                 })),
             )
             .child(spacer())
-            .child(toolbar_count(
-                theme,
-                t!(
-                    "%{visible} de %{total} máquinas",
-                    visible = filter_machines(
-                        &self.machines,
-                        &self.search_query,
-                        self.machine_filter,
-                        self.machine_sort.key,
-                        self.machine_sort.order
-                    )
-                    .len(),
-                    total = self.machines.len()
-                )
-                .to_string(),
-            ));
+            .when(
+                !self.search_query.trim().is_empty() || self.machine_filter != MachineFilter::All,
+                |el| {
+                    el.child(toolbar_count(
+                        theme,
+                        t!(
+                            "%{visible} de %{total} máquinas",
+                            visible = filter_machines(
+                                &self.machines,
+                                &self.search_query,
+                                self.machine_filter,
+                                self.machine_sort.key,
+                                self.machine_sort.order
+                            )
+                            .len(),
+                            total = self.machines.len()
+                        )
+                        .to_string(),
+                    ))
+                },
+            );
 
         let visible: Vec<MachineVm> = filter_machines(
             &self.machines,
@@ -241,8 +252,8 @@ impl AppModel {
                 theme,
                 &t!("SSH"),
                 false,
-                140.0,
-                true,
+                180.0,
+                false,
             ))
             .child(crate::patterns::resource_list::header_cell(
                 theme,
@@ -253,134 +264,164 @@ impl AppModel {
             ))
             .child(div().w(px(120.0)).flex_none());
         body = body.child(head);
-        let content: AnyElement =
-            if !self.machines_loaded && self.inflight.contains(&ResourceKind::Machines) {
-                skeleton_table(
+        let content: AnyElement = if !self.machines_loaded
+            && self.inflight.contains(&ResourceKind::Machines)
+        {
+            skeleton_table(
+                theme,
+                "machines-skeleton",
+                &[160.0, 120.0, 110.0, 130.0, 80.0],
+            )
+        } else if self.machines.is_empty() {
+            empty_state(
+                theme,
+                t!("Nenhuma máquina ainda").to_string(),
+                t!("Crie uma VM Linux com QEMU/KVM e acesso SSH em segundos.").to_string(),
+            )
+            .child(
+                button(
                     theme,
-                    "machines-skeleton",
-                    &[160.0, 120.0, 110.0, 130.0, 80.0],
+                    "empty-new-machine",
+                    t!("Nova máquina").to_string(),
+                    ButtonVariant::Primary,
+                    ButtonSize::Md,
+                    false,
                 )
-            } else if self.machines.is_empty() {
-                empty_state(
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.open_dialog(DialogState::NewMachine(MachineForm::default()), cx);
+                })),
+            )
+            .into_any_element()
+        } else if visible.is_empty() {
+            empty_state_compact(
+                theme,
+                t!("Nenhuma máquina corresponde aos filtros").to_string(),
+                t!("Limpe a busca ou ajuste o filtro.").to_string(),
+            )
+            .into_any_element()
+        } else {
+            let scroll = self.machine_scroll.clone();
+            let mut rows = div()
+                .id("machines-list")
+                .role(gpui::Role::ListBox)
+                .aria_label(t!("Lista de máquinas").to_string())
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h(px(0.0))
+                .overflow_y_scroll()
+                .track_scroll(&scroll);
+            for (idx, machine) in visible.iter().enumerate() {
+                let id = machine.effective_id().to_string();
+                let open_id = id.clone();
+                let ctx_id = id.clone();
+                let selected = self.machine_sel.is_selected(&id);
+                let focused = self.machine_sel.focused == Some(idx);
+                let hovered = self.hovered_row.as_deref() == Some(id.as_str());
+                let show_actions = selected || focused || hovered;
+                let hover_id = id.clone();
+                let hover_id_leave = id.clone();
+                let pending = self.machine_pending.get(&id).cloned();
+                let state_text = pending
+                    .clone()
+                    .unwrap_or_else(|| machine_state_text(machine.state));
+                let tone = machine_tone(machine.state);
+                let distro = if machine.distro_version.is_empty() {
+                    machine.distro.clone()
+                } else {
+                    format!("{} {}", machine.distro, machine.distro_version)
+                };
+                let ssh = machine.ssh_target();
+                let resources = machine.resources_summary();
+                let linux = machine.state.is_running();
+                let start_id = id.clone();
+                let start_name = machine.name.clone();
+                let ssh_machine = machine.clone();
+                let menu_id = id.clone();
+                let mut row = row_frame(
                     theme,
-                    t!("Nenhuma máquina ainda").to_string(),
-                    t!("Crie uma VM Linux com QEMU/KVM e acesso SSH em segundos.").to_string(),
+                    ("machine-row", idx),
+                    theme.row_h().as_f32(),
+                    selected,
+                    focused,
+                    true,
                 )
-                .child(
-                    button(
-                        theme,
-                        "empty-new-machine",
-                        t!("Nova máquina").to_string(),
-                        ButtonVariant::Primary,
-                        ButtonSize::Md,
+                .aria_label(format!(
+                    "{}, {}, {}, {}, {}",
+                    machine.name, distro, state_text, ssh, resources
+                ))
+                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                    if *hovered {
+                        if this.hovered_row.as_deref() != Some(hover_id.as_str()) {
+                            this.hovered_row = Some(hover_id.clone());
+                            cx.notify();
+                        }
+                    } else if this.hovered_row.as_deref() == Some(hover_id_leave.as_str()) {
+                        this.hovered_row = None;
+                        cx.notify();
+                    }
+                }))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.machine_sel.click(
+                        &open_id,
+                        idx,
+                        std::slice::from_ref(&open_id),
                         false,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.open_dialog(DialogState::NewMachine(MachineForm::default()), cx);
-                    })),
-                )
-                .into_any_element()
-            } else if visible.is_empty() {
-                empty_state_compact(
+                        false,
+                    );
+                    this.open_machine_detail(open_id.clone(), cx);
+                }))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                        this.machine_sel.right_click(&ctx_id, idx);
+                        this.open_context_menu(
+                            ContextMenuTarget::Machine(ctx_id.clone()),
+                            MenuKind::Context,
+                            ev.position.x.as_f32(),
+                            ev.position.y.as_f32(),
+                            cx,
+                        );
+                    }),
+                );
+                row = row.child(name_cell(theme, machine.name.clone(), true));
+                row = row.child(
+                    col_cell(theme, 140.0, false)
+                        .text_color(p.text_secondary)
+                        .child(distro),
+                );
+                row = row.child(div().w(px(130.0)).flex_none().child(status_cell(
                     theme,
-                    t!("Nenhuma máquina corresponde aos filtros").to_string(),
-                    t!("Limpe a busca ou ajuste o filtro.").to_string(),
-                )
-                .into_any_element()
-            } else {
-                let mut rows = div()
-                    .id("machines-list")
-                    .role(gpui::Role::ListBox)
-                    .aria_label(t!("Lista de máquinas").to_string())
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .overflow_y_scroll();
-                for (idx, machine) in visible.iter().enumerate() {
-                    let id = machine.effective_id().to_string();
-                    let open_id = id.clone();
-                    let ctx_id = id.clone();
-                    let selected = self.machine_sel.focused == Some(idx);
-                    let pending = self.machine_pending.get(&id).cloned();
-                    let state_text = pending
-                        .clone()
-                        .unwrap_or_else(|| machine_state_text(machine.state));
-                    let tone = machine_tone(machine.state);
-                    let distro = if machine.distro_version.is_empty() {
-                        machine.distro.clone()
+                    if pending.is_some() {
+                        crate::components::status::StatusTone::Warning
                     } else {
-                        format!("{} {}", machine.distro, machine.distro_version)
-                    };
-                    let ssh = machine.ssh_target();
-                    let resources = machine.resources_summary();
-                    let linux = machine.state.is_running();
-                    let start_id = id.clone();
-                    let start_name = machine.name.clone();
-                    let ssh_machine = machine.clone();
-                    let menu_id = id.clone();
-                    let mut row = row_frame(
-                        theme,
-                        ("machine-row", idx),
-                        theme.row_h().as_f32(),
-                        selected,
-                        selected,
-                        true,
-                    )
-                    .aria_label(format!(
-                        "{}, {}, {}, {}, {}",
-                        machine.name, distro, state_text, ssh, resources
-                    ))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.machine_sel
-                            .click(&open_id, idx, &[open_id.clone()], false, false);
-                        this.open_machine_detail(open_id.clone(), cx);
-                    }))
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
-                            this.machine_sel.right_click(&ctx_id, idx);
-                            this.open_context_menu(
-                                ContextMenuTarget::Machine(ctx_id.clone()),
-                                MenuKind::Context,
-                                ev.position.x.as_f32(),
-                                ev.position.y.as_f32(),
-                                cx,
-                            );
-                        }),
-                    );
-                    row = row.child(name_cell(theme, machine.name.clone(), true));
-                    row = row.child(
-                        col_cell(theme, 140.0, false)
-                            .text_color(p.text_secondary)
-                            .child(distro),
-                    );
-                    row = row.child(div().w(px(130.0)).flex_none().child(status_cell(
-                        theme,
-                        if pending.is_some() {
-                            crate::components::status::StatusTone::Warning
-                        } else {
-                            tone
-                        },
-                        state_text,
-                        false,
-                    )));
-                    row = row.child(
-                        col_cell(theme, 140.0, true)
-                            .text_color(p.text_secondary)
-                            .child(ssh),
-                    );
-                    row = row.child(
-                        col_cell(theme, 96.0, true)
-                            .text_color(p.text_secondary)
-                            .child(resources),
-                    );
-                    let mut actions = div()
-                        .flex()
-                        .items_center()
-                        .gap(px(tokens::space::XS))
-                        .flex_none()
-                        .w(px(120.0));
+                        tone
+                    },
+                    state_text,
+                    false,
+                )));
+                let ssh_tip = ssh.clone();
+                row = row.child(with_tooltip(
+                    col_cell(theme, 180.0, true)
+                        .id(("machine-ssh-cell", idx))
+                        .whitespace_nowrap()
+                        .text_color(p.text_secondary)
+                        .child(ssh),
+                    ssh_tip,
+                ));
+                row = row.child(
+                    col_cell(theme, 96.0, true)
+                        .text_color(p.text_secondary)
+                        .child(resources),
+                );
+                let mut actions = div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(tokens::space::XS))
+                    .flex_none()
+                    .w(px(120.0));
+                if show_actions {
                     actions = actions.child(if linux {
                         icon_button(
                             theme,
@@ -420,13 +461,13 @@ impl AppModel {
                             );
                         }))
                     });
-                    actions = actions.child(
+                    actions = actions.child(with_tooltip(
                         icon_button(
                             theme,
                             ("machine-ssh", idx),
-                            "⌘",
+                            "SSH",
                             t!("SSH (terminal externo)").to_string(),
-                            26.0,
+                            28.0,
                             ButtonVariant::Ghost,
                             false,
                         )
@@ -442,8 +483,9 @@ impl AppModel {
                             });
                             cx.notify();
                         })),
-                    );
-                    actions = actions.child(
+                        t!("SSH (terminal externo)").to_string(),
+                    ));
+                    actions = actions.child(with_tooltip(
                         icon_button(
                             theme,
                             ("machine-more", idx),
@@ -453,22 +495,28 @@ impl AppModel {
                             ButtonVariant::Ghost,
                             false,
                         )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.open_context_menu(
-                                ContextMenuTarget::Machine(menu_id.clone()),
-                                MenuKind::Context,
-                                700.0,
-                                260.0,
-                                cx,
-                            );
-                        })),
-                    );
-                    row = row.child(actions);
-                    rows = rows.child(row);
+                        .on_click(cx.listener(
+                            move |this, ev: &gpui::ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.open_context_menu(
+                                    ContextMenuTarget::Machine(menu_id.clone()),
+                                    MenuKind::Context,
+                                    ev.position().x.as_f32(),
+                                    ev.position().y.as_f32() + 4.0,
+                                    cx,
+                                );
+                            },
+                        )),
+                        t!("Mais ações").to_string(),
+                    ));
+                } else {
+                    row = row.child(div().w(px(120.0)).flex_none());
                 }
-                rows.into_any_element()
-            };
+                row = row.child(actions);
+                rows = rows.child(row);
+            }
+            rows.into_any_element()
+        };
         body = body.child(content);
 
         div()

@@ -127,13 +127,16 @@ impl Selection {
             self.focused = None;
             return;
         }
-        let current = self.focused.unwrap_or(0) as isize;
-        let next = (current + delta).clamp(0, count as isize - 1) as usize;
+        // A primeira seta não pula o primeiro item: sem foco, começa no índice 0.
+        let next = match self.focused {
+            None => 0usize,
+            Some(current) => (current as isize + delta).clamp(0, count as isize - 1) as usize,
+        };
         let previous = self.focused;
         self.focused = Some(next);
         if extend {
             if self.anchor.is_none() {
-                self.anchor = previous;
+                self.anchor = previous.or(Some(next));
             }
             if let (Some(anchor), Some(id)) = (self.anchor, visible_ids.get(next)) {
                 let (a, b) = if anchor <= next {
@@ -279,6 +282,36 @@ mod tests {
         sel.focused = Some(5);
         sel.retain_existing(&["x".into(), "y".into()]);
         assert_eq!(sel.focused, Some(1));
+    }
+
+    #[test]
+    fn first_arrow_focuses_first_item_without_selecting() {
+        let visible = ids();
+        let mut sel = Selection::new();
+        sel.move_focus(1, visible.len(), false, &visible);
+        assert_eq!(sel.focused, Some(0));
+        assert!(sel.is_empty());
+        sel.move_focus(1, visible.len(), false, &visible);
+        assert_eq!(sel.focused, Some(1));
+        assert!(sel.is_empty());
+        // foco não altera seleção existente sem extend
+        sel.move_focus(-1, visible.len(), false, &visible);
+        assert_eq!(sel.focused, Some(0));
+        assert!(sel.is_empty());
+    }
+
+    #[test]
+    fn focus_move_extend_starts_from_first_item() {
+        let visible = ids();
+        let mut sel = Selection::new();
+        sel.move_focus(1, visible.len(), true, &visible);
+        assert_eq!(sel.focused, Some(0));
+        assert_eq!(sel.selected_ids(&visible), vec!["a".to_string()]);
+        sel.move_focus(1, visible.len(), true, &visible);
+        assert_eq!(
+            sel.selected_ids(&visible),
+            vec!["a".to_string(), "b".to_string()]
+        );
     }
 
     #[test]

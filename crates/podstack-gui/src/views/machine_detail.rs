@@ -2,7 +2,9 @@
 //! Detalhe da máquina (`/machines/:id`, D15): cabeçalho com breadcrumb,
 //! abas Visão geral, Terminal (externo, D5), Arquivos, Portas e Logs.
 
-use crate::app::{AppModel, ConfirmAction, DialogState, MachineTab, Route};
+use crate::app::{
+    AppModel, ConfirmAction, ContextMenuTarget, DialogState, MachineTab, MenuKind, Route,
+};
 use crate::backend::backend::{MachineActionKind, ResourceKind, TerminalTarget};
 use crate::backend::view_models::MachineDetailVm;
 use crate::components::badge::BadgeKind;
@@ -11,10 +13,11 @@ use crate::components::button::{button, ButtonSize, ButtonVariant};
 use crate::components::empty_state::empty_state;
 use crate::components::input::input_box;
 use crate::components::key_value::key_value_row;
-use crate::components::skeleton::{skeleton_bar, skeleton_table};
+use crate::components::skeleton::skeleton_table;
 use crate::components::status::status_pill_with_dot;
 use crate::components::tabs::{tab, tab_bar};
-use crate::format::{format_bytes, format_percent, format_relative_age};
+use crate::components::tooltip::with_tooltip;
+use crate::format::{format_bytes, format_percent_localized, format_relative_age};
 use crate::patterns::log_view::{external_terminal_panel, log_body, log_toolbar};
 use crate::patterns::page_header::detail_header;
 use crate::patterns::port_forward_list::port_forward_table;
@@ -142,73 +145,27 @@ impl AppModel {
             });
             cx.notify();
         }));
-        let clone_id = mid.clone();
-        let clone_src = name.clone();
-        let clone_btn = button(
-            theme,
-            "machine-clone",
-            t!("Clonar").to_string(),
-            ButtonVariant::Ghost,
-            ButtonSize::Md,
-            false,
-        )
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.open_dialog(
-                DialogState::CloneMachine {
-                    machine_id: clone_id.clone(),
-                    source_name: clone_src.clone(),
-                    name: format!("{clone_src}-copy"),
-                    error: None,
-                },
-                cx,
-            );
-        }));
-        let edit_btn = button(
-            theme,
-            "machine-edit",
-            t!("Editar recursos").to_string(),
-            ButtonVariant::Ghost,
-            ButtonSize::Md,
-            false,
-        )
-        .on_click(cx.listener({
-            let machine = machine.clone();
-            move |this, _, _, cx| {
-                this.open_dialog(
-                    DialogState::EditMachine {
-                        machine_id: machine.effective_id().to_string(),
-                        name: machine.name.clone(),
-                        cpus: machine.cpus.to_string(),
-                        memory_gib: (machine.memory_mib / 1024).to_string(),
-                        disk_gib: machine.disk_gib.to_string(),
-                        error: None,
-                        error_field: 0,
-                    },
+        let overflow_id = mid.clone();
+        let overflow_btn = with_tooltip(
+            button(
+                theme,
+                "machine-overflow",
+                t!("Mais ações").to_string(),
+                ButtonVariant::Ghost,
+                ButtonSize::Md,
+                false,
+            )
+            .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
+                this.open_context_menu(
+                    ContextMenuTarget::Machine(overflow_id.clone()),
+                    MenuKind::MachineOverflow,
+                    ev.position().x.as_f32(),
+                    ev.position().y.as_f32() + 4.0,
                     cx,
                 );
-            }
-        }));
-        let delete_btn = button(
-            theme,
-            "machine-delete",
-            t!("Excluir…").to_string(),
-            ButtonVariant::DangerGhost,
-            ButtonSize::Md,
-            false,
-        )
-        .on_click(cx.listener({
-            let id = mid.clone();
-            let name = name.clone();
-            move |this, _, _, cx| {
-                this.open_confirm(
-                    ConfirmAction::DeleteMachine {
-                        id: id.clone(),
-                        name: name.clone(),
-                    },
-                    cx,
-                );
-            }
-        }));
+            })),
+            t!("Mais ações").to_string(),
+        );
         let header = detail_header(
             theme,
             back,
@@ -228,9 +185,7 @@ impl AppModel {
                 .into_any_element(),
                 primary.into_any_element(),
                 ssh_btn.into_any_element(),
-                clone_btn.into_any_element(),
-                edit_btn.into_any_element(),
-                delete_btn.into_any_element(),
+                overflow_btn.into_any_element(),
             ],
         );
 
@@ -292,10 +247,11 @@ impl AppModel {
             }
             MachineTab::Logs => {
                 self.machine_logs_loading = true;
-                self.inflight.remove(&ResourceKind::Logs);
+                self.inflight.remove(&ResourceKind::MachineLogs);
                 self.request(crate::backend::BackendCommand::MachineLogs { id });
             }
             MachineTab::Ports => {
+                self.inflight.remove(&ResourceKind::MachinePorts);
                 self.request(crate::backend::BackendCommand::MachinePorts { id });
             }
             _ => {}
@@ -313,7 +269,7 @@ impl AppModel {
         let machine = detail.machine.clone();
         let stats = detail.stats.clone().unwrap_or_default();
         let mid = machine.effective_id().to_string();
-        let memory_total = (machine.memory_mib as u64) * 1024 * 1024;
+        let memory_total = machine.memory_mib * 1024 * 1024;
         let disk_used = machine.disk_used_bytes.unwrap_or(0);
         let disk_total = machine.disk_gib * 1024 * 1024 * 1024;
         let disk_pct = if disk_total == 0 {
@@ -340,7 +296,11 @@ impl AppModel {
         if let Some(err) = &self.machine_detail_error {
             body = body.child(crate::patterns::inspector::inspector_error_banner(
                 theme,
-                &format!("{} — {}", crate::i18n::error_title_for(err), err.message),
+                &format!(
+                    "{} — {}",
+                    crate::i18n::error_title_for(err),
+                    crate::i18n::safe_message(&err.message)
+                ),
             ));
         }
         body = body.child(
@@ -352,7 +312,7 @@ impl AppModel {
                 .child(stat_card(
                     theme,
                     t!("CPU").to_string(),
-                    format_percent(stats.cpu_percent),
+                    format_percent_localized(stats.cpu_percent, crate::i18n::is_pt_br()),
                     None,
                     None,
                     &stats.cpu_samples,
@@ -370,7 +330,7 @@ impl AppModel {
                         )
                         .to_string(),
                     ),
-                    Some(format_percent(mem_pct)),
+                    Some(format_percent_localized(mem_pct, crate::i18n::is_pt_br())),
                     &stats.mem_samples,
                     p.accent_brand,
                     Some(100.0),
@@ -386,8 +346,8 @@ impl AppModel {
                         )
                         .to_string(),
                     ),
-                    Some(format_percent(disk_pct)),
-                    &[],
+                    Some(format_percent_localized(disk_pct, crate::i18n::is_pt_br())),
+                    &[disk_pct],
                     crate::components::progress::memory_tone(theme, disk_pct / 100.0),
                     None,
                 ))
@@ -409,49 +369,34 @@ impl AppModel {
                 )),
         );
 
-        // Recursos
-        let mut resources = div()
-            .flex()
-            .flex_col()
-            .gap(px(tokens::space::MD))
-            .w_full()
-            .child(crate::patterns::inspector::inspector_section(
-                theme,
-                &t!("Recursos"),
-            ));
-        resources = resources
-            .child(key_value_row(
-                theme,
-                &t!("CPUs"),
-                &format!("{} vCPU", machine.cpus),
-                true,
-            ))
-            .child(key_value_row(
+        // Recursos (coluna esquerda do layout em 2 colunas)
+        let resources_children: Vec<AnyElement> = vec![
+            key_value_row(theme, &t!("CPUs"), &format!("{} vCPU", machine.cpus), true)
+                .into_any_element(),
+            key_value_row(
                 theme,
                 &t!("Memória"),
                 &format!("{} GiB", machine.memory_mib / 1024),
                 true,
-            ))
-            .child(key_value_row(
+            )
+            .into_any_element(),
+            key_value_row(
                 theme,
                 &t!("Disco"),
                 &format!("{} GiB", machine.disk_gib),
                 true,
-            ))
-            .child(key_value_row(theme, &t!("Usuário"), &machine.user, false))
-            .child(key_value_row(
+            )
+            .into_any_element(),
+            key_value_row(theme, &t!("Usuário"), &machine.user, false).into_any_element(),
+            key_value_row(
                 theme,
                 &t!("Criada"),
                 &format_relative_age(machine.created_at, self.now, crate::i18n::is_pt_br()),
                 false,
-            ))
-            .child(key_value_row(
-                theme,
-                &t!("SSH"),
-                &machine.ssh_target(),
-                true,
-            ))
-            .child(key_value_row(
+            )
+            .into_any_element(),
+            key_value_row(theme, &t!("SSH"), &machine.ssh_target(), true).into_any_element(),
+            key_value_row(
                 theme,
                 &t!("Modo isolado"),
                 &if machine.isolated {
@@ -460,8 +405,9 @@ impl AppModel {
                     t!("Não").to_string()
                 },
                 false,
-            ))
-            .child(key_value_row(
+            )
+            .into_any_element(),
+            key_value_row(
                 theme,
                 &t!("Encaminhar SSH agent"),
                 &if machine.forward_ssh_agent {
@@ -470,8 +416,9 @@ impl AppModel {
                     t!("Desligado").to_string()
                 },
                 false,
-            ));
-        body = body.child(resources);
+            )
+            .into_any_element(),
+        ];
 
         // Snapshots
         let mut snapshots = div()
@@ -637,14 +584,106 @@ impl AppModel {
                     ),
             );
         }
-        body = body.child(snapshots);
+        let mut ports_preview = div()
+            .flex()
+            .flex_col()
+            .gap(px(tokens::space::MD))
+            .w_full()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(crate::patterns::inspector::inspector_section(
+                        theme,
+                        &t!("Prévia de portas"),
+                    ))
+                    .child(
+                        button(
+                            theme,
+                            "machine-preview-ports",
+                            t!("Ver portas").to_string(),
+                            ButtonVariant::Ghost,
+                            ButtonSize::Sm,
+                            false,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.set_machine_tab(MachineTab::Ports, cx);
+                        })),
+                    ),
+            );
+        if detail.ports.is_empty() {
+            ports_preview = ports_preview.child(
+                div()
+                    .text_color(p.text_secondary)
+                    .text_size(px(tokens::SMALL.size))
+                    .child(t!("Nenhuma porta encaminhada.").to_string()),
+            );
+        }
+        for port in detail.ports.clone() {
+            let bind = if port.bind_lan {
+                t!("LAN").to_string()
+            } else {
+                t!("localhost").to_string()
+            };
+            ports_preview = ports_preview.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(tokens::space::MD))
+                    .whitespace_nowrap()
+                    .text_size(px(tokens::MONO_SM.size))
+                    .font_family(tokens::MONO_FONT)
+                    .text_color(p.text_primary)
+                    .child(format!(
+                        "{}→{} {}",
+                        port.host_port, port.guest_port, port.protocol
+                    ))
+                    .child(
+                        div()
+                            .text_color(p.text_secondary)
+                            .text_size(px(tokens::SMALL.size))
+                            .font_family(UI_FONT)
+                            .child(bind),
+                    ),
+            );
+        }
+        let right_col = div()
+            .flex()
+            .flex_col()
+            .gap(px(tokens::space::XXXL))
+            .flex_1()
+            .min_w(px(260.0))
+            .child(snapshots)
+            .child(ports_preview);
+        let left_col = div()
+            .flex()
+            .flex_col()
+            .gap(px(tokens::space::MD))
+            .flex_1()
+            .min_w(px(260.0))
+            .child(crate::patterns::inspector::inspector_section(
+                theme,
+                &t!("Recursos"),
+            ))
+            .children(resources_children);
+        let cols = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_start()
+            .gap(px(tokens::space::XXXL))
+            .w_full()
+            .child(left_col)
+            .child(right_col);
+        body = body.child(cols);
 
         body = body.child(
             div()
                 .flex()
                 .items_center()
                 .gap(px(tokens::space::MD))
-                .child(skeleton_bar(theme, "machine-overview-bar", 120.0, 6.0))
                 .child(
                     button(
                         theme,
@@ -684,8 +723,7 @@ impl AppModel {
             &command,
             &t!(
                 "O V1 abre o terminal externo (D5); o console embutido em GPUI fica adiado. O SSH agent é opcional na criação."
-            )
-            .to_string(),
+            ),
         );
         div()
             .flex()
@@ -963,7 +1001,7 @@ impl AppModel {
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.machine_logs_loading = true;
-                    this.inflight.remove(&ResourceKind::Logs);
+                    this.inflight.remove(&ResourceKind::MachineLogs);
                     this.request(crate::backend::BackendCommand::MachineLogs { id: id.clone() });
                     cx.notify();
                 })),

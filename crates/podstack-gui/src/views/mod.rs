@@ -16,7 +16,7 @@ pub mod settings;
 pub mod settings_agents;
 pub mod volumes;
 
-use crate::app::{engine_summary, AppModel, DaemonStatus, Route};
+use crate::app::{engine_summary, AppModel, DaemonStatus, PanelFocus, Route};
 use crate::components::banner::{banner, BannerKind};
 use crate::components::button::{button, ButtonSize, ButtonVariant};
 use crate::components::toast::toast_card;
@@ -48,7 +48,16 @@ pub fn render_root(
         }));
 
     let sidebar = model.render_sidebar(theme, rail, window, cx);
-    root = root.child(sidebar);
+    let active_panel = model.active_panel;
+    let sidebar_el = div()
+        .flex()
+        .h_full()
+        .flex_none()
+        .when(active_panel == PanelFocus::Sidebar, |el| {
+            el.border_r_2().border_color(theme.palette.focus_ring)
+        })
+        .child(sidebar);
+    root = root.child(sidebar_el);
 
     let mut main = main_column();
     main = main.child(model.render_top_banners(theme, cx));
@@ -64,8 +73,24 @@ pub fn render_root(
         Route::Agents => model.render_agents(theme, window, cx),
         Route::Settings => model.render_settings(theme, window, cx),
     };
-    main = main.child(content_area().child(content));
-    main = main.child(model.render_status_bar(theme, cx));
+    let content_wrapped = div()
+        .flex()
+        .flex_1()
+        .min_h(px(0.0))
+        .w_full()
+        .when(active_panel == PanelFocus::List, |el| {
+            el.border_t_2().border_color(theme.palette.focus_ring)
+        })
+        .child(content);
+    main = main.child(content_area().child(content_wrapped));
+    let status = model.render_status_bar(theme, cx);
+    main = main.child(
+        div()
+            .when(active_panel == PanelFocus::StatusBar, |el| {
+                el.border_t_2().border_color(theme.palette.focus_ring)
+            })
+            .child(status),
+    );
     root = root.child(main);
 
     root = root.child(render_announcer(theme, &model.announcer_message));
@@ -119,6 +144,7 @@ impl AppModel {
                 .last_success
                 .map(|ts| ts.with_timezone(&chrono::Local).format("%H:%M").to_string())
                 .unwrap_or_else(|| "—".to_string());
+            let safe = crate::i18n::safe_message(&message);
             let mut row = banner(
                 theme,
                 BannerKind::Warning,
@@ -126,14 +152,14 @@ impl AppModel {
                 if self.last_success.is_some() {
                     t!(
                         "Não foi possível falar com o daemon (%{msg}). Mostrando dados de %{time}.",
-                        msg = message,
+                        msg = safe,
                         time = when
                     )
                     .to_string()
                 } else {
                     t!(
                         "Não foi possível falar com o daemon (%{msg}). O app continua aberto, mas não pode listar nem alterar recursos.",
-                        msg = message
+                        msg = safe
                     )
                     .to_string()
                 },
@@ -159,14 +185,13 @@ impl AppModel {
         }
         if let Some(error) = self.last_error.clone() {
             let body = format!(
-                "{}{}{}",
-                error.message,
+                "{}{}",
+                crate::i18n::safe_message(&error.message),
                 error
                     .remediation
                     .as_ref()
-                    .map(|r| format!(" · {r}"))
+                    .map(|r| format!(" · {}", crate::i18n::safe_message(r)))
                     .unwrap_or_default(),
-                format!(" · {}", error.code)
             );
             let row = banner(
                 theme,
@@ -295,9 +320,13 @@ impl AppModel {
             mrunning = machines_running
         );
         let pending = self.approvals.len();
-        let mcp_active = self.policy.server_running;
+        let offline = self.daemon.is_offline();
+        let mcp_active = !offline && self.policy.server_running;
         let connections = self.connections.len();
-        let full_access = self.policy.is_full_access();
+        let full_access = !offline && self.policy.is_full_access();
+        let trusted_without_destructive = !offline
+            && self.policy.mode == podstack_core::PolicyMode::Trusted
+            && !self.policy.trust_destructive;
 
         let mut bar = status_bar(theme)
             .id("status-bar")
@@ -316,7 +345,9 @@ impl AppModel {
                 ),
         );
         let mut right = div().flex().items_center().gap(px(tokens::space::LG));
-        right = right.child(div().font_family(tokens::MONO_FONT).child(counts));
+        if !offline {
+            right = right.child(div().font_family(tokens::MONO_FONT).child(counts));
+        }
         if pending > 0 {
             right = right.child(
                 div()
@@ -357,7 +388,11 @@ impl AppModel {
                 div()
                     .id("status-full-access")
                     .role(gpui::Role::Button)
-                    .aria_label(t!("Agentes em acesso total").to_string())
+                    .aria_label(if self.policy.trust_destructive {
+                        t!("Agentes em acesso total").to_string()
+                    } else {
+                        t!("Agentes: confirmar destrutivas").to_string()
+                    })
                     .cursor_pointer()
                     .px(px(tokens::space::SM))
                     .rounded(px(radius::SM))
@@ -369,7 +404,30 @@ impl AppModel {
                             crate::backend::view_models::SettingsCategory::Agents;
                         cx.notify();
                     }))
-                    .child(t!("Agentes: acesso total").to_string()),
+                    .child(if self.policy.trust_destructive {
+                        t!("Agentes: acesso total").to_string()
+                    } else {
+                        t!("Agentes: confirmar destrutivas").to_string()
+                    }),
+            );
+        } else if trusted_without_destructive {
+            right = right.child(
+                div()
+                    .id("status-full-access-partial")
+                    .role(gpui::Role::Button)
+                    .aria_label(t!("Agentes: confirmar destrutivas").to_string())
+                    .cursor_pointer()
+                    .px(px(tokens::space::SM))
+                    .rounded(px(radius::SM))
+                    .bg(p.warning_soft)
+                    .text_color(p.warning_text)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.navigate(Route::Settings, cx);
+                        this.settings_category =
+                            crate::backend::view_models::SettingsCategory::Agents;
+                        cx.notify();
+                    }))
+                    .child(t!("Agentes: confirmar destrutivas").to_string()),
             );
         }
         right = right.child(

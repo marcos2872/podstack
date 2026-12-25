@@ -6,6 +6,7 @@ use crate::app::{AgentsTab, AppModel, MenuKind, Route};
 use crate::backend::backend::ResourceKind;
 use crate::backend::view_models::SettingsCategory;
 use crate::backend::BackendCommand;
+use crate::components::banner::{banner, BannerKind};
 use crate::components::button::{button, ButtonSize, ButtonVariant};
 use crate::components::empty_state::{empty_state, empty_state_compact};
 use crate::components::key_value::key_value_row;
@@ -13,7 +14,7 @@ use crate::components::segmented::{segment, segmented_bar};
 use crate::components::skeleton::skeleton_table;
 use crate::components::tabs::{tab, tab_bar};
 use crate::filter::{filter_audit, AuditFilter};
-use crate::format::format_relative_age;
+use crate::format::{format_relative_age, truncate_end};
 use crate::patterns::agents_overview::{
     full_access_banner, pending_approval_banner, policy_chip, server_status_badge,
 };
@@ -79,11 +80,37 @@ impl AppModel {
                 this.settings_category = SettingsCategory::Agents;
                 this.navigate(Route::Settings, cx);
             });
+            let banner_el: AnyElement = if self.policy.trust_destructive {
+                full_access_banner(theme, cb).into_any_element()
+            } else {
+                banner(
+                    theme,
+                    BannerKind::Warning,
+                    t!("Agentes em acesso total").to_string(),
+                    t!("Mutações não pedem aprovação; ações destrutivas ainda exigem confirmação porque “confiar em destrutivas” está desligado.")
+                        .to_string(),
+                )
+                .child(
+                    button(
+                        theme,
+                        "banner-change-policy-partial",
+                        t!("Mudar política").to_string(),
+                        ButtonVariant::Ghost,
+                        ButtonSize::Sm,
+                        false,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.settings_category = SettingsCategory::Agents;
+                        this.navigate(Route::Settings, cx);
+                    })),
+                )
+                .into_any_element()
+            };
             col = col.child(
                 div()
                     .px(px(tokens::space::XXL))
                     .pt(px(tokens::space::LG))
-                    .child(full_access_banner(theme, cb)),
+                    .child(banner_el),
             );
         }
         if !self.approvals.is_empty() {
@@ -274,9 +301,15 @@ impl AppModel {
                 .selected_connection
                 .as_ref()
                 .and_then(|id| self.connections.iter().find(|c| &c.id == id).cloned());
-            let mut panel =
-                crate::patterns::inspector::inspector_panel(theme, tokens::size::INSPECTOR, false);
             if let Some(conn) = selected {
+                let mut panel = crate::patterns::inspector::inspector_panel(
+                    theme,
+                    tokens::size::INSPECTOR,
+                    false,
+                );
+                if self.active_panel == crate::app::PanelFocus::Inspector {
+                    panel = panel.border_l_2().border_color(p.focus_ring);
+                }
                 let revoke_id = conn.id.clone();
                 let mut body = crate::patterns::inspector::inspector_body(theme);
                 body = body
@@ -304,8 +337,8 @@ impl AppModel {
                     .child(key_value_row(
                         theme,
                         &t!("Última ação"),
-                        &conn.last_action,
-                        false,
+                        &truncate_end(&conn.last_action, 42),
+                        true,
                     ))
                     .child(key_value_row(
                         theme,
@@ -336,10 +369,8 @@ impl AppModel {
                         })),
                     );
                 panel = panel.child(body);
-            } else {
-                panel = panel.child(crate::patterns::inspector::inspector_empty_hint(theme));
+                content = content.child(panel);
             }
-            content = content.child(panel);
         }
 
         div()
@@ -361,7 +392,7 @@ impl AppModel {
     ) -> AnyElement {
         let p = theme.palette;
         let focus = self.search_focus.clone();
-        let placeholder = t!("Buscar ações, recursos, agentes…").to_string();
+        let placeholder = t!("Buscar na auditoria…").to_string();
         let on_clear = listener_cb(cx, |this, _, _, cx| {
             this.search_query.clear();
             this.on_search_changed(cx);
@@ -577,9 +608,15 @@ impl AppModel {
                 .selected_audit
                 .as_ref()
                 .and_then(|id| self.audit.iter().find(|e| &e.id == id).cloned());
-            let mut panel =
-                crate::patterns::inspector::inspector_panel(theme, tokens::size::INSPECTOR, false);
             if let Some(event) = selected {
+                let mut panel = crate::patterns::inspector::inspector_panel(
+                    theme,
+                    tokens::size::INSPECTOR,
+                    false,
+                );
+                if self.active_panel == crate::app::PanelFocus::Inspector {
+                    panel = panel.border_l_2().border_color(p.focus_ring);
+                }
                 let event_copy = event.clone();
                 let resource = event.resource.clone();
                 let mut body = crate::patterns::inspector::inspector_body(theme);
@@ -601,24 +638,8 @@ impl AppModel {
                                 )
                                 .on_click(cx.listener(
                                     move |this, _, _, cx| {
-                                        let payload = serde_json::json!({
-                                            "id": event_copy.id,
-                                            "ts": event_copy.ts.map(|t| t.to_rfc3339()),
-                                            "client": event_copy.client,
-                                            "session": event_copy.session,
-                                            "origin": event_copy.origin,
-                                            "action": event_copy.capability,
-                                            "resource": event_copy.resource,
-                                            "result": event_copy.result.label_key(),
-                                            "policy": event_copy.policy,
-                                            "decision": event_copy.decision,
-                                            "command": event_copy.command,
-                                            "args": event_copy.args_redacted,
-                                            "durationMs": event_copy.duration_ms,
-                                            "exitCode": event_copy.exit_code,
-                                            "traceId": event_copy.trace_id,
-                                            "approvalId": event_copy.approval_id,
-                                        });
+                                        let payload =
+                                            crate::app::audit_event_export_json(&event_copy);
                                         this.copy_to_clipboard(
                                             "audit-event".to_string(),
                                             payload.to_string(),
@@ -683,10 +704,8 @@ impl AppModel {
                             }),
                     );
                 panel = panel.child(body);
-            } else {
-                panel = panel.child(crate::patterns::inspector::inspector_empty_hint(theme));
+                content = content.child(panel);
             }
-            content = content.child(panel);
         }
 
         div()

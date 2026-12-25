@@ -963,6 +963,8 @@ impl AppModel {
         menu: &OpenMenu,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let selected_bg = theme.palette.bg_selection;
+        let menu_index = self.menu_index;
         let mut panel = menu_panel(theme)
             .id("open-menu")
             .role(gpui::Role::Menu)
@@ -971,8 +973,7 @@ impl AppModel {
             .top(px(menu.y))
             .left(px(menu.x))
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.open_menu = None;
-                cx.notify();
+                this.close_menu(cx);
             }));
         match menu.kind {
             MenuKind::Context => {
@@ -1020,10 +1021,12 @@ impl AppModel {
                             ContextMenuAction::ContainerJson(id.clone()),
                             false,
                         ));
+                        let remove_idx = entries.len();
                         for (idx, (label, action, _)) in entries.into_iter().enumerate() {
                             let action_clone = action.clone();
                             panel = panel.child(
                                 menu_item(theme, ("ctx-container", idx), label, None, false, false)
+                                    .when(idx == menu_index, |el| el.bg(selected_bg))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.execute_context_action(action_clone.clone(), cx);
                                     })),
@@ -1040,6 +1043,7 @@ impl AppModel {
                                 true,
                                 false,
                             )
+                            .when(remove_idx == menu_index, |el| el.bg(selected_bg))
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
                                     this.execute_context_action(action.clone(), cx);
@@ -1065,6 +1069,7 @@ impl AppModel {
                         {
                             panel = panel.child(
                                 menu_item(theme, ("ctx-image", idx), label, None, danger, false)
+                                    .when(idx == menu_index, |el| el.bg(selected_bg))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.execute_context_action(action.clone(), cx);
                                     })),
@@ -1082,6 +1087,7 @@ impl AppModel {
                                 true,
                                 false,
                             )
+                            .when(menu_index == 0, |el| el.bg(selected_bg))
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
                                     this.execute_context_action(action.clone(), cx);
@@ -1090,22 +1096,40 @@ impl AppModel {
                         );
                     }
                     ContextMenuTarget::Network(id) => {
-                        let action = ContextMenuAction::NetworkRemove(id);
-                        panel = panel.child(
-                            menu_item(
+                        let is_default = self
+                            .networks
+                            .iter()
+                            .find(|n| n.id == id)
+                            .map(|n| n.is_default)
+                            .unwrap_or(false);
+                        if is_default {
+                            panel = panel.child(menu_item(
                                 theme,
-                                "ctx-network-remove",
-                                t!("Remover…").to_string(),
+                                "ctx-network-default",
+                                t!("Rede padrão não pode ser removida"),
                                 None,
-                                true,
                                 false,
-                            )
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.execute_context_action(action.clone(), cx);
-                                },
-                            )),
-                        );
+                                true,
+                            ));
+                        } else {
+                            let action = ContextMenuAction::NetworkRemove(id);
+                            panel = panel.child(
+                                menu_item(
+                                    theme,
+                                    "ctx-network-remove",
+                                    t!("Remover…").to_string(),
+                                    None,
+                                    true,
+                                    false,
+                                )
+                                .when(menu_index == 0, |el| el.bg(selected_bg))
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.execute_context_action(action.clone(), cx);
+                                    },
+                                )),
+                            );
+                        }
                     }
                     ContextMenuTarget::Machine(id) => {
                         let machine = self
@@ -1153,6 +1177,7 @@ impl AppModel {
                         for (idx, (label, action, danger)) in entries.into_iter().enumerate() {
                             panel = panel.child(
                                 menu_item(theme, ("ctx-machine", idx), label, None, danger, false)
+                                    .when(idx == menu_index, |el| el.bg(selected_bg))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.execute_context_action(action.clone(), cx);
                                     })),
@@ -1191,6 +1216,7 @@ impl AppModel {
                             false,
                             false,
                         )
+                        .when(idx == menu_index, |el| el.bg(selected_bg))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.container_sort.key = key;
                             this.container_sort.order = order;
@@ -1217,14 +1243,14 @@ impl AppModel {
                         crate::filter::SortOrder::Asc
                     };
                     panel = panel.child(
-                        menu_item(theme, ("sort-image", idx), label, None, false, false).on_click(
-                            cx.listener(move |this, _, _, cx| {
+                        menu_item(theme, ("sort-image", idx), label, None, false, false)
+                            .when(idx == menu_index, |el| el.bg(selected_bg))
+                            .on_click(cx.listener(move |this, _, _, cx| {
                                 this.image_sort.key = key;
                                 this.image_sort.order = order;
                                 this.open_menu = None;
                                 cx.notify();
-                            }),
-                        ),
+                            })),
                     );
                 }
             }
@@ -1248,6 +1274,7 @@ impl AppModel {
                     };
                     panel = panel.child(
                         menu_item(theme, ("sort-machine", idx), label, None, false, false)
+                            .when(idx == menu_index, |el| el.bg(selected_bg))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.machine_sort.key = key;
                                 this.machine_sort.order = order;
@@ -1268,6 +1295,7 @@ impl AppModel {
                         false,
                         false,
                     )
+                    .when(menu_index == 0, |el| el.bg(selected_bg))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.container_project = None;
                         this.open_menu = None;
@@ -1287,6 +1315,7 @@ impl AppModel {
                             false,
                             false,
                         )
+                        .when(idx + 1 == menu_index, |el| el.bg(selected_bg))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.container_project = Some(project_clone.clone());
                             this.open_menu = None;
@@ -1314,6 +1343,7 @@ impl AppModel {
                         false,
                         false,
                     )
+                    .when(menu_index == 0, |el| el.bg(selected_bg))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.audit_client = None;
                         this.open_menu = None;
@@ -1337,6 +1367,7 @@ impl AppModel {
                             false,
                             false,
                         )
+                        .when(idx + 1 == menu_index, |el| el.bg(selected_bg))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.audit_client = Some(client_clone.clone());
                             this.open_menu = None;
@@ -1351,20 +1382,39 @@ impl AppModel {
                 }
             }
             MenuKind::MachineOverflow => {
-                panel = panel.child(
-                    menu_item(
-                        theme,
-                        "machine-menu-settings",
-                        t!("Configurações").to_string(),
-                        None,
-                        false,
-                        false,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.open_menu = None;
-                        this.navigate(crate::app::Route::Settings, cx);
-                    })),
-                );
+                if let Some(ContextMenuTarget::Machine(id)) = menu.target.clone() {
+                    let entries = [
+                        (
+                            t!("Clonar").to_string(),
+                            ContextMenuAction::MachineClone(id.clone()),
+                            false,
+                        ),
+                        (
+                            t!("Editar recursos").to_string(),
+                            ContextMenuAction::MachineEdit(id.clone()),
+                            false,
+                        ),
+                        (
+                            t!("Portas").to_string(),
+                            ContextMenuAction::MachinePorts(id.clone()),
+                            false,
+                        ),
+                        (
+                            t!("Excluir…").to_string(),
+                            ContextMenuAction::MachineDelete(id.clone()),
+                            true,
+                        ),
+                    ];
+                    for (idx, (label, action, danger)) in entries.into_iter().enumerate() {
+                        panel = panel.child(
+                            menu_item(theme, ("machine-overflow", idx), label, None, danger, false)
+                                .when(idx == menu_index, |el| el.bg(selected_bg))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.execute_context_action(action.clone(), cx);
+                                })),
+                        );
+                    }
+                }
             }
         }
         panel.into_any_element()
