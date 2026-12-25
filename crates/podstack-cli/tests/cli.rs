@@ -2370,3 +2370,89 @@ async fn global_parse_errors_keep_format_and_stream_shapes() {
     assert_eq!(server.last().method, "audit.export");
     assert_eq!(server.last().params["path"], json!("/tmp/a.jsonl"));
 }
+
+#[tokio::test]
+async fn agent_handshake_is_sent_on_authenticated_connection() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let token_path = dir.path().join("token");
+    let token = "tok-b6-secret-123";
+    std::fs::write(&token_path, format!("{token}\n")).unwrap();
+    std::fs::set_permissions(&token_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::env::set_var("PODSTACK_AGENT_TOKEN_FILE", &token_path);
+    std::env::remove_var("PODSTACK_AGENT_TOKEN");
+    std::env::remove_var("PODSTACK_MCP_CLIENT");
+
+    // (a) agent.sock exige agent.hello antes de qualquer método.
+    let expected = token.to_string();
+    let authenticated = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let authenticated_handler = authenticated.clone();
+    let agent = MockServer::start(move |method, params, _meta| {
+        if method == "agent.hello" {
+            if params["token"].as_str() != Some(expected.as_str()) {
+                return Err(RpcError::permission_denied("token de cliente inválido"));
+            }
+            authenticated_handler.store(true, Ordering::SeqCst);
+            return Ok(json!({"clientId": "cli_test", "policy": {}}));
+        }
+        if !authenticated_handler.load(Ordering::SeqCst) {
+            return Err(RpcError::permission_denied(
+                "conexão de agente exige agent.hello com token válido",
+            ));
+        }
+        Ok(json!({"state": "ok"}))
+    })
+    .await;
+
+    let (code, io) = run_sock(&agent, &["system", "status", "--json"], &[]).await;
+    assert_eq!(code, 0, "stderr={} stdout={}", io.stderr, io.stdout);
+    let env = io.stdout_json().expect("envelope JSON");
+    assert_eq!(env["ok"], json!(true));
+    assert_eq!(env["data"]["state"], json!("ok"));
+
+    let calls = agent.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].method, "agent.hello");
+    assert_eq!(calls[0].params["token"], json!(token));
+    assert_eq!(calls[0].params["client"], json!("podstack-cli"));
+    assert_eq!(calls[0].params["version"], json!("0.1.8"));
+    assert!(calls[0].params["pid"].as_u64().is_some());
+    assert_eq!(calls[0].meta["agentToken"], json!(token));
+    assert_eq!(calls[1].method, "system.status");
+
+    // (b) socket de controle sem agent.hello (METHOD_NOT_FOUND) segue funcionando.
+    let control = MockServer::start(|method, _params, _meta| match method {
+        "agent.hello" => Err(RpcError::method_not_found("agent.hello")),
+        _ => Ok(json!({"state": "ok"})),
+    })
+    .await;
+    let (code, io) = run_sock(&control, &["system", "status", "--json"], &[]).await;
+    assert_eq!(code, 0, "stderr={} stdout={}", io.stderr, io.stdout);
+    assert_eq!(io.stdout_json().unwrap()["ok"], json!(true));
+    let calls = control.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].method, "agent.hello");
+    assert_eq!(calls[1].method, "system.status");
+
+    // (c) token inválido falha no handshake com erro claro e sem vazar o token.
+    let invalid = MockServer::start(|method, _params, _meta| match method {
+        "agent.hello" => Err(RpcError::permission_denied("token de cliente inválido")),
+        _ => Ok(json!({"state": "ok"})),
+    })
+    .await;
+    let (code, io) = run_sock(&invalid, &["system", "status", "--json"], &[]).await;
+    assert_eq!(code, 6, "stderr={} stdout={}", io.stderr, io.stdout);
+    let env = io.stdout_json().expect("envelope JSON de erro");
+    assert_eq!(env["ok"], json!(false));
+    assert_eq!(env["error"]["code"], json!("PODSTACK_PERMISSION_DENIED"));
+    assert!(!io.stdout.contains(token), "stdout vazou token");
+    assert!(!io.stderr.contains(token), "stderr vazou token");
+    let calls = invalid.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].method, "agent.hello");
+
+    std::env::remove_var("PODSTACK_AGENT_TOKEN_FILE");
+    std::env::remove_var("PODSTACK_AGENT_TOKEN");
+    std::env::remove_var("PODSTACK_MCP_CLIENT");
+}
