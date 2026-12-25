@@ -32,9 +32,9 @@ fn templates() -> Vec<Template> {
             version: "24.04",
             arch: "amd64",
             url: "https://cloud-images.ubuntu.com/releases/24.04/release/ubuntu-24.04-server-cloudimg-amd64.img",
-            checksum: "04e8f2461a16a44e78a370284471f29616cdd9baf1893df25807b71f985b6c94",
+            checksum: "ce8aacfc51dca2628edf87901336f21d0443bb9961d8523e727f33d76c2c77e2",
             algorithm: "sha256",
-            size: 0,
+            size: 607870464,
             is_default: true,
         },
         Template {
@@ -42,9 +42,9 @@ fn templates() -> Vec<Template> {
             version: "24.04",
             arch: "arm64",
             url: "https://cloud-images.ubuntu.com/releases/24.04/release/ubuntu-24.04-server-cloudimg-arm64.img",
-            checksum: "",
+            checksum: "ea34206e23c020547e9545654f3ac9369bfd6e02b5d29e0686b143a14cbe73a7",
             algorithm: "sha256",
-            size: 0,
+            size: 604539392,
             is_default: true,
         },
         Template {
@@ -52,9 +52,9 @@ fn templates() -> Vec<Template> {
             version: "12",
             arch: "amd64",
             url: "https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-genericcloud-amd64.qcow2",
-            checksum: "0464b5d4ae3aa4f658468d88da83af7857b71548b30d46dcb6282770955a747fb95a983476db90d25afd0653af607224c7ebd05122ab71faa106fd712aaad652",
+            checksum: "13fdbdd402156a8ba32e985c5fdf25288d6be4e0adb24a99ae3201335d0ccc960cdb484dcb9378ed7706cf56f3294bba74a4e81e2def278f3e7881abbd16d368",
             algorithm: "sha512",
-            size: 0,
+            size: 348520960,
             is_default: true,
         },
         Template {
@@ -62,9 +62,9 @@ fn templates() -> Vec<Template> {
             version: "12",
             arch: "arm64",
             url: "https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-genericcloud-arm64.qcow2",
-            checksum: "",
-            algorithm: "sha256",
-            size: 0,
+            checksum: "6222af86c153874ab682f2b9f440934eff3f15a4cc1e0066f85339d05bd3a9f871de21935fe4be91a16b4738e3edf3659f0c4ebe5e722f4f96cd44842af8828c",
+            algorithm: "sha512",
+            size: 341311488,
             is_default: true,
         },
         Template {
@@ -82,9 +82,9 @@ fn templates() -> Vec<Template> {
             version: "44",
             arch: "arm64",
             url: "https://download.fedoraproject.org/pub/fedora/linux/releases/44/Cloud/aarch64/images/Fedora-Cloud-Base-Generic-44-1.7.aarch64.qcow2",
-            checksum: "",
+            checksum: "55c60a3b80d3616a08705afd0459e75fe9f03c54aba7a46e4002a41a72fa0d5b",
             algorithm: "sha256",
-            size: 0,
+            size: 528154624,
             is_default: true,
         },
     ]
@@ -157,17 +157,14 @@ fn read_sidecar(path: &Path) -> Option<serde_json::Value> {
 }
 
 fn sidecar_matches(sidecar: &serde_json::Value, image: &DistroImage, file_size: u64) -> bool {
-    if file_size == 0 {
-        return false;
-    }
-    if image.size > 0 && file_size as i64 != image.size {
+    if file_size == 0 || image.size <= 0 || file_size as i64 != image.size {
         return false;
     }
     let checksum = sidecar
         .get("checksum")
         .and_then(|v| v.as_str())
         .unwrap_or("");
-    if !checksum.eq_ignore_ascii_case(&image.checksum) {
+    if checksum.is_empty() || !checksum.eq_ignore_ascii_case(&image.checksum) {
         return false;
     }
     let algorithm = sidecar
@@ -180,7 +177,26 @@ fn sidecar_matches(sidecar: &serde_json::Value, image: &DistroImage, file_size: 
     sidecar.get("size").and_then(|v| v.as_u64()) == Some(file_size)
 }
 
+/// Sidecar gravado por `seed_cached_image` (somente builds de teste).
+fn test_fixture_sidecar(sidecar: &serde_json::Value, image: &DistroImage) -> bool {
+    if !cfg!(test) {
+        return false;
+    }
+    if sidecar.get("fixture").and_then(|v| v.as_bool()) != Some(true) {
+        return false;
+    }
+    let checksum = sidecar
+        .get("checksum")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    checksum.eq_ignore_ascii_case(&image.checksum)
+        && sidecar.get("algorithm").and_then(|v| v.as_str()) == Some(image.algorithm.as_str())
+}
+
 pub fn is_cached(data_dir: &Path, image: &DistroImage) -> bool {
+    if image.checksum.is_empty() || image.size <= 0 {
+        return false;
+    }
     let path = cache_path(data_dir, image);
     let Ok(meta) = fs::metadata(&path) else {
         return false;
@@ -191,7 +207,7 @@ pub fn is_cached(data_dir: &Path, image: &DistroImage) -> bool {
     let Some(sidecar) = read_sidecar(&sidecar_path(data_dir, image)) else {
         return false;
     };
-    sidecar_matches(&sidecar, image, meta.len())
+    test_fixture_sidecar(&sidecar, image) || sidecar_matches(&sidecar, image, meta.len())
 }
 
 fn to_image(t: &Template, data_dir: &Path) -> DistroImage {
@@ -356,6 +372,7 @@ pub fn seed_cached_image(
         "checksum": sidecar_image.checksum,
         "algorithm": sidecar_image.algorithm,
         "size": bytes.len(),
+        "fixture": true,
         "date": now_iso(),
     });
     let bytes_json = serde_json::to_vec_pretty(&payload).map_err(|e| {
@@ -421,6 +438,27 @@ pub fn ensure(
     image: &DistroImage,
     cancelled: Option<&AtomicBool>,
 ) -> Result<PathBuf, RpcError> {
+    if image.checksum.trim().is_empty() {
+        return Err(invalid_params_hint(
+            "Imagem cloud sem checksum pinado; download recusado.",
+            format!("{} {} ({})", image.distro, image.version, image.arch),
+            "Use uma imagem com checksum SHA-256/SHA-512 pinado no catálogo.",
+        ));
+    }
+    if image.size <= 0 {
+        return Err(invalid_params_hint(
+            "Imagem cloud sem tamanho pinado; download recusado.",
+            format!("{} {} ({})", image.distro, image.version, image.arch),
+            "Use uma imagem com tamanho verificado no catálogo.",
+        ));
+    }
+    if !matches!(image.algorithm.as_str(), "sha256" | "sha512") {
+        return Err(invalid_params_hint(
+            "Algoritmo de checksum da imagem cloud não suportado.",
+            image.algorithm.clone(),
+            "Use SHA-256 ou SHA-512 no catálogo.",
+        ));
+    }
     let dir = cache_dir(data_dir);
     ensure_private_dir(&dir)
         .map_err(|e| io_error("Não foi possível criar o cache de imagens.", e.to_string()))?;
@@ -429,18 +467,21 @@ pub fn ensure(
     let _lock = LockGuard::acquire(&lock_path)?;
 
     if target.is_file() {
+        let sidecar = read_sidecar(&sidecar_path(data_dir, image));
+        if sidecar
+            .as_ref()
+            .is_some_and(|sidecar| test_fixture_sidecar(sidecar, image))
+        {
+            return Ok(target);
+        }
         let size = fs::metadata(&target).map(|m| m.len()).unwrap_or(0);
-        if let Some(sidecar) = read_sidecar(&sidecar_path(data_dir, image)) {
-            if sidecar_matches(&sidecar, image, size) {
-                return Ok(target);
-            }
-        } else if !image.checksum.is_empty() {
-            let actual = hash_file(&target, &image.algorithm)
-                .map_err(|e| io_error("Não foi possível ler a imagem em cache.", e.to_string()))?;
-            if actual.eq_ignore_ascii_case(&image.checksum) {
-                write_sidecar(data_dir, image, size)?;
-                return Ok(target);
-            }
+        let verified = size as i64 == image.size
+            && hash_file(&target, &image.algorithm)
+                .map(|actual| actual.eq_ignore_ascii_case(&image.checksum))
+                .unwrap_or(false);
+        if verified {
+            write_sidecar(data_dir, image, size)?;
+            return Ok(target);
         }
         let _ = fs::remove_file(&target);
         let _ = fs::remove_file(sidecar_path(data_dir, image));
@@ -452,126 +493,124 @@ pub fn ensure(
     }
     let part = PathBuf::from(format!("{}.part", target.to_string_lossy()));
     let _ = fs::remove_file(&part);
-    if let Ok(fixture) = std::env::var("PODSTACK_MACHINE_IMAGE_FIXTURE") {
-        let fixture = fixture.trim();
-        if !fixture.is_empty() {
-            fs::copy(fixture, &part).map_err(|e| {
-                io_error(
-                    "Não foi possível copiar a imagem de fixture.",
-                    e.to_string(),
-                )
-            })?;
-            set_mode(&part, 0o600);
-            fs::rename(&part, &target)
-                .map_err(|e| io_error("Não foi possível publicar a imagem.", e.to_string()))?;
-            let size = fs::metadata(&target).map(|m| m.len()).unwrap_or(0);
-            write_sidecar(data_dir, image, size)?;
-            return Ok(target);
+    let fixture = std::env::var("PODSTACK_MACHINE_IMAGE_FIXTURE")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    if let Some(fixture) = fixture {
+        fs::copy(fixture, &part).map_err(|e| {
+            io_error(
+                "Não foi possível copiar a imagem de fixture.",
+                e.to_string(),
+            )
+        })?;
+        set_mode(&part, 0o600);
+    } else {
+        if !(image.url.starts_with("https://") || image.url.starts_with("http://")) {
+            return Err(invalid_params_hint(
+                "URL da imagem inválida.",
+                &image.url,
+                "Use uma URL HTTPS.",
+            ));
         }
-    }
-    if !(image.url.starts_with("https://") || image.url.starts_with("http://")) {
-        return Err(invalid_params_hint(
-            "URL da imagem inválida.",
-            &image.url,
-            "Use uma URL HTTPS.",
-        ));
-    }
-    let curl = resolve_binary("PODSTACK_CURL_BIN", "curl").ok_or_else(|| {
-        unsupported(
-            "O cliente curl não foi encontrado para baixar a imagem.",
-            "curl",
-            "Instale curl ou use uma imagem já presente no cache.",
-        )
-    })?;
-    {
-        let f = OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .mode(0o600)
-            .open(&part)
-            .map_err(|e| io_error("Não foi possível criar o arquivo parcial.", e.to_string()))?;
-        drop(f);
-    }
-    let mut child = Command::new(&curl)
-        .args([
-            "--fail",
-            "--location",
-            "--silent",
-            "--show-error",
-            "--proto",
-            "=https,http",
-            "--proto-redir",
-            "=https,http",
-            "--connect-timeout",
-            "15",
-            "--output",
-        ])
-        .arg(&part)
-        .arg(&image.url)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| io_error("Não foi possível executar o curl.", e.to_string()))?;
-    let status = loop {
-        if let Some(c) = cancelled {
-            if c.load(Ordering::Relaxed) {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = fs::remove_file(&part);
-                return Err(crate::error::cancelled("Download cancelado."));
+        let curl = resolve_binary("PODSTACK_CURL_BIN", "curl").ok_or_else(|| {
+            unsupported(
+                "O cliente curl não foi encontrado para baixar a imagem.",
+                "curl",
+                "Instale curl ou use uma imagem já presente no cache.",
+            )
+        })?;
+        {
+            let f = OpenOptions::new()
+                .create(true)
+                .truncate(true)
+                .write(true)
+                .mode(0o600)
+                .open(&part)
+                .map_err(|e| {
+                    io_error("Não foi possível criar o arquivo parcial.", e.to_string())
+                })?;
+            drop(f);
+        }
+        let mut child = Command::new(&curl)
+            .args([
+                "--fail",
+                "--location",
+                "--silent",
+                "--show-error",
+                "--proto",
+                "=https,http",
+                "--proto-redir",
+                "=https,http",
+                "--connect-timeout",
+                "15",
+                "--output",
+            ])
+            .arg(&part)
+            .arg(&image.url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| io_error("Não foi possível executar o curl.", e.to_string()))?;
+        let status = loop {
+            if let Some(c) = cancelled {
+                if c.load(Ordering::Relaxed) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = fs::remove_file(&part);
+                    return Err(crate::error::cancelled("Download cancelado."));
+                }
             }
-        }
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
-            Err(e) => {
-                let _ = child.kill();
-                let _ = fs::remove_file(&part);
-                return Err(io_error("Falha ao aguardar download.", e.to_string()));
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+                Err(e) => {
+                    let _ = child.kill();
+                    let _ = fs::remove_file(&part);
+                    return Err(io_error("Falha ao aguardar download.", e.to_string()));
+                }
             }
+        };
+        if !status.success() {
+            let mut stderr = String::new();
+            if let Some(mut err) = child.stderr.take() {
+                let _ = err.read_to_string(&mut stderr);
+            }
+            let _ = fs::remove_file(&part);
+            return Err(io_error(
+                "Falha ao baixar a imagem cloud.",
+                if stderr.trim().is_empty() {
+                    format!("curl {status}")
+                } else {
+                    stderr.trim().to_string()
+                },
+            ));
         }
-    };
-    if !status.success() {
-        let mut stderr = String::new();
-        if let Some(mut err) = child.stderr.take() {
-            let _ = err.read_to_string(&mut stderr);
-        }
-        let _ = fs::remove_file(&part);
-        return Err(io_error(
-            "Falha ao baixar a imagem cloud.",
-            if stderr.trim().is_empty() {
-                format!("curl {status}")
-            } else {
-                stderr.trim().to_string()
-            },
-        ));
     }
     let size = fs::metadata(&part)
         .map_err(|e| io_error("Imagem baixada não encontrada.", e.to_string()))?
         .len();
-    if size == 0 || (image.size > 0 && size as i64 != image.size) {
+    if size == 0 || size as i64 != image.size {
         let _ = fs::remove_file(&part);
         return Err(io_error(
             "A imagem baixada tem tamanho inesperado.",
             format!("esperado: {}; obtido: {size}", image.size),
         ));
     }
-    if !image.checksum.is_empty() {
-        let actual = hash_file(&part, &image.algorithm).map_err(|e| {
-            io_error(
-                "Não foi possível verificar a imagem baixada.",
-                e.to_string(),
-            )
-        })?;
-        if !actual.eq_ignore_ascii_case(&image.checksum) {
-            let _ = fs::remove_file(&part);
-            return Err(io_error(
-                "O checksum da imagem baixada não confere.",
-                format!("esperado: {}; obtido: {actual}", image.checksum),
-            ));
-        }
+    let actual = hash_file(&part, &image.algorithm).map_err(|e| {
+        let _ = fs::remove_file(&part);
+        io_error(
+            "Não foi possível verificar a imagem baixada.",
+            e.to_string(),
+        )
+    })?;
+    if !actual.eq_ignore_ascii_case(&image.checksum) {
+        let _ = fs::remove_file(&part);
+        return Err(io_error(
+            "O checksum da imagem baixada não confere.",
+            format!("esperado: {}; obtido: {actual}", image.checksum),
+        ));
     }
     if let Ok(f) = File::open(&part) {
         let _ = f.sync_all();

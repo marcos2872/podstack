@@ -12,7 +12,7 @@
 | `manager.rs` | Orquestração de ciclo de vida, portas, snapshots, clone, export/import, default, rename, USB/serial/áudio e reconciliação |
 | `store.rs` | Persistência em `data_dir` (`machines.json` + `<id>/meta.json` + `<id>/config.json`), permissões `0700`/`0600` e descoberta tolerante de metadados legados do app C++ (D12) |
 | `model.rs` | `MachineMeta`, `MachinePort`, `MachineMount`, `MachineUsbDevice`, `MachineSnapshot`, `DistroImage` (schema compatível com o C++) |
-| `distro.rs` | Catálogo cloud pinado (amd64 e arm64), cache em `cache/images` com sidecar, lock `.lock`, `.part`, verificação SHA-256/SHA-512 e download via `curl` |
+| `distro.rs` | Catálogo cloud pinado (amd64 e arm64, todos com checksum SHA-256/SHA-512 e tamanho), cache em `cache/images` com sidecar, lock `.lock`, `.part`, verificação obrigatória de tamanho+checksum (rejeita pin ausente/adulterado) e download via `curl` |
 | `cloudinit.rs` | `user-data`/`meta-data`/`network-config` e escritor ISO9660 próprio (`cidata`, Rock Ridge `SP`/`RR`/`PX`/`NM`), sem `genisoimage`/`libarchive`; senha vira hash `$6$` via `libcrypt` e nunca vai para argv/log |
 | `qemu.rs` | Builder de argv QEMU, firmware OVMF/AAVMF, spawn direto (scope systemd opcional), pidfile, validação por `/proc`, QMP de start/stop e helpers `qemu-img` |
 | `qmp.rs` | Cliente QMP JSON-lines sobre Unix socket (`qmp_capabilities`, `query-status`, `system_powerdown`, `system_reset`, `quit`, eventos ignorados) |
@@ -34,6 +34,9 @@
   `podstack:<id>` vivos como `running`, corrige `running/starting/stopping` sem processo para
   `stopped` e encerra órfãos desta instalação; sockets/processos remanescentes de `virtiofsd`
   são limpos.
+- Falhas ao reiniciar/redimensionar (update, set_ports, snapshots, clone/export) nunca deixam
+  `state:"starting"`: o estado e a mensagem de erro são persistidos como `state:"error"` e o
+  erro é propagado com remediação; `update` com falha de resize religa a VM anterior.
 
 ## 3. Métodos RPC
 
@@ -42,13 +45,13 @@ estão implementados (não restam stubs `NOT_IMPLEMENTED`).
 
 | Método | Result | Observações |
 |---|---|---|
-| `machines.distros` | `{items: DistroImage[]}` | Catálogo estático (ubuntu 24.04, debian 12, fedora 44 em amd64 e arm64) + `cached` (arquivo + sidecar válidos) |
+| `machines.distros` | `{items: DistroImage[]}` | Catálogo estático (ubuntu 24.04, debian 12, fedora 44 em amd64 e arm64) com checksum/tamanho pinados + `cached` (arquivo + sidecar válidos) |
 | `machines.list` / `get` | `{items: Machine[]}` / `Machine` | `get` aceita ID ou nome; se `id` for um `jobId` conhecido devolve o `JobRecord` de polling |
 | `machines.create` | `{jobId, subscriptionId, operationId, status}` | Validação síncrona (nome RFC1123, CPUs 1..256, memória/disco ≥1 GiB, arch/distro, isolated × mounts/agent) e job em thread; `progress` atualiza o `JobRecord` |
 | `machines.cancel` | `{jobId, cancelled:true}` | Sinaliza o job ativo; checkpoints em download/disco/seed/start/export/import/clone; job inexistente → `PODSTACK_NOT_FOUND` |
 | `machines.start/stop/restart` | `Machine` | `restart` aceita `force`; stop em cascata QMP (`system_powerdown` → `quit` → SIGTERM → SIGKILL) |
 | `machines.delete` | `{deleted:true}` | Valida symlink/confinamento ao `data_dir`, remove disco/chaves/SSH config/default |
-| `machines.update` | `Machine` | CPUs/memória/disco (disco só cresce, `qemu-img resize` offline) e `forwardSshAgent` (sem restart quando isolado) |
+| `machines.update` | `Machine` | CPUs/memória/disco (disco só cresce, `qemu-img resize` offline com rollback/restart em falha) e `forwardSshAgent` (sem restart quando isolado) |
 | `machines.rename` | `Machine` | Atualiza `meta.json`/SSH config com rollback e `machines.default` |
 | `machines.default` | `{name}` | Lê/grava `machines.default` em `config.json` (`0600`); aceita ID/nome e persiste nome canônico |
 | `machines.clone` | Job | Novo ID/porta/chave/MAC (`-uuid`), disco achatado (`qemu-img convert`), novo seed com a chave nova, só porta SSH, sem mounts; origem reiniciada ao final; rollback em falha/cancelamento |

@@ -806,6 +806,28 @@ impl Manager {
         Ok(())
     }
 
+    /// Persiste/transiciona para `starting` e inicia a VM; em falha, grava
+    /// `state:"error"` e a mensagem para não deixar a VM presa em `starting`.
+    fn persist_and_start_restart(&self, meta: &mut MachineMeta) -> Result<(), RpcError> {
+        meta.state = "starting".into();
+        meta.error.clear();
+        *meta = self.store.persist(meta)?;
+        if let Err(e) = self.start_vm(meta) {
+            meta.state = "error".into();
+            meta.error = err_text(&e);
+            let _ = self.store.persist(meta);
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    fn resume_after_stop(&self, meta: &mut MachineMeta, was_running: bool) -> Result<(), RpcError> {
+        if !was_running {
+            return Ok(());
+        }
+        self.persist_and_start_restart(meta)
+    }
+
     pub fn start(&self, id_or_name: &str) -> Result<MachineMeta, RpcError> {
         let mut meta = self.load(id_or_name)?;
         if matches!(meta.state.as_str(), "deleting" | "deleted") {
@@ -960,6 +982,7 @@ impl Manager {
         if was_running {
             self.stop_vm(&mut meta, false)?;
         }
+        let original = meta.clone();
         let previous_agent = meta.forward_ssh_agent;
         let mut update_error: Option<RpcError> = None;
         let mut resized = false;
@@ -971,7 +994,22 @@ impl Manager {
         }
         if let Some(disk) = req.disk_bytes {
             if disk > meta.disk_bytes {
-                qemu::resize_disk(Path::new(&meta.disk_path), disk)?;
+                if let Err(e) = qemu::resize_disk(Path::new(&meta.disk_path), disk) {
+                    // Rollback: recursos ainda não foram persistidos; religa a VM
+                    // anterior se ela estava rodando e propaga o erro.
+                    meta.cpus = original.cpus;
+                    meta.memory_bytes = original.memory_bytes;
+                    meta.forward_ssh_agent = original.forward_ssh_agent;
+                    let mut rollback = meta.clone();
+                    if let Err(restart_err) = self.resume_after_stop(&mut rollback, was_running) {
+                        return Err(conflict_hint(
+                            "A alteração do disco falhou e a machine não reiniciou.",
+                            format!("{}; {}", err_text(&e), err_text(&restart_err)),
+                            "Verifique o disco e inicie a machine manualmente.",
+                        ));
+                    }
+                    return Err(e);
+                }
                 meta.disk_bytes = disk;
                 resized = true;
             }
@@ -998,9 +1036,7 @@ impl Manager {
         let mut result = meta.clone();
         if was_running {
             let mut restarted = meta.clone();
-            restarted.state = "starting".into();
-            restarted = self.store.persist(&restarted).unwrap_or(restarted);
-            match self.start_vm(&mut restarted) {
+            match self.persist_and_start_restart(&mut restarted) {
                 Ok(()) => result = restarted,
                 Err(e) => {
                     if update_error.is_none() {
@@ -1341,9 +1377,7 @@ impl Manager {
         let mut result = meta.clone();
         if was_running {
             let mut restarted = meta.clone();
-            restarted.state = "starting".into();
-            restarted = self.store.persist(&restarted).unwrap_or(restarted);
-            match self.start_vm(&mut restarted) {
+            match self.persist_and_start_restart(&mut restarted) {
                 Ok(()) => {
                     if change_error.is_none() {
                         result = restarted;
@@ -1414,21 +1448,14 @@ impl Manager {
         if let Err(e) = self.store.persist(&next) {
             if was_running {
                 let mut restarted = meta;
-                restarted.state = "starting".into();
-                restarted = self.store.persist(&restarted).unwrap_or(restarted);
-                let _ = self.start_vm(&mut restarted);
+                let _ = self.persist_and_start_restart(&mut restarted);
             }
             return Err(e);
         }
         let mut result = next.clone();
         if was_running {
             let mut restarted = next;
-            restarted.state = "starting".into();
-            restarted = self.store.persist(&restarted).unwrap_or(restarted);
-            if let Err(e) = self.start_vm(&mut restarted) {
-                restarted.state = "error".into();
-                restarted.error = err_text(&e);
-                let _ = self.store.persist(&restarted);
+            if let Err(e) = self.persist_and_start_restart(&mut restarted) {
                 return Err(conflict_hint(
                     message,
                     err_text(&e),
@@ -1657,13 +1684,7 @@ impl Manager {
         }
         let resume = |manager: &Self, meta: &mut MachineMeta| -> Option<RpcError> {
             if was_running {
-                meta.state = "starting".into();
-                let mut m = manager.store.persist(meta).unwrap_or(meta.clone());
-                if let Err(e) = manager.start_vm(&mut m) {
-                    *meta = m;
-                    return Some(e);
-                }
-                *meta = m;
+                return manager.persist_and_start_restart(meta).err();
             }
             None
         };
@@ -1715,18 +1736,14 @@ impl Manager {
         }
         if let Err(e) = qemu::qemu_img(&["snapshot", "-a", name, &meta.disk_path], 60_000) {
             if was_running {
-                let mut m = meta.clone();
-                m.state = "starting".into();
-                let _ = self.start_vm(&mut m);
+                let _ = self.persist_and_start_restart(&mut meta);
             }
             return Err(e);
         }
         if !was_running {
             return Ok(meta);
         }
-        meta.state = "starting".into();
-        meta = self.store.persist(&meta).unwrap_or(meta);
-        if let Err(e) = self.start_vm(&mut meta) {
+        if let Err(e) = self.persist_and_start_restart(&mut meta) {
             return Err(conflict_hint(
                 "O snapshot foi restaurado, mas a machine não reiniciou.",
                 err_text(&e),
@@ -1753,16 +1770,12 @@ impl Manager {
         }
         if let Err(e) = qemu::qemu_img(&["snapshot", "-d", name, &meta.disk_path], 60_000) {
             if was_running {
-                let mut m = meta.clone();
-                m.state = "starting".into();
-                let _ = self.start_vm(&mut m);
+                let _ = self.persist_and_start_restart(&mut meta);
             }
             return Err(e);
         }
         if was_running {
-            meta.state = "starting".into();
-            meta = self.store.persist(&meta).unwrap_or(meta);
-            if let Err(e) = self.start_vm(&mut meta) {
+            if let Err(e) = self.persist_and_start_restart(&mut meta) {
                 return Err(conflict_hint(
                     "O snapshot foi removido, mas a machine não reiniciou.",
                     err_text(&e),
@@ -1810,19 +1823,18 @@ impl Manager {
         let probe = self.probe_spec(&source, &dir);
         let was_running =
             source.state == "running" || source.state == "starting" || qemu::is_running(&probe);
-        let resume = |manager: &Self, source: &mut MachineMeta| {
+        let resume = |manager: &Self, source: &mut MachineMeta| -> Option<RpcError> {
             if was_running {
-                source.state = "starting".into();
-                let mut m = manager.store.persist(source).unwrap_or(source.clone());
-                let _ = manager.start_vm(&mut m);
+                return manager.persist_and_start_restart(source).err();
             }
+            None
         };
         if was_running {
             progress("stopping", 5);
             self.stop_vm(&mut source, false)?;
         }
         if is_cancelled() {
-            resume(self, &mut source);
+            let _ = resume(self, &mut source);
             return Err(crate::error::cancelled("Clonagem cancelada."));
         }
         let target_id = new_uuid_v7();
@@ -1833,7 +1845,7 @@ impl Manager {
             let _ = SshConfig::from_env().remove(&target_name);
         };
         ensure_private_dir(&target_dir).map_err(|e| {
-            resume(self, &mut source);
+            let _ = resume(self, &mut source);
             io_error(
                 "Não foi possível criar o diretório da clonagem.",
                 e.to_string(),
@@ -1849,12 +1861,12 @@ impl Manager {
             "Clonagem",
         ) {
             cleanup();
-            resume(self, &mut source);
+            let _ = resume(self, &mut source);
             return Err(e);
         }
         if is_cancelled() {
             cleanup();
-            resume(self, &mut source);
+            let _ = resume(self, &mut source);
             return Err(crate::error::cancelled("Clonagem cancelada."));
         }
         progress("copy", 60);
@@ -1862,7 +1874,7 @@ impl Manager {
             Ok(v) => v,
             Err(e) => {
                 cleanup();
-                resume(self, &mut source);
+                let _ = resume(self, &mut source);
                 return Err(e);
             }
         };
@@ -1879,7 +1891,7 @@ impl Manager {
         };
         if let Err(e) = cloudinit::write_seed_iso(&seed_path, &seed_opts) {
             cleanup();
-            resume(self, &mut source);
+            let _ = resume(self, &mut source);
             return Err(e);
         }
         let mut meta = {
@@ -1887,7 +1899,7 @@ impl Manager {
             let existing = self.existing()?;
             if existing.iter().any(|m| m.name == target_name) {
                 cleanup();
-                resume(self, &mut source);
+                let _ = resume(self, &mut source);
                 return Err(conflict_hint(
                     "Já existe uma machine com esse nome.",
                     &target_name,
@@ -1898,7 +1910,7 @@ impl Manager {
                 Ok(p) => p,
                 Err(e) => {
                     cleanup();
-                    resume(self, &mut source);
+                    let _ = resume(self, &mut source);
                     return Err(e);
                 }
             };
@@ -1945,7 +1957,7 @@ impl Manager {
             progress("metadata", 80);
             if let Err(e) = self.store.persist(&meta) {
                 cleanup();
-                resume(self, &mut source);
+                let _ = resume(self, &mut source);
                 return Err(e);
             }
             meta
@@ -1953,13 +1965,19 @@ impl Manager {
         let ssh_config = SshConfig::from_env();
         if let Err(e) = ssh_config.sync(&meta, meta.forward_ssh_agent) {
             cleanup();
-            resume(self, &mut source);
+            let _ = resume(self, &mut source);
             return Err(e);
         }
         meta = self.store.persist(&meta)?;
         if was_running {
             progress("starting", 95);
-            resume(self, &mut source);
+            if let Some(e) = resume(self, &mut source) {
+                return Err(conflict_hint(
+                    "A machine foi clonada, mas a origem não reiniciou.",
+                    err_text(&e),
+                    "Inicie a machine de origem manualmente; o clone já foi criado.",
+                ));
+            }
         }
         progress("done", 100);
         Ok(meta)
@@ -2064,19 +2082,18 @@ impl Manager {
             progress("stopping", 2);
             self.stop_vm(&mut meta, false)?;
         }
-        let resume = |manager: &Self, meta: &mut MachineMeta| {
+        let resume = |manager: &Self, meta: &mut MachineMeta| -> Option<RpcError> {
             if was_running {
-                meta.state = "starting".into();
-                let mut m = manager.store.persist(meta).unwrap_or(meta.clone());
-                let _ = manager.start_vm(&mut m);
+                return manager.persist_and_start_restart(meta).err();
             }
+            None
         };
         let staging = self.data_dir.join(format!(".export-{}", fresh_id("s")));
         let cleanup = |staging: &Path| {
             cleanup_dir(staging);
         };
         if let Err(e) = ensure_private_dir(&staging) {
-            resume(self, &mut meta);
+            let _ = resume(self, &mut meta);
             return Err(io_error(
                 "Não foi possível criar o diretório temporário do export.",
                 e.to_string(),
@@ -2084,7 +2101,7 @@ impl Manager {
         }
         if is_cancelled() {
             cleanup(&staging);
-            resume(self, &mut meta);
+            let _ = resume(self, &mut meta);
             return Err(crate::error::cancelled("Exportação cancelada."));
         }
         progress("disk", 5);
@@ -2096,12 +2113,12 @@ impl Manager {
             "Exportação",
         ) {
             cleanup(&staging);
-            resume(self, &mut meta);
+            let _ = resume(self, &mut meta);
             return Err(e);
         }
         if is_cancelled() {
             cleanup(&staging);
-            resume(self, &mut meta);
+            let _ = resume(self, &mut meta);
             return Err(crate::error::cancelled("Exportação cancelada."));
         }
         let manifest = Manifest {
@@ -2132,14 +2149,19 @@ impl Manager {
         );
         cleanup(&staging);
         if let Err(e) = result {
-            resume(self, &mut meta);
+            let _ = resume(self, &mut meta);
             return Err(e);
         }
         progress("archive", 95);
         if was_running {
             progress("starting", 97);
-            resume(self, &mut meta);
-            // Recarrega o estado reiniciado.
+            if let Some(e) = resume(self, &mut meta) {
+                return Err(conflict_hint(
+                    "O export foi concluído, mas a machine não reiniciou.",
+                    err_text(&e),
+                    "Inicie a machine manualmente; o arquivo exportado já foi gravado.",
+                ));
+            }
             meta = self.load(&meta.id).unwrap_or(meta);
         }
         progress("done", 100);

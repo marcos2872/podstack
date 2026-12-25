@@ -1997,6 +1997,195 @@ while True:
     }
 
     #[test]
+    fn cloud_images_require_and_verify_pinned_checksum_and_size() {
+        use sha2::{Digest, Sha256};
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut env = EnvGuard::new();
+        let root = tempfile::tempdir().unwrap();
+        let data_dir = root.path().join("data");
+        env.set(
+            "PODSTACK_MACHINE_IMAGE_CACHE",
+            &root.path().join("cache").to_string_lossy(),
+        );
+        let list = distro::list(&data_dir);
+        assert_eq!(list.len(), 6);
+        for image in &list {
+            assert!(
+                !image.checksum.is_empty() && image.size > 0,
+                "imagem sem pin de integridade: {} {} {}",
+                image.distro,
+                image.version,
+                image.arch
+            );
+        }
+        let arm = distro::resolve(&data_dir, "ubuntu:24.04", "arm64").unwrap();
+        assert_eq!(arm.checksum.len(), 64);
+        assert!(arm.size > 0);
+        assert_eq!(
+            distro::resolve(&data_dir, "debian:12", "arm64")
+                .unwrap()
+                .checksum
+                .len(),
+            128
+        );
+
+        let payload = b"cloud-image-payload-verified";
+        let digest = {
+            let mut hasher = Sha256::new();
+            hasher.update(payload);
+            let bytes = hasher.finalize();
+            bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()
+        };
+        let base = DistroImage {
+            distro: "ubuntu".into(),
+            version: "24.04".into(),
+            arch: "amd64".into(),
+            is_default: true,
+            url: "https://example.invalid/image.qcow2".into(),
+            checksum: digest.clone(),
+            algorithm: "sha256".into(),
+            size: payload.len() as i64,
+            cached: false,
+        };
+
+        let mut no_checksum = base.clone();
+        no_checksum.checksum.clear();
+        let err = distro::ensure(&data_dir, &no_checksum, None).unwrap_err();
+        assert_eq!(err.code, podstack_protocol::codes::PODSTACK_INVALID_PARAMS);
+
+        let mut no_size = base.clone();
+        no_size.size = 0;
+        let err = distro::ensure(&data_dir, &no_size, None).unwrap_err();
+        assert_eq!(err.code, podstack_protocol::codes::PODSTACK_INVALID_PARAMS);
+
+        let fixture = root.path().join("fixture.img");
+        fs::write(&fixture, b"tampered-bytes-wrong-size").unwrap();
+        env.set("PODSTACK_MACHINE_IMAGE_FIXTURE", &fixture.to_string_lossy());
+        let err = distro::ensure(&data_dir, &base, None).unwrap_err();
+        assert!(err.message.contains("tamanho inesperado"), "{err:?}");
+
+        // Mesmo tamanho, checksum errado -> rejeita e não deixa cache publicado.
+        let wrong_same_size = vec![b'x'; payload.len()];
+        fs::write(&fixture, &wrong_same_size).unwrap();
+        let err = distro::ensure(&data_dir, &base, None).unwrap_err();
+        assert!(err.message.contains("checksum"), "{err:?}");
+        assert!(!distro::cache_path(&data_dir, &base).exists());
+
+        // Bytes corretos -> publica e o cache é reutilizado/verificado.
+        fs::write(&fixture, payload).unwrap();
+        let path = distro::ensure(&data_dir, &base, None).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), payload);
+        assert!(distro::is_cached(&data_dir, &base));
+        // Cache adulterado não é reutilizado: ensure revalida e recria do fixture.
+        fs::write(&path, b"corrupted-cache-bytes").unwrap();
+        let cleaned = distro::ensure(&data_dir, &base, None).unwrap();
+        assert_eq!(fs::read(&cleaned).unwrap(), payload);
+    }
+
+    #[test]
+    fn failed_restart_and_resize_leave_consistent_state() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut env = EnvGuard::new();
+        let fakes = setup_fakes(&mut env);
+        seed_image(&fakes.data_dir);
+        let service = MachinesService::with_data_dir(fakes.data_dir.to_string_lossy());
+        let _machine = create_machine(&service, "dev", false);
+        let good_qemu = fakes.root.path().join("bin").join("fake-qemu");
+        let bad_qemu = fakes.root.path().join("bin").join("bad-qemu");
+        write_exec(&bad_qemu, "#!/bin/sh\nexit 1\n");
+
+        // set_ports: falha ao reiniciar persiste state=error e propaga erro.
+        env.set("PODSTACK_QEMU_BIN", &bad_qemu.to_string_lossy());
+        let err = service
+            .dispatch(
+                "machines.ports.set",
+                json!({"id": "dev", "ports": [{"hostPort": 8080, "guestPort": 80, "protocol": "tcp"}]}),
+            )
+            .unwrap_err();
+        assert!(
+            err.message.contains("não reiniciou") || err.message.contains("reiniciou"),
+            "{err:?}"
+        );
+        let meta = service
+            .dispatch("machines.get", json!({"id": "dev"}))
+            .unwrap();
+        assert_eq!(meta["state"], "error");
+        assert!(!meta["error"].as_str().unwrap_or("").is_empty());
+        assert_ne!(meta["state"], "starting");
+
+        // Volta a máquina para running com o binário bom para o próximo caso.
+        env.set("PODSTACK_QEMU_BIN", &good_qemu.to_string_lossy());
+        service
+            .dispatch("machines.start", json!({"id": "dev"}))
+            .unwrap();
+
+        // update com falha de resize: VM volta a rodar com recursos antigos.
+        let disk_before = meta["diskBytes"].as_i64().unwrap();
+        let bad_img = fakes.root.path().join("bin").join("bad-qemu-img");
+        write_exec(&bad_img, "#!/bin/sh\necho resize-falhou >&2\nexit 1\n");
+        let good_img = fakes.root.path().join("bin").join("fake-qemu-img");
+        env.set("PODSTACK_QEMU_IMG_BIN", &bad_img.to_string_lossy());
+        let err = service
+            .dispatch(
+                "machines.update",
+                json!({"id": "dev", "diskBytes": disk_before + 1024 * 1024 * 1024}),
+            )
+            .unwrap_err();
+        assert!(err.message.contains("resize") || !err.message.is_empty());
+        let after_resize_err = service
+            .dispatch("machines.get", json!({"id": "dev"}))
+            .unwrap();
+        assert_eq!(after_resize_err["state"], "running", "{after_resize_err}");
+        assert_eq!(after_resize_err["diskBytes"].as_i64(), Some(disk_before));
+        env.set("PODSTACK_QEMU_IMG_BIN", &good_img.to_string_lossy());
+
+        // update com falha de start: persiste error (nunca starting).
+        env.set("PODSTACK_QEMU_BIN", &bad_qemu.to_string_lossy());
+        let err = service
+            .dispatch("machines.update", json!({"id": "dev", "cpus": 4}))
+            .unwrap_err();
+        assert!(
+            err.message.contains("não reiniciou") || err.message.contains("reiniciou"),
+            "{err:?}"
+        );
+        let meta = service
+            .dispatch("machines.get", json!({"id": "dev"}))
+            .unwrap();
+        assert_eq!(meta["state"], "error");
+        assert!(!meta["error"].as_str().unwrap_or("").is_empty());
+        assert_ne!(meta["state"], "starting");
+
+        // export: falha ao reiniciar origem após export bem-sucedido -> erro e state=error.
+        env.set("PODSTACK_QEMU_BIN", &good_qemu.to_string_lossy());
+        service
+            .dispatch("machines.start", json!({"id": "dev"}))
+            .unwrap();
+        let archive = fakes.root.path().join("dev-export.tar.zst");
+        env.set("PODSTACK_QEMU_BIN", &bad_qemu.to_string_lossy());
+        let job = service
+            .dispatch(
+                "machines.export",
+                json!({"id": "dev", "path": archive.to_string_lossy(), "force": true}),
+            )
+            .unwrap();
+        let done = poll_job(&service, job["jobId"].as_str().unwrap());
+        assert_eq!(done["status"], "failed", "{done}");
+        assert!(
+            done["error"]["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("reiniciou"),
+            "{done}"
+        );
+        let meta = service
+            .dispatch("machines.get", json!({"id": "dev"}))
+            .unwrap();
+        assert_eq!(meta["state"], "error");
+        assert!(!meta["error"].as_str().unwrap_or("").is_empty());
+        assert_ne!(meta["state"], "starting");
+    }
+
+    #[test]
     fn audio_noop_keeps_running_vm_and_restart_failure_returns_error() {
         let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut env = EnvGuard::new();
