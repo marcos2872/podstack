@@ -2,6 +2,7 @@
 //! `LogViewer` (§4.10): corpo em `code.bg`, mono 12/18, stderr em danger.text.
 
 use crate::backend::view_models::{LogLine, LogStream};
+use crate::components::fade::right_fade;
 use crate::format::{format_log_time, matches_query};
 use crate::theme::tokens::{self, size, MONO_FONT, UI_FONT};
 use crate::theme::Theme;
@@ -20,6 +21,12 @@ pub fn filter_log_lines<'a>(lines: &'a [LogLine], query: &str) -> Vec<&'a LogLin
         .collect()
 }
 
+/// Com `wrap=true` o texto quebra em linhas (sem rolagem horizontal); com
+/// `wrap=false` cada linha mantém a largura intrínseca e o corpo rola em X.
+pub fn log_overflow_x(wrap: bool) -> bool {
+    !wrap
+}
+
 /// Corpo do visor de logs (rolável, mono 12/18). `uniform_list` fica para
 /// quando o volume crescer; o buffer é limitado a 10k linhas no parser.
 pub fn log_body(
@@ -30,6 +37,7 @@ pub fn log_body(
     query: &str,
 ) -> AnyElement {
     let p = theme.palette;
+    let code_bg = theme.code_bg();
     let filtered = filter_log_lines(lines, query);
     let mut body = div()
         .id("log-viewer-body")
@@ -39,12 +47,17 @@ pub fn log_body(
         .flex_col()
         .flex_1()
         .min_h(px(0.0))
-        .w_full()
+        .when(wrap, |el| el.w_full())
+        // Sem wrap: linhas crescem até a largura intrínseca para rolar em X.
+        .when(!wrap, |el| el.items_start())
         .p(px(tokens::space::LG))
+        // Reserva a faixa do fade à direita: no fim do scroll o texto não
+        // fica sob o gradiente.
+        .when(!wrap, |el| el.pr(px(tokens::space::XXXL)))
         .overflow_y_scroll()
-        .scrollbar_width(px(4.0))
-        .when(!wrap, |el| el.overflow_x_scroll())
-        .bg(theme.code_bg())
+        .scrollbar_width(px(6.0))
+        .when(log_overflow_x(wrap), |el| el.overflow_x_scroll())
+        .bg(code_bg)
         .text_size(px(tokens::MONO.size))
         .line_height(px(tokens::MONO.line))
         .font_family(MONO_FONT);
@@ -66,8 +79,8 @@ pub fn log_body(
                 .flex()
                 .items_start()
                 .gap(px(tokens::space::MD))
-                .w_full()
-                .min_w(px(0.0))
+                .when(wrap, |el| el.w_full().min_w(px(0.0)))
+                .when(!wrap, |el| el.flex_none().whitespace_nowrap())
                 .text_color(color);
             if show_timestamps {
                 row = row.child(
@@ -81,16 +94,26 @@ pub fn log_body(
             }
             row = row.child(
                 div()
-                    .min_w(px(0.0))
-                    .flex_1()
-                    .when(wrap, |el| el.whitespace_normal())
-                    .when(!wrap, |el| el.whitespace_nowrap())
+                    .when(wrap, |el| el.min_w(px(0.0)).flex_1().whitespace_normal())
+                    .when(!wrap, |el| el.flex_none().whitespace_nowrap())
                     .child(line.text.clone()),
             );
             body = body.child(row);
         }
     }
-    body.into_any_element()
+    // Wrapper relativo para o fade da borda direita quando há rolagem em X.
+    div()
+        .relative()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h(px(0.0))
+        .w_full()
+        .child(body)
+        .when(log_overflow_x(wrap), |el| {
+            el.child(right_fade(theme, code_bg, 24.0))
+        })
+        .into_any_element()
 }
 
 /// Barra de ferramentas do LogViewer (32 px): o chamador adiciona os toggles
@@ -166,4 +189,38 @@ pub fn external_terminal_panel(theme: &Theme, title: &str, command: &str, note: 
 
 pub fn _layout_sizes() -> (f32, f32) {
     (size::TARGET_MIN, size::SPARKLINE_H)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Utc;
+
+    fn line(text: &str, stderr: bool) -> LogLine {
+        LogLine {
+            timestamp: Some(Utc::now()),
+            stream: if stderr {
+                LogStream::Stderr
+            } else {
+                LogStream::Stdout
+            },
+            text: text.to_string(),
+        }
+    }
+
+    #[test]
+    fn wrap_controls_horizontal_overflow() {
+        assert!(log_overflow_x(false));
+        assert!(!log_overflow_x(true));
+    }
+
+    #[test]
+    fn filter_matches_and_keeps_order() {
+        let lines = vec![line("GET /api", false), line("ERROR boom", true)];
+        assert_eq!(filter_log_lines(&lines, "").len(), 2);
+        let hits = filter_log_lines(&lines, "error");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].text, "ERROR boom");
+        assert!(filter_log_lines(&lines, "nada").is_empty());
+    }
 }

@@ -1,11 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Abas (§4.8): underline 2 px na ativa, contador opcional.
+//!
+//! Em 360 px (inspetor) as 6 abas cabem com tipografia/padding compactos
+//! (12 px, padding 8 px) e `flex_none`, sem cortar rótulos. Se ainda houver
+//! overflow (fonte maior/localização longa), a barra rola horizontalmente e o
+//! chamador pode usar [`tab_bar_tracked`] + [`reset_tab_scroll`].
 
 use crate::components::focus_ring_visible;
 use crate::theme::tokens::{self, radius, size};
 use crate::theme::Theme;
 use gpui::prelude::*;
-use gpui::{div, px, Div, ElementId, SharedString, Stateful};
+use gpui::{div, point, px, Div, ElementId, ScrollHandle, SharedString, Stateful};
+
+/// Tamanho de texto dos rótulos das abas (compacto o bastante para 6 abas em 360 px).
+pub const TAB_TEXT_SIZE: f32 = tokens::SMALL.size;
+/// Padding horizontal de cada aba.
+pub const TAB_PADDING_X: f32 = tokens::space::MD;
+/// Gap entre abas na barra.
+pub const TAB_BAR_GAP: f32 = tokens::space::TWO_XS;
 
 pub fn tab_bar(theme: &Theme) -> Stateful<Div> {
     let p = theme.palette;
@@ -14,14 +26,40 @@ pub fn tab_bar(theme: &Theme) -> Stateful<Div> {
         .role(gpui::Role::TabList)
         .flex()
         .items_center()
-        .gap(px(tokens::space::TWO_XS))
+        .gap(px(TAB_BAR_GAP))
         .h(px(size::TABS))
         .w_full()
         .flex_none()
         .overflow_x_scroll()
-        .scrollbar_width(px(4.0))
+        .scrollbar_width(px(6.0))
         .border_b_1()
         .border_color(p.border_subtle)
+}
+
+/// Variante com `ScrollHandle` para o chamador resetar/rolar a barra
+/// horizontal (ex.: ao trocar a aba ativa, chamar [`reset_tab_scroll`]).
+pub fn tab_bar_tracked(theme: &Theme, scroll: &ScrollHandle) -> Stateful<Div> {
+    tab_bar(theme).track_scroll(scroll)
+}
+
+/// Volta a barra de abas para o início (offset horizontal zero).
+pub fn reset_tab_scroll(scroll: &ScrollHandle) {
+    let offset = scroll.offset();
+    scroll.set_offset(point(px(0.0), offset.y));
+}
+
+/// Estimativa pura da largura de uma barra de abas (média de 6,2 px por
+/// caractere em Inter 12 px + padding 2×8 px + gap entre abas). Usada em
+/// teste para garantir que as 6 abas do inspetor cabem em 360 px.
+pub fn estimated_tab_bar_width(labels: &[&str]) -> f32 {
+    if labels.is_empty() {
+        return 0.0;
+    }
+    let chars: usize = labels.iter().map(|l| l.chars().count()).sum();
+    let labels_w = chars as f32 * 6.2;
+    let paddings = labels.len() as f32 * TAB_PADDING_X * 2.0;
+    let gaps = (labels.len().saturating_sub(1)) as f32 * TAB_BAR_GAP;
+    labels_w + paddings + gaps
 }
 
 pub fn tab(
@@ -44,9 +82,9 @@ pub fn tab(
         .flex()
         .flex_none()
         .items_center()
-        .gap(px(tokens::space::SM))
+        .gap(px(tokens::space::XS))
         .h_full()
-        .px(px(tokens::space::LG))
+        .px(px(TAB_PADDING_X))
         .whitespace_nowrap()
         .rounded_t(px(radius::SM))
         .border_b_2()
@@ -56,7 +94,7 @@ pub fn tab(
         } else {
             p.text_secondary
         })
-        .text_size(px(tokens::BODY.size))
+        .text_size(px(TAB_TEXT_SIZE))
         .font_weight(if active {
             tokens::BODY_MEDIUM.weight
         } else {
@@ -111,5 +149,26 @@ mod tests {
         assert_eq!(tab_nav_target(3, 6, "home"), Some(0));
         assert_eq!(tab_nav_target(3, 6, "end"), Some(5));
         assert_eq!(tab_nav_target(0, 0, "right"), None);
+    }
+
+    #[test]
+    fn inspector_tabs_fit_in_360px() {
+        let labels = [
+            "Visão geral",
+            "Logs",
+            "Stats",
+            "Terminal",
+            "Arquivos",
+            "JSON",
+        ];
+        let width = estimated_tab_bar_width(&labels);
+        assert!(
+            width <= size::INSPECTOR,
+            "6 abas estimadas em {width:.1} px excedem o inspetor de {} px",
+            size::INSPECTOR
+        );
+        // Regressão: versão anterior (13 px, padding 12) não cabia.
+        let old_width = 40.0 * 6.7 + 6.0 * tokens::space::LG * 2.0 + 5.0 * TAB_BAR_GAP;
+        assert!(old_width > size::INSPECTOR);
     }
 }
