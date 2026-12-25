@@ -125,6 +125,27 @@ fn config_target(spec: &ClientSpec, project: bool) -> PathBuf {
     }
 }
 
+/// Resolve os caminhos de config/skill de um escopo usando os caminhos
+/// gravados no manifesto (instalação real), com fallback para o cwd/home.
+fn scope_paths(spec: &ClientSpec, project: bool, install: Option<&Value>) -> (PathBuf, PathBuf) {
+    if let Some(paths) = install.and_then(|item| item.get("paths")) {
+        let config = paths
+            .get("config")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from);
+        let skill = paths
+            .get("skill")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from);
+        if let (Some(config), Some(skill)) = (config, skill) {
+            return (config, skill);
+        }
+    }
+    (config_target(spec, project), skill_target(spec, project))
+}
+
 fn token_path(paths: &Paths, client: &str) -> PathBuf {
     paths.token_dir.join(format!("{client}.token"))
 }
@@ -790,8 +811,11 @@ fn manifest_for<'a>(manifest: &'a Value, client: &str, scope: &str) -> Option<&'
 }
 
 fn config_contains_entry(spec: &ClientSpec, project: bool, token_file: &Path) -> bool {
-    let path = config_target(spec, project);
-    let Ok(text) = fs::read_to_string(&path) else {
+    config_contains_entry_at(&config_target(spec, project), spec, token_file)
+}
+
+fn config_contains_entry_at(path: &Path, spec: &ClientSpec, token_file: &Path) -> bool {
+    let Ok(text) = fs::read_to_string(path) else {
         return false;
     };
     match spec.kind {
@@ -884,8 +908,9 @@ fn install_impl(
 
     if update {
         let manifest = load_manifest(&paths);
-        let installed = manifest_for(&manifest, client, scope).is_some();
-        if !installed && !token_file.exists() {
+        let installed = manifest_for(&manifest, client, scope).is_some()
+            || config_contains_entry(spec, project, &token_file);
+        if !installed {
             bail!("{client} não está instalado no escopo {scope}; rode `podstack agent install`");
         }
     }
@@ -893,23 +918,24 @@ fn install_impl(
     let token_file = ensure_token(&paths, client, rotate)?;
     let config_changed = write_config_entry(spec, project, &token_file, true)?;
     install_skill(&skill_dir)?;
-    upsert_manifest(
-        &paths,
-        client,
-        scope,
-        json!({
-            "client": client,
-            "scope": scope,
-            "paths": {
-                "config": config_file.to_string_lossy(),
-                "skill": skill_dir.to_string_lossy(),
-                "token": token_file.to_string_lossy(),
-            },
-            "skillVersion": env!("CARGO_PKG_VERSION"),
-            "capabilitiesDigest": catalog_digest(),
-            "installedAt": now_rfc3339(),
-        }),
-    )?;
+    let mut entry = json!({
+        "client": client,
+        "scope": scope,
+        "paths": {
+            "config": config_file.to_string_lossy(),
+            "skill": skill_dir.to_string_lossy(),
+            "token": token_file.to_string_lossy(),
+        },
+        "skillVersion": env!("CARGO_PKG_VERSION"),
+        "capabilitiesDigest": catalog_digest(),
+        "installedAt": now_rfc3339(),
+    });
+    if project {
+        if let Ok(cwd) = std::env::current_dir() {
+            entry["projectPath"] = json!(cwd.to_string_lossy());
+        }
+    }
+    upsert_manifest(&paths, client, scope, entry)?;
     println!(
         "podstack agent install: {} ({}) {} (escopo {scope})",
         spec.display,
@@ -1006,16 +1032,20 @@ pub fn status_report() -> Value {
             .unwrap_or(false);
         let user_manifest = manifest_for(&manifest, client, "user");
         let project_manifest = manifest_for(&manifest, client, "project");
-        let user_config_ok = config_contains_entry(spec, false, &token_file);
-        let project_config_ok = config_contains_entry(spec, true, &token_file);
+        let user_paths = scope_paths(spec, false, user_manifest);
+        let project_paths = scope_paths(spec, true, project_manifest);
+        let user_config_ok = config_contains_entry_at(&user_paths.0, spec, &token_file);
+        let project_config_ok = config_contains_entry_at(&project_paths.0, spec, &token_file);
         let project_installed = project_manifest.is_some() || project_config_ok;
         // Instalação legada só com token continua contando para o escopo
         // usuário, exceto quando o token compartilhado pertence a um projeto.
         let legacy_user_token = token_present && !project_installed;
         let user_installed = user_manifest.is_some() || user_config_ok || legacy_user_token;
-        let describe = |project: bool, installed: bool, install: Option<&Value>| -> Value {
-            let skill_dir = skill_target(spec, project);
-            let config_file = config_target(spec, project);
+        let describe = |installed: bool,
+                        install: Option<&Value>,
+                        config_file: &Path,
+                        skill_dir: &Path|
+         -> Value {
             let skill_version = install
                 .and_then(|item| item.get("skillVersion"))
                 .and_then(Value::as_str)
@@ -1030,11 +1060,16 @@ pub fn status_report() -> Value {
                 "skillOutdated": skill_outdated,
                 "skillPresent": skill_dir.join("SKILL.md").exists(),
                 "configPath": config_file.to_string_lossy(),
-                "configDrift": installed && !config_contains_entry(spec, project, &token_file),
+                "configDrift": installed && !config_contains_entry_at(config_file, spec, &token_file),
             })
         };
-        let user_scope = describe(false, user_installed, user_manifest);
-        let project_scope = describe(true, project_installed, project_manifest);
+        let user_scope = describe(user_installed, user_manifest, &user_paths.0, &user_paths.1);
+        let project_scope = describe(
+            project_installed,
+            project_manifest,
+            &project_paths.0,
+            &project_paths.1,
+        );
         let active_scope = if user_installed || !project_installed {
             &user_scope
         } else {
@@ -1230,26 +1265,28 @@ pub fn doctor_report() -> Value {
         let Ok(spec) = spec_for(client) else { continue };
         let token_file = token_path(&paths, client);
         let project_manifest = manifest_for(&manifest, client, "project");
-        let project_installed =
-            project_manifest.is_some() || config_contains_entry(spec, true, &token_file);
+        let project_paths = scope_paths(spec, true, project_manifest);
+        let project_installed = project_manifest.is_some()
+            || config_contains_entry_at(&project_paths.0, spec, &token_file);
         for project in [false, true] {
             let install = if project {
                 project_manifest
             } else {
                 manifest_for(&manifest, client, "user")
             };
+            let (config_file, skill_dir) = scope_paths(spec, project, install);
             let installed = if project {
                 project_installed
             } else {
                 install.is_some()
-                    || config_contains_entry(spec, false, &token_file)
+                    || config_contains_entry_at(&config_file, spec, &token_file)
                     || (token_file.exists() && !project_installed)
             };
             if !installed {
                 continue;
             }
             let scope_label = if project { "projeto" } else { "usuário" };
-            let config_ok = config_contains_entry(spec, project, &token_file);
+            let config_ok = config_contains_entry_at(&config_file, spec, &token_file);
             push(
                 "config",
                 config_ok,
@@ -1258,10 +1295,9 @@ pub fn doctor_report() -> Value {
                     "{} [{}]: {} (esperado entrada podstack com PODSTACK_AGENT_TOKEN_FILE)",
                     client,
                     scope_label,
-                    config_target(spec, project).display()
+                    config_file.display()
                 ),
             );
-            let skill_dir = skill_target(spec, project);
             let skill_ok = skill_dir.join("SKILL.md").exists();
             push(
                 "skill",

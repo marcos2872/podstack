@@ -513,7 +513,7 @@ metadata: { podstack-version: "1.0.0", skill-format: "1" }
 
 1. cria/rotaciona o token do cliente e grava o config MCP (§1.6) se `--mcp` (default quando o cliente suporta MCP);
 2. copia o diretório da skill para o caminho do cliente;
-3. grava um manifesto `~/.local/share/podstack/agent/installed.json` (`{client, paths, skillVersion, capabilitiesDigest, installedAt}`) para status/remoção idempotentes.
+3. grava um manifesto `~/.local/share/podstack/agent/installed.json` (`{client, paths, skillVersion, capabilitiesDigest, installedAt}` e, em escopo projeto, `projectPath`) para status/remoção idempotentes; `status`/`doctor`/`--update` validam o escopo instalado (não o cwd/token compartilhado).
 
 | Agente | Skill (usuário) | Skill (projeto) | Config MCP |
 |---|---|---|---|

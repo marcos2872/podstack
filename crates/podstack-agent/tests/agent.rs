@@ -439,6 +439,128 @@ fn project_scope_uses_relative_paths_and_manifest_scope() {
 }
 
 #[test]
+fn update_requires_installation_in_requested_scope_not_shared_token() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let env = TestEnv::new();
+    let project = env.dir.path().join("proj-update-scope");
+    fs::create_dir_all(&project).unwrap();
+    std::env::set_current_dir(&project).unwrap();
+
+    agent::install("claude-code", true, false).expect("install project");
+    assert!(env.token_file("claude-code").is_file());
+
+    // Token compartilhado existe, mas não há instalação no escopo usuário.
+    let err = agent::update("claude-code", false, false)
+        .expect_err("update user sem instalação deve falhar");
+    assert!(
+        err.to_string().contains("não está instalado"),
+        "erro inesperado: {err}"
+    );
+    assert!(
+        !env.home().join(".claude.json").exists(),
+        "update não pode escrever no HOME sem instalação user"
+    );
+    let manifest: Value =
+        serde_json::from_str(&fs::read_to_string(env.manifest()).unwrap()).unwrap();
+    assert!(manifest["installations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|e| e["scope"] != "user"));
+
+    // O escopo projeto continua atualizável normalmente.
+    agent::update("claude-code", true, false).expect("update project");
+    let manifest: Value =
+        serde_json::from_str(&fs::read_to_string(env.manifest()).unwrap()).unwrap();
+    let entry = manifest["installations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["scope"] == "project")
+        .expect("entrada project");
+    assert_eq!(
+        entry["projectPath"],
+        serde_json::json!(project.to_string_lossy().to_string())
+    );
+}
+
+#[test]
+fn status_and_doctor_validate_project_paths_outside_project_cwd() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let env = TestEnv::new();
+    let socket = podstack_core::Paths::from_env().agent_socket;
+    fs::create_dir_all(socket.parent().unwrap()).unwrap();
+    fs::write(&socket, b"").unwrap();
+
+    let project = env.dir.path().join("proj-outside-cwd");
+    fs::create_dir_all(&project).unwrap();
+    std::env::set_current_dir(&project).unwrap();
+    agent::install("pi", true, false).expect("install project");
+
+    // Rodar status/doctor de outro diretório deve validar os caminhos reais do
+    // projeto, sem warning falso de arquivos do cwd.
+    let elsewhere = env.dir.path().join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    std::env::set_current_dir(&elsewhere).unwrap();
+
+    let report = agent::status_report();
+    let pi = report["clients"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["client"] == "pi")
+        .unwrap();
+    assert_eq!(pi["installed"], true);
+    assert_eq!(pi["configDrift"], false);
+    assert_eq!(pi["skillPresent"], true);
+    assert_eq!(
+        pi["configPath"],
+        serde_json::json!(project.join(".pi/mcp.json").to_string_lossy().to_string())
+    );
+    assert_eq!(
+        pi["skillPath"],
+        serde_json::json!(project
+            .join(".pi/skills/podstack")
+            .to_string_lossy()
+            .to_string())
+    );
+
+    let doctor = agent::doctor_report();
+    assert_eq!(doctor["ok"], true, "doctor={doctor}");
+    let checks = doctor["checks"].as_array().unwrap();
+    let project_config = project.join(".pi/mcp.json").to_string_lossy().to_string();
+    assert!(checks.iter().any(|c| c["name"] == "config"
+        && c["ok"] == true
+        && c["detail"].as_str().unwrap().contains(&project_config)));
+    assert!(!checks
+        .iter()
+        .any(|c| c["name"] == "config" && c["ok"] == false));
+    assert!(!checks
+        .iter()
+        .any(|c| c["name"] == "skill" && c["ok"] == false));
+
+    // Fora de qualquer projeto instalado, não há warnings de projeto.
+    agent::uninstall("pi", true).expect("uninstall project");
+    let report = agent::status_report();
+    let pi = report["clients"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["client"] == "pi")
+        .unwrap();
+    assert_eq!(pi["installed"], false);
+    let doctor = agent::doctor_report();
+    assert!(
+        !doctor["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["ok"] == false && c["detail"].as_str().unwrap_or("").contains("[projeto]")),
+        "warnings falsos de projeto: {doctor}"
+    );
+}
+
+#[test]
 fn status_doctor_report_drift_and_status_command() {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let env = TestEnv::new();
