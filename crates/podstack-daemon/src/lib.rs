@@ -18,9 +18,11 @@ pub mod agent;
 pub mod builtin;
 pub mod config;
 pub mod server;
+pub mod settings;
 
 pub use admin::{AgentAdminService, OperationsService, RuntimeHandle};
 pub use agent::{AgentRuntime, ClientIdentity};
 pub use builtin::BuiltinService;
 pub use config::DaemonConfig;
 pub use server::{run_until, wait_for_socket, Daemon, DaemonError, ServiceSet};
+pub use settings::SettingsService;

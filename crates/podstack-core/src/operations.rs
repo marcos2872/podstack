@@ -130,11 +130,28 @@ impl OperationStore {
 
     /// Cria uma operação em `Queued` com TTL default de 1 h.
     pub fn create(&mut self, capability: impl Into<String>) -> Result<Operation, CoreError> {
+        self.create_with_id(new_operation_id(), capability, OperationState::Queued)
+    }
+
+    /// Registra uma operação com ID explícito (ex.: job do daemon) e estado inicial.
+    pub fn create_with_id(
+        &mut self,
+        id: impl Into<String>,
+        capability: impl Into<String>,
+        state: OperationState,
+    ) -> Result<Operation, CoreError> {
         let now = now_rfc3339();
+        let id = id.into();
+        if self.operations.iter().any(|op| op.id == id) {
+            return Err(CoreError::InvalidValue {
+                key: id,
+                message: "operação já registrada".into(),
+            });
+        }
         let op = Operation {
-            id: new_operation_id(),
+            id,
             capability: capability.into(),
-            state: OperationState::Queued,
+            state,
             progress: None,
             result: None,
             error: None,

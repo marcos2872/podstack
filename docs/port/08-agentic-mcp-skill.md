@@ -150,7 +150,7 @@ env = { PODSTACK_AGENT_TOKEN_FILE = "/home/marcos/.local/share/podstack/agent/to
 }
 ```
 
-`mounts[].source` só é aceito dentro de `agent.allowedLocalPaths` (§4.6); fora disso → `PODSTACK_PERMISSION_DENIED` com remediação. `podstack_machines_create` segue a mesma forma (`userDataPath` e `mounts[].source` com a mesma regra de roots; `openWorldHint=true` porque baixa imagem cloud).
+`mounts[].source` só é aceito dentro de `agent.allowedLocalPaths` (§4.6); fora disso → `PODSTACK_PERMISSION_DENIED` com remediação. `podstack_machines_create` segue a mesma forma (`userDataPath` é lido pela CLI após a checagem de roots e enviado como conteúdo em `userData`; `mounts[].source` usa a mesma regra de roots; `openWorldHint=true` porque baixa imagem cloud).
 ### 2.3 Catálogo — Sistema e operações (10)
 
 | Tool | Inputs (resumo) | CLI / RPC | Anotações | Nível |
@@ -217,7 +217,7 @@ Volumes clone/export/import/import-host (tar.zst, reflink, arquivos do host) fic
 |---|---|---|---|---|
 | `podstack_machines_list` | `{}` | `machine list --json` / `machines.list` | RO, I | R |
 | `podstack_machines_inspect` | `{id}` | `machine info <id> --json` / `machines.get` (inclui `ssh:{host,port,user,forwardAgent}`, nunca chave/`identityFile`) | RO, I | R |
-| `podstack_machines_create` | `{name, distro, version?, arch?, cpus?, memoryBytes?, diskBytes?, user?, userDataPath?, isolated?, forwardSshAgent?, mounts?, start?}` | `machine create … --json` / `machines.create` (operação) | D=false, OW=true | M |
+| `podstack_machines_create` | `{name, distro, version?, arch?, cpus?, memoryBytes?, diskBytes?, user?, userDataPath?, isolated?, forwardSshAgent?, mounts?}` | `machine create … --json` / `machines.create` (operação) | D=false, OW=true | M |
 | `podstack_machines_lifecycle` | `{id, action: start\|stop\|restart, force?}` | `machine start\|stop\|restart` / `machines.start/stop/restart` | D=false, I=false | M |
 | `podstack_machines_delete` | `{id, force?}` | `machine delete <id> --force` / `machines.delete` | D | M |
 | `podstack_machines_update` | `{id, cpus?, memoryBytes?, diskBytes?, forwardSshAgent?}` | `machine update` / `machines.update` | D=false, I | M |

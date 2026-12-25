@@ -12,6 +12,7 @@
 pub mod audit;
 pub mod capabilities;
 pub mod operations;
+pub mod path_guard;
 pub mod paths;
 pub mod policy;
 pub mod redact;

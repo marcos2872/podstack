@@ -47,6 +47,11 @@ fn defaults_values(paths: &Paths) -> Vec<(&'static str, Value)> {
         ("agent.allowRootful", json!(false)),
         ("agent.mcp.http.enabled", json!(false)),
         ("agent.mcp.httpPort", json!(7847)),
+        ("machines.cpus", json!(2)),
+        ("machines.memoryBytes", json!(4_294_967_296i64)),
+        ("machines.diskBytes", json!(21_474_836_480i64)),
+        ("machines.isolated", json!(false)),
+        ("machines.default", Value::Null),
     ]
 }
 
@@ -180,9 +185,13 @@ impl Settings {
     /// Schema JSON (array de `{key,type,default,description}`) usado por
     /// `config schema` e pela UI de Configurações.
     pub fn schema() -> Value {
-        let paths = Paths::from_env();
+        Self::schema_for(&Paths::from_env())
+    }
+
+    /// Schema JSON para um conjunto de paths explícito.
+    pub fn schema_for(paths: &Paths) -> Value {
         Value::Array(
-            defaults_values(&paths)
+            defaults_values(paths)
                 .into_iter()
                 .map(|(key, default)| {
                     let kind = match &default {
@@ -231,6 +240,11 @@ fn description_for(key: &str) -> &'static str {
         "agent.mcp.enabled" => "Liga o servidor MCP e o agent.sock (requer restart).",
         "agent.mcp.http.enabled" => "Transporte HTTP loopback (v2, requer restart).",
         "agent.mcp.httpPort" => "Porta loopback do MCP HTTP (v2).",
+        "machines.cpus" => "vCPUs padrão para novas machines (1–256).",
+        "machines.memoryBytes" => "Memória padrão das machines em bytes (≥ 1 GiB).",
+        "machines.diskBytes" => "Disco padrão das machines em bytes (≥ 1 GiB).",
+        "machines.isolated" => "Cria machines em modo isolado por padrão.",
+        "machines.default" => "Nome da machine default do CLI (null = nenhuma).",
         _ => "",
     }
 }
@@ -312,6 +326,19 @@ fn validate_value(key: &str, value: &Value) -> Result<(), CoreError> {
         "agent.approval.timeoutSeconds" => expect_int_range(value, 15, 300),
         "agent.audit.retentionDays" => expect_int_range(value, 7, 90),
         "agent.mcp.httpPort" => expect_int_range(value, 1, 65535),
+        "machines.cpus" => expect_int_range(value, 1, 256),
+        "machines.memoryBytes" => {
+            expect_int_range(value, 1024 * 1024 * 1024, 1024 * 1024 * 1024 * 1024)
+        }
+        "machines.diskBytes" => {
+            expect_int_range(value, 1024 * 1024 * 1024, 64 * 1024 * 1024 * 1024 * 1024)
+        }
+        "machines.isolated" => expect_bool(value),
+        "machines.default" => match value {
+            Value::Null => Ok(()),
+            Value::String(_) => Ok(()),
+            _ => Err(invalid("esperado string ou null")),
+        },
         _ => Err(CoreError::UnknownKey(key.to_string())),
     }
 }

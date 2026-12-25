@@ -79,9 +79,10 @@ substituível: toda a autoridade vive no daemon.
   e `{dropped,truncated,maxLines}`; `notifications/progress` emitidas quando há
   `progressToken`.
 - Operações longas (`images.pull/push/build`, `machines.create/clone/export/import`,
-  `compose.up`): normaliza `operationId`/`jobId`/`state` e, com token válido,
-  cria a operação durável via daemon (`operations.create` → `operations.get/cancel/list`).
-  Tools `podstack_operation_status` (= `operations.get`) e
+  `compose.up`): o daemon registra/atualiza a operação durável dos jobs de máquina
+  (`operations.get/cancel/list`) e o MCP apenas propaga `operationId`/`jobId` do
+  resultado (sem criar operação post-hoc; tools síncronas sem jobId não inventam
+  operação). Tools `podstack_operation_status` (= `operations.get`) e
   `podstack_operation_cancel` (= `operations.cancel`).
 
 ## 4. Execução das tools (`crates/podstack-mcp/src/exec.rs`)

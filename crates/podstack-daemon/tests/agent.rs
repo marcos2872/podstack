@@ -552,7 +552,7 @@ async fn audit_query_export_verify_tamper_and_operations_rpc() {
     assert!(csv.starts_with("ts,seq,client,tool,capability"));
     assert!(csv.contains("podstack_containers_list"));
 
-    // não permite sobrescrever o arquivo de auditoria
+    // não permite sobrescrever o arquivo de auditoria (direto ou com `..`/symlink)
     let overwrite = control
         .call(
             "audit.export",
@@ -561,6 +561,32 @@ async fn audit_query_export_verify_tamper_and_operations_rpc() {
         .await
         .expect_err("não sobrescrever auditoria");
     assert_err_code(&overwrite, "PODSTACK_INVALID_PARAMS");
+    let audit_dir = running.audit_file.parent().expect("audit dir");
+    let traversal_escape = audit_dir.join("..").join("agent").join("audit.jsonl");
+    let traversal = control
+        .call(
+            "audit.export",
+            json!({"format": "json", "path": traversal_escape.to_string_lossy()}),
+        )
+        .await
+        .expect_err("traversal não pode sobrescrever auditoria");
+    assert_err_code(&traversal, "PODSTACK_INVALID_PARAMS");
+    let alias = audit_dir.join("alias-audit.json");
+    let _ = std::fs::remove_file(&alias);
+    std::os::unix::fs::symlink(&running.audit_file, &alias).expect("symlink");
+    let symlinked = control
+        .call(
+            "audit.export",
+            json!({"format": "json", "path": alias.to_string_lossy()}),
+        )
+        .await
+        .expect_err("symlink não pode sobrescrever auditoria");
+    assert_err_code(&symlinked, "PODSTACK_INVALID_PARAMS");
+    let still_valid = control
+        .call("audit.verify", json!({}))
+        .await
+        .expect("verify after blocked exports");
+    assert_eq!(still_valid["valid"], json!(true));
 
     // verify válido
     let verify = control
@@ -628,4 +654,195 @@ async fn audit_query_export_verify_tamper_and_operations_rpc() {
     assert_eq!(cancel_denied.code, codes::PODSTACK_CONSENT_REQUIRED);
 
     running.stop().await;
+}
+
+#[tokio::test]
+async fn allowed_local_paths_enforced_on_agent_socket() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let allowed = dir.path().join("allowed");
+    let outside = dir.path().join("outside");
+    std::fs::create_dir_all(&allowed).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("secret.txt"), b"x").unwrap();
+    let allowed_value = allowed.to_string_lossy().into_owned();
+
+    // allowlist vazia bloqueia mounts de host
+    let empty = start(|_, _| {}, Some(Duration::from_millis(80))).await;
+    let mut agent = empty.agent_client().await;
+    let denied = agent
+        .call(
+            "containers.create",
+            json!({
+                "image": "nginx:alpine",
+                "mounts": [{"source": allowed_value, "target": "/data"}]
+            }),
+        )
+        .await
+        .expect_err("allowlist vazia deve negar");
+    assert_err_code(&denied, "PODSTACK_PERMISSION_DENIED");
+    assert!(denied
+        .data
+        .as_ref()
+        .and_then(|d| d.get("remediation"))
+        .is_some());
+    empty.stop().await;
+
+    // raiz permitida: dentro passa do guard; fora/.. /symlink escapando negam
+    let allowed_for_cfg = allowed_value.clone();
+    let running = start(
+        move |_, settings| {
+            settings
+                .set("agent.allowedLocalPaths", json!([allowed_for_cfg]))
+                .unwrap();
+        },
+        Some(Duration::from_millis(80)),
+    )
+    .await;
+    let mut agent = running.agent_client().await;
+    let inside = agent
+        .call(
+            "containers.create",
+            json!({
+                "image": "nginx:alpine",
+                "mounts": [{"source": allowed_value, "target": "/data"}]
+            }),
+        )
+        .await;
+    if let Err(err) = inside {
+        assert_ne!(
+            err.error_code(),
+            "PODSTACK_PERMISSION_DENIED",
+            "caminho permitido não deveria ser negado: {err:?}"
+        );
+    }
+    let outside_value = outside.to_string_lossy().into_owned();
+    let denied_outside = agent
+        .call(
+            "containers.create",
+            json!({
+                "image": "nginx:alpine",
+                "mounts": [{"source": outside_value, "target": "/data"}]
+            }),
+        )
+        .await
+        .expect_err("fora da raiz");
+    assert_err_code(&denied_outside, "PODSTACK_PERMISSION_DENIED");
+
+    let traversal = format!("{allowed_value}/../outside");
+    let denied_traversal = agent
+        .call(
+            "containers.create",
+            json!({
+                "image": "nginx:alpine",
+                "mounts": [{"source": traversal, "target": "/data"}]
+            }),
+        )
+        .await
+        .expect_err("traversal");
+    assert_err_code(&denied_traversal, "PODSTACK_PERMISSION_DENIED");
+
+    let link = allowed.join("escape");
+    std::os::unix::fs::symlink(&outside, &link).unwrap();
+    let denied_symlink = agent
+        .call(
+            "containers.create",
+            json!({
+                "image": "nginx:alpine",
+                "mounts": [{"source": link.to_string_lossy(), "target": "/data"}]
+            }),
+        )
+        .await
+        .expect_err("symlink escape");
+    assert_err_code(&denied_symlink, "PODSTACK_PERMISSION_DENIED");
+    running.stop().await;
+}
+
+#[test]
+fn validate_local_paths_covers_file_compose_build_and_machine_fields() {
+    use podstack_core::path_guard::allowed_roots;
+    use podstack_daemon::agent::validate_local_paths;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("root");
+    let outside = dir.path().join("outside");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    let file = root.join("file.txt");
+    std::fs::write(&file, b"data").unwrap();
+    let root_str = root.to_string_lossy().into_owned();
+
+    let mut settings = Settings::defaults();
+    assert!(allowed_roots(&settings).is_empty());
+    // empty allowlist denies host path fields, but non-host methods pass
+    assert!(validate_local_paths(&settings, "containers.list", &json!({})).is_ok());
+    for (method, params) in [
+        (
+            "containers.files.download",
+            json!({"id": "c", "path": "/x", "destination": file}),
+        ),
+        (
+            "containers.files.upload",
+            json!({"id": "c", "path": "/x", "sourcePath": file}),
+        ),
+        ("compose.up", json!({"projectPath": root})),
+        ("builds.start", json!({"contextPath": root, "tag": "x"})),
+        (
+            "machines.create",
+            json!({"name": "m", "distro": "ubuntu", "userDataPath": file}),
+        ),
+        (
+            "machines.export",
+            json!({"id": "m", "path": root.join("out.tar.zst")}),
+        ),
+        ("machines.import", json!({"path": root.join("in.tar.zst")})),
+    ] {
+        let err = validate_local_paths(&settings, method, &params).unwrap_err();
+        assert_eq!(err.error_code(), "PODSTACK_PERMISSION_DENIED", "{method}");
+    }
+
+    settings
+        .set("agent.allowedLocalPaths", json!([root_str.clone()]))
+        .unwrap();
+    let roots = allowed_roots(&settings);
+    assert_eq!(roots.len(), 1);
+    for (method, params) in [
+        (
+            "containers.files.download",
+            json!({"id": "c", "path": "/x", "destination": root.join("out.txt")}),
+        ),
+        (
+            "containers.files.upload",
+            json!({"id": "c", "path": "/x", "sourcePath": file}),
+        ),
+        ("compose.up", json!({"projectPath": root})),
+        ("builds.start", json!({"contextPath": root, "tag": "x"})),
+        (
+            "machines.create",
+            json!({"name": "m", "distro": "ubuntu", "userDataPath": file}),
+        ),
+    ] {
+        assert!(
+            validate_local_paths(&settings, method, &params).is_ok(),
+            "{method} deveria passar"
+        );
+    }
+    // write destination symlink rejected
+    let outside_file = outside.join("victim");
+    std::fs::write(&outside_file, b"old").unwrap();
+    let symlink_dest = root.join("dest.txt");
+    std::os::unix::fs::symlink(&outside_file, &symlink_dest).unwrap();
+    let err = validate_local_paths(
+        &settings,
+        "containers.files.download",
+        &json!({"id": "c", "path": "/x", "destination": symlink_dest}),
+    )
+    .unwrap_err();
+    assert_eq!(err.error_code(), "PODSTACK_PERMISSION_DENIED");
+    // dockerfile traversal rejected
+    let err = validate_local_paths(
+        &settings,
+        "builds.start",
+        &json!({"contextPath": root, "dockerfile": "../Dockerfile", "tag": "x"}),
+    )
+    .unwrap_err();
+    assert_eq!(err.error_code(), "PODSTACK_INVALID_PARAMS");
 }

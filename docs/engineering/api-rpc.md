@@ -747,6 +747,12 @@ Regras:
   inclusive `setup.*`.
 - `settings.get key`/`settings.reset key` com chave desconhecida → `PODSTACK_VALIDATION`.
 
+> **Porte Rust+GPUI:** o schema implementado hoje em `crates/podstack-core/src/settings.rs` é o
+> subconjunto de 24 chaves (inclui `general.language`, `appearance.theme`, `engine.*`, `agent.*` e
+> `machines.cpus/memoryBytes/diskBytes/isolated/default`). `settings.get/set/reset` devolvem
+> valores com redaction de segredos/URLs com userinfo (inclusive `network.proxy` preservado no
+> arquivo), e o `agent.sock` continua restrito à allowlist de `settings.set`.
+
 ### 4.11 `jobs.*` e `events.*`
 
 | Método | Params | Result |

@@ -14,6 +14,7 @@ struct RunningDaemon {
     _dir: tempfile::TempDir,
     control: PathBuf,
     agent: PathBuf,
+    config_file: PathBuf,
     shutdown: Option<oneshot::Sender<()>>,
     handle: tokio::task::JoinHandle<Result<(), podstack_daemon::DaemonError>>,
 }
@@ -43,6 +44,7 @@ impl RunningDaemon {
         paths.agent_socket = agent.clone();
         paths.data_dir = dir.path().join("data");
         paths.config_file = dir.path().join("config.json");
+        let config_file = paths.config_file.clone();
         paths.state_dir = dir.path().join("state");
         paths.audit_dir = dir.path().join("state").join("agent");
         paths.token_dir = dir.path().join("data").join("agent").join("tokens");
@@ -70,6 +72,7 @@ impl RunningDaemon {
             _dir: dir,
             control,
             agent,
+            config_file,
             shutdown: Some(tx),
             handle,
         }
@@ -207,4 +210,374 @@ async fn no_agent_flag_skips_agent_socket() {
         "agent.sock não deveria existir com no_agent"
     );
     running.stop().await;
+}
+
+#[tokio::test]
+async fn settings_rpc_get_set_reset_schema_and_redaction() {
+    let running = RunningDaemon::start(false).await;
+    let mut client = RpcClient::connect(&running.control).await.expect("connect");
+
+    let all = client
+        .call("settings.get", json!({}))
+        .await
+        .expect("settings.get");
+    assert_eq!(all["values"]["general.language"], json!("pt-BR"));
+    assert_eq!(all["values"]["machines.cpus"], json!(2));
+
+    let schema = client
+        .call("settings.schema", json!({}))
+        .await
+        .expect("settings.schema");
+    let keys: Vec<&str> = schema["schema"]
+        .as_array()
+        .expect("schema array")
+        .iter()
+        .filter_map(|item| item["key"].as_str())
+        .collect();
+    assert!(keys.contains(&"general.language"));
+    assert!(keys.contains(&"machines.memoryBytes"));
+
+    let set = client
+        .call(
+            "settings.set",
+            json!({"key": "general.language", "value": "en-US"}),
+        )
+        .await
+        .expect("settings.set");
+    assert_eq!(set["key"], json!("general.language"));
+    assert_eq!(set["values"]["general.language"], json!("en-US"));
+    assert_eq!(set["restartRequired"], json!(false));
+    let file_mode = std::fs::metadata(&running.config_file)
+        .expect("config exists")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(file_mode, 0o600);
+
+    let one = client
+        .call("settings.get", json!({"key": "general.language"}))
+        .await
+        .expect("settings.get key");
+    assert_eq!(one["values"]["general.language"], json!("en-US"));
+
+    let restart = client
+        .call(
+            "settings.set",
+            json!({"key": "engine.mode", "value": "rootful"}),
+        )
+        .await
+        .expect("set engine.mode");
+    assert_eq!(restart["restartRequired"], json!(true));
+
+    let invalid = client
+        .call(
+            "settings.set",
+            json!({"key": "general.language", "value": "xx"}),
+        )
+        .await
+        .expect_err("valor inválido");
+    assert_eq!(invalid.code, codes::PODSTACK_VALIDATION);
+    assert_eq!(invalid.error_code(), "PODSTACK_VALIDATION");
+    let unknown = client
+        .call("settings.set", json!({"key": "nao.existe", "value": 1}))
+        .await
+        .expect_err("chave desconhecida");
+    assert_eq!(unknown.error_code(), "PODSTACK_VALIDATION");
+    let missing = client
+        .call("settings.set", json!({"key": "general.language"}))
+        .await
+        .expect_err("value ausente");
+    assert_eq!(missing.code, codes::JSONRPC_INVALID_PARAMS);
+
+    let machine_set = client
+        .call("settings.set", json!({"key": "machines.cpus", "value": 4}))
+        .await
+        .expect("machines.cpus");
+    assert_eq!(machine_set["values"]["machines.cpus"], json!(4));
+    let machine_bad = client
+        .call(
+            "settings.set",
+            json!({"key": "machines.memoryBytes", "value": 1024}),
+        )
+        .await
+        .expect_err("memória baixa");
+    assert_eq!(machine_bad.error_code(), "PODSTACK_VALIDATION");
+
+    let reset_key = client
+        .call("settings.reset", json!({"key": "general.language"}))
+        .await
+        .expect("reset key");
+    assert_eq!(reset_key["values"]["general.language"], json!("pt-BR"));
+    let reset_all = client
+        .call("settings.reset", json!({}))
+        .await
+        .expect("reset all");
+    assert_eq!(reset_all["values"]["engine.mode"], json!("rootless"));
+    assert_eq!(reset_all["values"]["machines.cpus"], json!(2));
+
+    // redaction de segredo preservado no config.json (get nunca devolve cru).
+    std::fs::write(
+        &running.config_file,
+        serde_json::to_vec_pretty(&json!({
+            "general.language": "en-US",
+            "network.proxy": "http://user:supersecret@proxy.local:8080"
+        }))
+        .expect("json"),
+    )
+    .expect("write config");
+    let redacted = client
+        .call("settings.get", json!({}))
+        .await
+        .expect("get redacted");
+    let proxy = redacted["values"]["network.proxy"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(!proxy.contains("supersecret"), "proxy={proxy}");
+    assert!(proxy.contains("[REDACTED]"), "proxy={proxy}");
+
+    // schema também está no control.sock; agent.sock exige auth e nega chaves protegidas.
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn machines_import_failure_updates_durable_operation_to_failed() {
+    let running = RunningDaemon::start(false).await;
+    let bad = tempfile::tempdir().expect("tempdir");
+    let archive = bad.path().join("corrupt.tar.zst");
+    std::fs::write(&archive, b"nao-e-zstd").expect("write");
+    let mut client = RpcClient::connect(&running.control).await.expect("connect");
+    let created = client
+        .call(
+            "machines.import",
+            json!({"path": archive.to_string_lossy(), "name": "broken"}),
+        )
+        .await
+        .expect("import start");
+    let op_id = created["operationId"]
+        .as_str()
+        .expect("operationId")
+        .to_string();
+    assert!(created["jobId"].as_str().is_some());
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let final_op;
+    loop {
+        let op = client
+            .call("operations.get", json!({"operationId": op_id}))
+            .await
+            .expect("operations.get");
+        let state = op["state"].as_str().unwrap_or("");
+        if matches!(state, "succeeded" | "failed" | "cancelled") {
+            final_op = op;
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "timeout op={op}");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(final_op["state"], json!("failed"));
+    assert!(final_op["error"].is_object(), "erro ausente: {final_op}");
+    running.stop().await;
+}
+
+struct StubMachines {
+    seq: std::sync::atomic::AtomicUsize,
+    gets: std::sync::atomic::AtomicUsize,
+    finish_after: std::sync::atomic::AtomicUsize,
+    cancelled: std::sync::atomic::AtomicBool,
+}
+
+impl podstack_protocol::RpcService for StubMachines {
+    fn handle<'a>(
+        &'a self,
+        method: &'a str,
+        params: Value,
+        _ctx: &'a podstack_protocol::CallContext,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Option<Result<Value, podstack_protocol::RpcError>>>
+                + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            use std::sync::atomic::Ordering;
+            let result = match method {
+                "machines.create" => {
+                    let n = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
+                    Ok(json!({
+                        "jobId": format!("job-{n}"),
+                        "operationId": format!("op-stub-{n}"),
+                        "status": "queued"
+                    }))
+                }
+                "machines.get" => {
+                    let id = params.get("id").and_then(Value::as_str).unwrap_or("");
+                    if self.cancelled.load(Ordering::SeqCst) {
+                        Ok(json!({
+                            "jobId": id,
+                            "status": "cancelled",
+                            "stage": "cancelled",
+                            "progress": 0
+                        }))
+                    } else {
+                        let n = self.gets.fetch_add(1, Ordering::SeqCst) + 1;
+                        let finish_after = self.finish_after.load(Ordering::SeqCst);
+                        if n >= finish_after {
+                            Ok(json!({
+                                "jobId": id,
+                                "status": "succeeded",
+                                "stage": "done",
+                                "progress": 100,
+                                "result": {"machine": {"id": "m1"}}
+                            }))
+                        } else {
+                            Ok(json!({
+                                "jobId": id,
+                                "status": "running",
+                                "stage": "disk",
+                                "progress": 25
+                            }))
+                        }
+                    }
+                }
+                "machines.cancel" => {
+                    self.cancelled.store(true, Ordering::SeqCst);
+                    Ok(json!({"jobId": params["jobId"], "cancelled": true}))
+                }
+                _ => return None,
+            };
+            Some(result)
+        })
+    }
+
+    fn methods(&self) -> &'static [&'static str] {
+        &["machines.create", "machines.get", "machines.cancel"]
+    }
+}
+
+#[tokio::test]
+async fn operations_track_machine_job_progress_success_and_cancel() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let runtime_dir = dir.path().join("runtime");
+    let control = runtime_dir.join("control.sock");
+    std::fs::create_dir_all(&runtime_dir).expect("mkdir");
+    let mut paths = Paths::from_env();
+    paths.runtime_dir = runtime_dir.clone();
+    paths.control_socket = control.clone();
+    paths.data_dir = dir.path().join("data");
+    paths.config_file = dir.path().join("config.json");
+    paths.state_dir = dir.path().join("state");
+    paths.audit_dir = paths.state_dir.join("agent");
+    paths.token_dir = paths.data_dir.join("agent").join("tokens");
+    let config = DaemonConfig {
+        control_socket: control.clone(),
+        agent_socket: None,
+        engine_socket: dir
+            .path()
+            .join("podman.sock")
+            .to_string_lossy()
+            .into_owned(),
+        machines_data_dir: Some(dir.path().join("machines")),
+    };
+    let stub = Arc::new(StubMachines {
+        seq: AtomicUsize::new(0),
+        gets: AtomicUsize::new(0),
+        finish_after: AtomicUsize::new(4),
+        cancelled: AtomicBool::new(false),
+    });
+    let mut services = podstack_daemon::ServiceSet::new();
+    services.register(stub.clone());
+    let daemon =
+        Daemon::with_services(config, services).with_agent_runtime(AgentRuntime::for_paths(paths));
+    let (tx, rx) = oneshot::channel::<()>();
+    let handle = tokio::spawn(async move {
+        daemon
+            .run_until(async move {
+                let _ = rx.await;
+            })
+            .await
+    });
+    assert!(wait_for_socket(&control, Duration::from_secs(3)).await);
+    let mut client = RpcClient::connect(&control).await.expect("connect");
+
+    let first = client
+        .call("machines.create", json!({}))
+        .await
+        .expect("create");
+    let op1 = first["operationId"].as_str().unwrap().to_string();
+    assert_eq!(first["jobId"], json!("job-1"));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let mut saw_running = false;
+    let final_op;
+    loop {
+        let op = client
+            .call("operations.get", json!({"operationId": op1}))
+            .await
+            .expect("get op1");
+        let state = op["state"].as_str().unwrap_or("");
+        if state == "running" {
+            saw_running = true;
+        }
+        if state == "succeeded" {
+            final_op = op;
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "timeout op1={op}");
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    assert!(saw_running, "deveria observar estado running");
+    assert_eq!(final_op["result"]["machine"]["id"], json!("m1"));
+
+    // Segundo job: cancelar via operations.cancel deve chegar ao máquina/job.
+    stub.finish_after.store(1000, Ordering::SeqCst);
+    stub.cancelled.store(false, Ordering::SeqCst);
+    let second = client
+        .call("machines.create", json!({}))
+        .await
+        .expect("create 2");
+    let op2 = second["operationId"].as_str().unwrap().to_string();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let op = client
+            .call("operations.get", json!({"operationId": op2}))
+            .await
+            .expect("get op2");
+        if op["state"] == json!("running") {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timeout running op2={op}"
+        );
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    let cancelled = client
+        .call("operations.cancel", json!({"operationId": op2}))
+        .await
+        .expect("cancel op2");
+    assert_eq!(cancelled["state"], json!("cancelled"));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let op = client
+            .call("operations.get", json!({"operationId": op2}))
+            .await
+            .expect("get op2 final");
+        if op["state"] == json!("cancelled") && stub.cancelled.load(Ordering::SeqCst) {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timeout cancel op2={op} stub={}",
+            stub.cancelled.load(Ordering::SeqCst)
+        );
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    let list = client
+        .call("operations.list", json!({}))
+        .await
+        .expect("list");
+    assert!(list["total"].as_u64().unwrap_or(0) >= 2);
+    let _ = tx.send(());
+    let _ = handle.await;
 }

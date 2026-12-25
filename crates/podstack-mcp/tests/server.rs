@@ -230,6 +230,10 @@ if [ "$PODSTACK_CAPABILITY" = "images.pull" ]; then
   printf '{"api":1,"ok":true,"data":{"jobId":"j-1"}}\n'
   exit 0
 fi
+if [ "$PODSTACK_CAPABILITY" = "images.build" ]; then
+  printf '{"api":1,"ok":true,"data":{"buildId":"b-1","status":"done"}}\n'
+  exit 0
+fi
 if [ "$PODSTACK_CAPABILITY" = "containers.logs" ]; then
   printf '{"api":1,"type":"progress","message":"linha 1"}\n'
   printf '{"api":1,"type":"progress","message":"linha 2"}\n'
@@ -282,6 +286,17 @@ printf '{"api":1,"ok":true,"data":{"cap":"%s","leak":"%s","noInput":"%s","output
     assert_eq!(data["jobId"], json!("j-1"));
     assert_eq!(data["operationId"], json!("j-1"));
     assert_eq!(data["state"], json!("running"));
+
+    // Tool longa síncrona sem jobId/operationId do daemon não cria operação fake.
+    let out = server
+        .handle_line(
+            r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"podstack_images_build","arguments":{"contextDir":"/tmp/app","tag":"local/app:dev"}}}"#,
+        )
+        .await;
+    let data = &resp_for(&out, 8)["result"]["structuredContent"]["data"];
+    assert_eq!(data["buildId"], json!("b-1"));
+    assert!(data.get("operationId").is_none(), "data={data}");
+    assert!(data.get("jobId").is_none(), "data={data}");
 
     // streaming bounded + progresso: 5 linhas com maxLines 2 → mantém 2, dropped 3, truncated
     let out = server

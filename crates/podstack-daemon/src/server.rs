@@ -10,6 +10,7 @@ use crate::agent::{
 };
 use crate::builtin::BuiltinService;
 use crate::config::DaemonConfig;
+use crate::settings::SettingsService;
 use podstack_core::policy::{ApprovalDecision, PolicyOutcome, RiskClass};
 use podstack_core::redact::redact_json;
 use podstack_machines::MachinesService;
@@ -105,6 +106,7 @@ impl Daemon {
             .chain(podstack_machines::METHODS.iter())
             .chain(crate::admin::ADMIN_METHODS.iter())
             .chain(crate::admin::OPERATIONS_METHODS.iter())
+            .chain(crate::settings::METHODS.iter())
             .map(|method| (*method).to_string())
             .collect();
         capabilities.push("agent.hello".to_string());
@@ -120,6 +122,7 @@ impl Daemon {
         services.register(Arc::new(machines));
         services.register(Arc::new(AgentAdminService::new(Arc::clone(&runtime))));
         services.register(Arc::new(OperationsService::new(Arc::clone(&runtime))));
+        services.register(Arc::new(SettingsService::new(Arc::clone(&runtime))));
         Self {
             config,
             services: Arc::new(services),
@@ -128,11 +131,12 @@ impl Daemon {
     }
 
     /// Monta o daemon com um [`ServiceSet`] explícito (testes/extensões),
-    /// acrescentando os serviços administrativos e de operações.
+    /// acrescentando os serviços administrativos, de operações e settings.
     pub fn with_services(config: DaemonConfig, mut services: ServiceSet) -> Self {
         let runtime = runtime_handle(AgentRuntime::from_env());
         services.register(Arc::new(AgentAdminService::new(Arc::clone(&runtime))));
         services.register(Arc::new(OperationsService::new(Arc::clone(&runtime))));
+        services.register(Arc::new(SettingsService::new(Arc::clone(&runtime))));
         Self {
             config,
             services: Arc::new(services),
@@ -327,9 +331,14 @@ async fn handle_connection(
             handle_agent_request(&services, &runtime, &mut agent_session, &request).await
         } else {
             let ctx = CallContext::from_request(&request);
-            services
-                .dispatch(&request.method, request.params.clone(), &ctx)
-                .await
+            dispatch_with_operations(
+                &services,
+                &runtime,
+                &request.method,
+                request.params.clone(),
+                &ctx,
+            )
+            .await
         };
         if is_notification {
             continue;
@@ -531,6 +540,20 @@ async fn handle_agent_request(
 
     // Feature gates `agent.exec.enabled`/`agent.files.enabled` usam o id canônico.
     let settings = runtime.settings();
+    if let Err(err) = crate::agent::validate_local_paths(&settings, method, &params) {
+        audit(
+            &runtime,
+            method,
+            capability_id,
+            tool,
+            risk,
+            "denied-policy",
+            None,
+            json!({"status": "error", "code": err.error_code(), "message": err.message}),
+            started.elapsed().as_millis() as u64,
+        );
+        return Err(err);
+    }
     let policy = runtime.policy_config(&settings);
     let outcome = evaluate_call(&policy, risk, capability_id);
 
@@ -648,7 +671,7 @@ async fn handle_agent_request(
     }
 
     let ctx = CallContext::from_request(request);
-    let result = services.dispatch(method, params, &ctx).await;
+    let result = dispatch_with_operations(services, runtime_handle, method, params, &ctx).await;
     let duration_ms = started.elapsed().as_millis() as u64;
     let result_field = match &result {
         Ok(value) => json!({
@@ -673,6 +696,179 @@ async fn handle_agent_request(
         duration_ms,
     );
     result
+}
+
+/// Despacha e registra/acompanha operações duráveis de jobs de máquina.
+pub(crate) async fn dispatch_with_operations(
+    services: &ServiceSet,
+    runtime_handle: &RuntimeHandle,
+    method: &str,
+    params: Value,
+    ctx: &CallContext,
+) -> Result<Value, RpcError> {
+    let result = services.dispatch(method, params, ctx).await?;
+    maybe_track_operation(services, runtime_handle, method, &result);
+    Ok(result)
+}
+
+fn maybe_track_operation(
+    services: &ServiceSet,
+    runtime_handle: &RuntimeHandle,
+    method: &str,
+    result: &Value,
+) {
+    let Some(obj) = result.as_object() else {
+        return;
+    };
+    let Some(job_id) = obj.get("jobId").and_then(Value::as_str) else {
+        return;
+    };
+    let Some(operation_id) = obj.get("operationId").and_then(Value::as_str) else {
+        return;
+    };
+    if !method.starts_with("machines.") {
+        return;
+    }
+    let runtime = current_runtime(runtime_handle);
+    if runtime.ops_peek(operation_id).is_some() {
+        return;
+    }
+    let capability = podstack_core::capabilities::by_rpc(method)
+        .map(|cap| cap.id)
+        .unwrap_or(method)
+        .to_string();
+    let initial_state = match obj.get("status").and_then(Value::as_str) {
+        Some("running") => podstack_core::operations::OperationState::Running,
+        _ => podstack_core::operations::OperationState::Queued,
+    };
+    let _ = runtime.ops_register(operation_id, &capability, initial_state);
+    let services = services_clone_for_task(services);
+    let runtime_handle = Arc::clone(runtime_handle);
+    let operation_id = operation_id.to_string();
+    let job_id = job_id.to_string();
+    tokio::spawn(async move {
+        let ctx = CallContext::default();
+        let mut cancel_sent = false;
+        let mut last_progress_key = String::new();
+        loop {
+            let runtime = current_runtime(&runtime_handle);
+            let store_state = runtime
+                .ops_peek(&operation_id)
+                .and_then(|op| op.get("state").and_then(Value::as_str).map(str::to_owned));
+            if store_state.as_deref() == Some("cancelled") && !cancel_sent {
+                cancel_sent = true;
+                let _ = services
+                    .dispatch("machines.cancel", json!({"jobId": job_id}), &ctx)
+                    .await;
+            }
+            let job = services
+                .dispatch("machines.get", json!({"id": job_id}), &ctx)
+                .await;
+            let Ok(job) = job else {
+                let _ = runtime.ops_update(
+                    &operation_id,
+                    podstack_core::operations::OperationState::Failed,
+                    None,
+                    None,
+                    Some(json!({"code": "PODSTACK_NOT_FOUND", "message": "job não encontrado"})),
+                );
+                break;
+            };
+            let status = job
+                .get("status")
+                .or_else(|| job.get("state"))
+                .and_then(Value::as_str)
+                .unwrap_or("running");
+            let progress = json!({
+                "stage": job.get("stage").cloned().unwrap_or(Value::Null),
+                "percent": job.get("progress").cloned().unwrap_or(Value::Null),
+            });
+            if matches!(status, "queued" | "running") {
+                let currently_cancelled = runtime
+                    .ops_peek(&operation_id)
+                    .and_then(|op| op.get("state").and_then(Value::as_str).map(str::to_owned))
+                    .as_deref()
+                    == Some("cancelled");
+                if currently_cancelled {
+                    if !cancel_sent {
+                        cancel_sent = true;
+                        let _ = services
+                            .dispatch("machines.cancel", json!({"jobId": job_id}), &ctx)
+                            .await;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    continue;
+                }
+                let progress_key = format!("{status}:{progress}");
+                if progress_key != last_progress_key {
+                    let state = if status == "queued" {
+                        podstack_core::operations::OperationState::Queued
+                    } else {
+                        podstack_core::operations::OperationState::Running
+                    };
+                    let _ = runtime.ops_update(&operation_id, state, Some(progress), None, None);
+                    last_progress_key = progress_key;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                continue;
+            }
+            match status {
+                "succeeded" => {
+                    let result = job
+                        .get("result")
+                        .cloned()
+                        .or_else(|| job.get("machine").cloned())
+                        .unwrap_or(Value::Null);
+                    let _ = runtime.ops_update(
+                        &operation_id,
+                        podstack_core::operations::OperationState::Succeeded,
+                        Some(json!({"percent": 100})),
+                        Some(result),
+                        None,
+                    );
+                    break;
+                }
+                "failed" => {
+                    let error = job.get("error").cloned().unwrap_or_else(
+                        || json!({"code": "PODSTACK_INTERNAL", "message": "job falhou"}),
+                    );
+                    let _ = runtime.ops_update(
+                        &operation_id,
+                        podstack_core::operations::OperationState::Failed,
+                        Some(progress),
+                        None,
+                        Some(error),
+                    );
+                    break;
+                }
+                "cancelled" => {
+                    let _ = runtime.ops_update(
+                        &operation_id,
+                        podstack_core::operations::OperationState::Cancelled,
+                        Some(progress),
+                        None,
+                        None,
+                    );
+                    break;
+                }
+                _ => {
+                    let _ = runtime.ops_update(
+                        &operation_id,
+                        podstack_core::operations::OperationState::Running,
+                        Some(progress),
+                        None,
+                        None,
+                    );
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    });
+}
+
+fn services_clone_for_task(services: &ServiceSet) -> Arc<ServiceSet> {
+    // ServiceSet é Clone com Arc internos nos serviços; recriamos um handle barato.
+    Arc::new(services.clone())
 }
 
 /// Espera (com timeout) o socket ficar pronto — usado em testes e bootstrap.

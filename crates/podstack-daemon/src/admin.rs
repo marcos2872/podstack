@@ -5,6 +5,7 @@
 
 use crate::agent::AgentRuntime;
 use podstack_core::audit::AuditLog;
+use podstack_core::path_guard::canonical_write_target;
 use podstack_core::policy::ApprovalDecision;
 use podstack_protocol::{CallContext, RpcError, RpcService};
 use serde_json::{json, Value};
@@ -172,11 +173,22 @@ fn write_export_0600(path: &Path, contents: &str) -> Result<(), RpcError> {
             let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
         }
     }
-    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
-    {
+    let file_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "export".to_string());
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let tmp = parent.join(format!(
+        ".{file_name}.tmp.{}.{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+    ));
+    let write_result: Result<(), RpcError> = (|| {
         let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(true)
+            .create_new(true)
             .write(true)
             .mode(0o600)
             .open(&tmp)
@@ -185,10 +197,19 @@ fn write_export_0600(path: &Path, contents: &str) -> Result<(), RpcError> {
             .map_err(|err| RpcError::internal(format!("gravar exportação: {err}")))?;
         file.flush()
             .map_err(|err| RpcError::internal(format!("flush da exportação: {err}")))?;
+        file.sync_all()
+            .map_err(|err| RpcError::internal(format!("sincronizar exportação: {err}")))?;
+        Ok(())
+    })();
+    if let Err(err) = write_result {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
     }
     let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
-    std::fs::rename(&tmp, path)
-        .map_err(|err| RpcError::internal(format!("renomear exportação: {err}")))?;
+    if let Err(err) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(RpcError::internal(format!("renomear exportação: {err}")));
+    }
     let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
     Ok(())
 }
@@ -334,14 +355,20 @@ impl RpcService for AgentAdminService {
                         .to_ascii_lowercase();
                     let entries = read_audit_entries(&runtime.audit_path());
                     let (contents, ext) = export_entries(&entries, &format)?;
-                    let path = match params.get("path").and_then(Value::as_str) {
+                    let raw_path = match params.get("path").and_then(Value::as_str) {
                         Some(path) if !path.is_empty() => {
-                            if Path::new(path) == runtime.audit_path() {
-                                return Err(RpcError::invalid_params(
-                                    "não é permitido sobrescrever o arquivo de auditoria",
-                                ));
+                            let candidate = std::path::PathBuf::from(path);
+                            if candidate.is_relative() {
+                                std::env::current_dir()
+                                    .map_err(|err| {
+                                        RpcError::internal(format!(
+                                            "diretório atual inválido: {err}"
+                                        ))
+                                    })?
+                                    .join(candidate)
+                            } else {
+                                candidate
                             }
-                            std::path::PathBuf::from(path)
                         }
                         _ => runtime.paths.audit_dir.join(format!(
                             "export-{}.{}",
@@ -349,6 +376,34 @@ impl RpcService for AgentAdminService {
                             ext
                         )),
                     };
+                    if let Some(parent) = raw_path.parent() {
+                        if !parent.as_os_str().is_empty() && !parent.exists() {
+                            std::fs::create_dir_all(parent).map_err(|err| {
+                                RpcError::internal(format!("criar diretório de exportação: {err}"))
+                            })?;
+                            let _ = std::fs::set_permissions(
+                                parent,
+                                std::fs::Permissions::from_mode(0o700),
+                            );
+                        }
+                    }
+                    let path = canonical_write_target(&raw_path).map_err(|err| {
+                        RpcError::invalid_params(format!(
+                            "Caminho de exportação inválido: {}",
+                            err.message()
+                        ))
+                    })?;
+                    let audit_path = runtime.audit_path();
+                    let audit_canonical = audit_path
+                        .parent()
+                        .and_then(|p| std::fs::canonicalize(p).ok())
+                        .and_then(|p| audit_path.file_name().map(|n| p.join(n)))
+                        .unwrap_or_else(|| audit_path.clone());
+                    if path == audit_canonical || path == audit_path {
+                        return Err(RpcError::invalid_params(
+                            "não é permitido sobrescrever o arquivo de auditoria",
+                        ));
+                    }
                     write_export_0600(&path, &contents)?;
                     Ok(json!({
                         "path": path.to_string_lossy(),

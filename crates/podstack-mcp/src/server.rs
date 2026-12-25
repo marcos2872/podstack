@@ -449,8 +449,7 @@ impl McpServer {
                                         envelope =
                                             apply_stream_limits(cap.id, &args, envelope);
                                         if cap.long_operation {
-                                            envelope =
-                                                self.ensure_long_operation(&ctx, cap, envelope).await;
+                                            envelope = self.ensure_long_operation(envelope);
                                         }
                                         tool_success_result(envelope, catalog::untrusted_fields(cap.id))
                                     } else if let Some(envelope) = envelope_value {
@@ -494,41 +493,37 @@ impl McpServer {
         }
     }
 
-    async fn ensure_long_operation(
-        &self,
-        ctx: &ExecContext,
-        cap: &podstack_core::capabilities::Capability,
-        mut envelope: Value,
-    ) -> Value {
+    fn ensure_long_operation(&self, mut envelope: Value) -> Value {
         let Some(data) = envelope.get_mut("data").and_then(Value::as_object_mut) else {
             return envelope;
         };
-        if data.get("operationId").is_none() && data.get("jobId").is_none() {
-            if let Some(op) = exec::create_operation_via_daemon(ctx, cap.id).await {
-                if let Some(id) = op.get("id").and_then(Value::as_str) {
-                    data.insert("operationId".into(), json!(id));
-                    data.insert("jobId".into(), json!(id));
-                    data.insert(
-                        "state".into(),
-                        op.get("state").cloned().unwrap_or_else(|| json!("running")),
-                    );
-                }
-            }
-        } else {
-            let existing = data
-                .get("operationId")
-                .or_else(|| data.get("jobId"))
-                .cloned()
-                .unwrap_or(Value::Null);
-            if data.get("operationId").is_none() {
-                data.insert("operationId".into(), existing.clone());
-            }
-            if data.get("jobId").is_none() {
-                data.insert("jobId".into(), existing);
-            }
-            if data.get("state").is_none() {
-                data.insert("state".into(), json!("running"));
-            }
+        let existing = data
+            .get("operationId")
+            .or_else(|| data.get("jobId"))
+            .cloned();
+        // Só propaga IDs fornecidos pelo daemon/CLI; nunca cria operação fake
+        // depois que a tool já terminou.
+        let Some(existing) = existing else {
+            return envelope;
+        };
+        if data.get("operationId").is_none() {
+            data.insert("operationId".into(), existing.clone());
+        }
+        if data.get("jobId").is_none() {
+            data.insert("jobId".into(), existing);
+        }
+        if data.get("state").is_none() {
+            let state = data
+                .get("status")
+                .and_then(Value::as_str)
+                .filter(|s| {
+                    matches!(
+                        *s,
+                        "queued" | "running" | "succeeded" | "failed" | "cancelled"
+                    )
+                })
+                .unwrap_or("running");
+            data.insert("state".into(), json!(state));
         }
         envelope
     }

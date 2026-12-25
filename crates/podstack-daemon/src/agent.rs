@@ -6,7 +6,7 @@
 use chrono::{Duration as ChronoDuration, SecondsFormat, Utc};
 use podstack_core::audit::AuditLog;
 use podstack_core::capabilities;
-use podstack_core::operations::OperationStore;
+use podstack_core::operations::{OperationState, OperationStore};
 use podstack_core::paths::Paths;
 use podstack_core::policy::{
     evaluate, ApprovalDecision, ApprovalRequest, PolicyConfig, PolicyOutcome, RiskClass,
@@ -577,6 +577,41 @@ impl AgentRuntime {
         Ok(serde_json::to_value(op).unwrap_or(Value::Null))
     }
 
+    pub fn ops_register(
+        &self,
+        id: &str,
+        capability: &str,
+        state: OperationState,
+    ) -> Result<Value, RpcError> {
+        let mut store = self.operations.lock().expect("trava de operações");
+        let op = store
+            .create_with_id(id, capability, state)
+            .map_err(|err| RpcError::internal(err.to_string()))?;
+        Ok(serde_json::to_value(op).unwrap_or(Value::Null))
+    }
+
+    pub fn ops_update(
+        &self,
+        id: &str,
+        state: OperationState,
+        progress: Option<Value>,
+        result: Option<Value>,
+        error: Option<Value>,
+    ) -> Result<Value, RpcError> {
+        let mut store = self.operations.lock().expect("trava de operações");
+        let op = store
+            .update(id, state, progress, result, error)
+            .map_err(|err| RpcError::not_found(err.to_string()))?;
+        Ok(serde_json::to_value(op).unwrap_or(Value::Null))
+    }
+
+    pub fn ops_peek(&self, id: &str) -> Option<Value> {
+        let store = self.operations.lock().expect("trava de operações");
+        store
+            .get(id)
+            .map(|op| serde_json::to_value(op).unwrap_or(Value::Null))
+    }
+
     pub fn ops_get(&self, id: &str) -> Result<Value, RpcError> {
         let store = self.operations.lock().expect("trava de operações");
         let Some(op) = store.get(id) else {
@@ -682,4 +717,125 @@ pub fn is_agent_admin_method(method: &str) -> bool {
 /// inicial (`auto-allow` ou `approval-required`).
 pub fn evaluate_call(policy: &PolicyConfig, risk: RiskClass, capability: &str) -> PolicyOutcome {
     evaluate(policy, risk, capability)
+}
+
+/// Valida os campos de caminho do host de uma chamada de agente contra
+/// `agent.allowedLocalPaths` (default `[]` bloqueia todos).
+pub fn validate_local_paths(
+    settings: &Settings,
+    method: &str,
+    params: &Value,
+) -> Result<(), RpcError> {
+    use podstack_core::path_guard::{allowed_roots, check_allowed_host_path, PathGuardError};
+
+    #[derive(Clone, Copy)]
+    enum Use {
+        Read,
+        Write,
+    }
+    let mut fields: Vec<(String, String, Use)> = Vec::new();
+    let mut push = |field: &str, value: Option<&Value>, mode: Use| {
+        if let Some(Value::String(raw)) = value {
+            fields.push((field.to_string(), raw.clone(), mode));
+        }
+    };
+    let get = |key: &str| params.get(key);
+    match method {
+        "containers.create" | "machines.create" => {
+            if let Some(mounts) = params.get("mounts").and_then(Value::as_array) {
+                for (idx, mount) in mounts.iter().enumerate() {
+                    push(
+                        &format!("mounts[{idx}].source"),
+                        mount.get("source"),
+                        Use::Read,
+                    );
+                }
+            }
+            if method == "machines.create" {
+                push("userDataPath", get("userDataPath"), Use::Read);
+            }
+        }
+        "containers.files.download" | "machines.files.download" => {
+            push("destination", get("destination"), Use::Write);
+            push("localPath", get("localPath"), Use::Write);
+        }
+        "containers.files.upload" | "machines.files.upload" => {
+            push("sourcePath", get("sourcePath"), Use::Read);
+            push("source_path", get("source_path"), Use::Read);
+            push("source", get("source"), Use::Read);
+            push("localPath", get("localPath"), Use::Read);
+        }
+        "containers.export" | "images.export" | "volumes.export" | "machines.export" => {
+            push("path", get("path"), Use::Write);
+            push("destination", get("destination"), Use::Write);
+        }
+        "images.load" | "volumes.import" | "machines.import" => {
+            push("path", get("path"), Use::Read);
+            push("source", get("source"), Use::Read);
+        }
+        "volumes.importHostPath" => {
+            push("sourcePath", get("sourcePath"), Use::Read);
+            push("source_path", get("source_path"), Use::Read);
+            push("source", get("source"), Use::Read);
+        }
+        "compose.up"
+        | "compose.down"
+        | "compose.restart"
+        | "compose.stop"
+        | "compose.start"
+        | "compose.logs.subscribe" => {
+            for key in [
+                "projectPath",
+                "projectDir",
+                "project_dir",
+                "path",
+                "dir",
+                "file",
+            ] {
+                push(key, get(key), Use::Read);
+            }
+        }
+        "builds.start" => {
+            for key in ["contextPath", "context_path", "context", "contextDir"] {
+                push(key, get(key), Use::Read);
+            }
+            if let Some(Value::String(dockerfile)) = get("dockerfile").or_else(|| get("file")) {
+                if dockerfile.starts_with('/')
+                    || std::path::Path::new(dockerfile)
+                        .components()
+                        .any(|c| matches!(c, std::path::Component::ParentDir))
+                {
+                    return Err(RpcError::invalid_params(
+                        "O Dockerfile precisa ser relativo ao contexto, sem '..'.",
+                    ));
+                }
+            }
+        }
+        _ => {}
+    }
+    if fields.is_empty() {
+        return Ok(());
+    }
+    let roots = allowed_roots(settings);
+    for (field, raw, mode) in fields {
+        let for_write = matches!(mode, Use::Write);
+        if let Err(err) = check_allowed_host_path(&raw, &roots, for_write) {
+            let reason = match err {
+                PathGuardError::OutsideAllowed if roots.is_empty() => {
+                    "agent.allowedLocalPaths está vazio (nenhuma raiz de host permitida)"
+                }
+                other => other.message(),
+            };
+            return Err(RpcError::with_data(
+                codes::PODSTACK_PERMISSION_DENIED,
+                format!("Caminho local não permitido em {field}: {reason}"),
+                json!({
+                    "field": field,
+                    "reason": reason,
+                    "remediation": "Adicione o diretório canônico em Configurações › Agentes & MCP › agent.allowedLocalPaths (ou use `podstack config set agent.allowedLocalPaths '[...]'`).",
+                }),
+            ));
+        }
+    }
+    Ok(())
 }
