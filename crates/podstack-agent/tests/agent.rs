@@ -540,7 +540,9 @@ fn status_and_doctor_validate_project_paths_outside_project_cwd() {
         .any(|c| c["name"] == "skill" && c["ok"] == false));
 
     // Fora de qualquer projeto instalado, não há warnings de projeto.
+    std::env::set_current_dir(&project).unwrap();
     agent::uninstall("pi", true).expect("uninstall project");
+    std::env::set_current_dir(&elsewhere).unwrap();
     let report = agent::status_report();
     let pi = report["clients"]
         .as_array()
@@ -880,7 +882,7 @@ fn project_scope_status_and_doctor_do_not_report_false_user_warnings() {
 }
 
 #[test]
-fn update_and_uninstall_project_use_manifest_paths_outside_cwd() {
+fn project_update_and_uninstall_require_matching_cwd_and_use_manifest_paths() {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let env = TestEnv::new();
     let project = env.dir.path().join("proj-manifest");
@@ -895,14 +897,31 @@ fn update_and_uninstall_project_use_manifest_paths_outside_cwd() {
     fs::create_dir_all(&elsewhere).unwrap();
     std::env::set_current_dir(&elsewhere).unwrap();
 
-    // Prepara drift no projeto: update de outro cwd deve consertar o projeto,
-    // não criar arquivos no cwd atual nem no HOME.
+    // De outro cwd, update/uninstall não tocam o projeto errado nem criam
+    // arquivos no cwd atual/HOME: recusam com erro claro e sem efeitos.
     fs::write(&cfg, "{}\n").unwrap();
     fs::write(&skill, "stale").unwrap();
-    agent::update("pi", true, false).expect("update project fora do cwd");
+    let manifest_before = fs::read_to_string(env.manifest()).unwrap();
+    let err = agent::update("pi", true, false).expect_err("update fora do projeto");
+    assert!(
+        err.to_string().contains("pertence a"),
+        "erro inesperado: {err}"
+    );
+    let err = agent::uninstall("pi", true).expect_err("uninstall fora do projeto");
+    assert!(
+        err.to_string().contains("pertence a"),
+        "erro inesperado: {err}"
+    );
+    assert_eq!(fs::read_to_string(&cfg).unwrap(), "{}\n");
+    assert_eq!(fs::read_to_string(&skill).unwrap(), "stale");
+    assert_eq!(fs::read_to_string(env.manifest()).unwrap(), manifest_before);
     assert!(!elsewhere.join(".pi/mcp.json").exists());
     assert!(!elsewhere.join(".pi/skills/podstack").exists());
     assert!(!env.home().join(".pi/agent/mcp.json").exists());
+
+    // Dentro do projeto correto, usa os caminhos do manifesto e repara o drift.
+    std::env::set_current_dir(&project).unwrap();
+    agent::update("pi", true, false).expect("update project no cwd");
     let parsed: Value = serde_json::from_str(&fs::read_to_string(&cfg).unwrap()).unwrap();
     assert_eq!(
         parsed["mcpServers"]["podstack"]["args"],
@@ -922,14 +941,124 @@ fn update_and_uninstall_project_use_manifest_paths_outside_cwd() {
         serde_json::json!(project.to_string_lossy().to_string())
     );
 
-    // Uninstall de outro cwd remove os arquivos do projeto original, não do cwd.
-    let stray_cfg = elsewhere.join(".pi/mcp.json");
-    std::env::set_current_dir(env.dir.path().join("elsewhere")).unwrap();
-    agent::uninstall("pi", true).expect("uninstall project fora do cwd");
+    agent::uninstall("pi", true).expect("uninstall project no cwd");
     assert!(!cfg.exists());
     assert!(!project.join(".pi/skills/podstack").exists());
-    assert!(!stray_cfg.exists());
-    assert!(!elsewhere.join(".pi/skills/podstack").exists());
+    let manifest: Value =
+        serde_json::from_str(&fs::read_to_string(env.manifest()).unwrap()).unwrap();
+    assert!(manifest["installations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|e| !(e["client"] == "pi" && e["scope"] == "project")));
+    std::env::set_current_dir(env.saved_cwd.clone()).unwrap();
+}
+
+#[test]
+fn two_project_installs_only_update_and_remove_matching_project() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let env = TestEnv::new();
+    let project_a = env.dir.path().join("proj-a");
+    let project_b = env.dir.path().join("proj-b");
+    let elsewhere = env.dir.path().join("elsewhere");
+    for dir in [&project_a, &project_b, &elsewhere] {
+        fs::create_dir_all(dir).unwrap();
+    }
+
+    std::env::set_current_dir(&project_a).unwrap();
+    agent::install("claude-code", true, false).expect("install project A");
+    std::env::set_current_dir(&project_b).unwrap();
+    agent::install("claude-code", true, false).expect("install project B");
+
+    let manifest: Value =
+        serde_json::from_str(&fs::read_to_string(env.manifest()).unwrap()).unwrap();
+    let project_entries: Vec<&Value> = manifest["installations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["client"] == "claude-code" && e["scope"] == "project")
+        .collect();
+    assert_eq!(project_entries.len(), 2, "manifesto: {manifest}");
+    assert!(project_entries.iter().any(|e| {
+        e["projectPath"] == serde_json::json!(project_a.to_string_lossy().to_string())
+    }));
+    assert!(project_entries.iter().any(|e| {
+        e["projectPath"] == serde_json::json!(project_b.to_string_lossy().to_string())
+    }));
+
+    let cfg_a = project_a.join(".mcp.json");
+    let skill_a = project_a.join(".claude/skills/podstack/SKILL.md");
+    let cfg_b = project_b.join(".mcp.json");
+    let skill_b = project_b.join(".claude/skills/podstack/SKILL.md");
+    fs::write(&cfg_a, "{}\n").unwrap();
+    fs::write(&skill_a, "stale-a").unwrap();
+    fs::write(&cfg_b, "{}\n").unwrap();
+    fs::write(&skill_b, "stale-b").unwrap();
+    let manifest_before = fs::read_to_string(env.manifest()).unwrap();
+
+    // Fora de qualquer um dos projetos: recusa sem alterar nada.
+    std::env::set_current_dir(&elsewhere).unwrap();
+    assert!(agent::update("claude-code", true, false).is_err());
+    assert!(agent::uninstall("claude-code", true).is_err());
+    assert_eq!(fs::read_to_string(&cfg_a).unwrap(), "{}\n");
+    assert_eq!(fs::read_to_string(&skill_a).unwrap(), "stale-a");
+    assert_eq!(fs::read_to_string(&cfg_b).unwrap(), "{}\n");
+    assert_eq!(fs::read_to_string(&skill_b).unwrap(), "stale-b");
+    assert_eq!(fs::read_to_string(env.manifest()).unwrap(), manifest_before);
+    assert!(!elsewhere.join(".mcp.json").exists());
+    assert!(!elsewhere.join(".claude/skills/podstack").exists());
+
+    // Update em A só repara A; B permanece intacto.
+    std::env::set_current_dir(&project_a).unwrap();
+    agent::update("claude-code", true, false).expect("update project A");
+    let parsed_a: Value = serde_json::from_str(&fs::read_to_string(&cfg_a).unwrap()).unwrap();
+    assert!(parsed_a["mcpServers"]["podstack"].is_object());
+    assert!(fs::read_to_string(&skill_a).unwrap().contains("# PodStack"));
+    assert_eq!(fs::read_to_string(&cfg_b).unwrap(), "{}\n");
+    assert_eq!(fs::read_to_string(&skill_b).unwrap(), "stale-b");
+
+    // Uninstall em A remove só A e preserva B (arquivos, manifesto e token).
+    agent::uninstall("claude-code", true).expect("uninstall project A");
+    assert!(!cfg_a.exists());
+    assert!(!project_a.join(".claude/skills/podstack").exists());
+    assert!(cfg_b.is_file());
+    assert!(skill_b.is_file());
+    let manifest: Value =
+        serde_json::from_str(&fs::read_to_string(env.manifest()).unwrap()).unwrap();
+    let project_entries: Vec<&Value> = manifest["installations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["client"] == "claude-code" && e["scope"] == "project")
+        .collect();
+    assert_eq!(project_entries.len(), 1, "manifesto: {manifest}");
+    assert_eq!(
+        project_entries[0]["projectPath"],
+        serde_json::json!(project_b.to_string_lossy().to_string())
+    );
+    assert!(
+        env.token_file("claude-code").is_file(),
+        "token compartilhado sumiu enquanto B ainda está instalado"
+    );
+
+    // Uninstall em B remove B e, sendo a última instalação, o token.
+    std::env::set_current_dir(&project_b).unwrap();
+    agent::uninstall("claude-code", true).expect("uninstall project B");
+    let parsed_b: Value =
+        serde_json::from_str(&fs::read_to_string(&cfg_b).unwrap_or_else(|_| "{}".into())).unwrap();
+    assert!(parsed_b
+        .get("mcpServers")
+        .and_then(|m| m.get("podstack"))
+        .is_none());
+    assert!(!project_b.join(".claude/skills/podstack").exists());
+    assert!(!env.token_file("claude-code").exists());
+    let manifest: Value =
+        serde_json::from_str(&fs::read_to_string(env.manifest()).unwrap()).unwrap();
+    assert!(manifest["installations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|e| !(e["client"] == "claude-code" && e["scope"] == "project")));
     std::env::set_current_dir(env.saved_cwd.clone()).unwrap();
 }
 
