@@ -473,3 +473,43 @@ fn audit_cleanup_partial_removes_old_and_reanchors_chain() {
     assert!(verify.valid);
     assert_eq!(verify.entries, 2);
 }
+
+#[test]
+fn settings_concurrent_saves_are_atomic_and_leave_no_temp_files() {
+    use std::sync::{Arc, Barrier};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("cfg").join("config.json");
+    let threads = 8;
+    let barrier = Arc::new(Barrier::new(threads));
+    let mut handles = Vec::new();
+    for index in 0..threads {
+        let path = path.clone();
+        let barrier = Arc::clone(&barrier);
+        handles.push(std::thread::spawn(move || {
+            for round in 0..8 {
+                let mut settings = Settings::defaults();
+                settings
+                    .set("machines.cpus", json!(1 + ((index + round) % 8)))
+                    .expect("cpus");
+                barrier.wait();
+                settings.save(&path).expect("save concorrente");
+            }
+        }));
+    }
+    for handle in handles {
+        handle.join().expect("join save");
+    }
+    let stored: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).expect("read config")).expect("json válido");
+    assert!(stored
+        .get("machines.cpus")
+        .and_then(|v| v.as_u64())
+        .is_some());
+    let leftovers: Vec<String> = std::fs::read_dir(path.parent().unwrap())
+        .expect("read dir")
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.contains(".tmp."))
+        .collect();
+    assert!(leftovers.is_empty(), "temporários vazaram: {leftovers:?}");
+}

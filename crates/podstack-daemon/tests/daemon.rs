@@ -321,7 +321,11 @@ async fn settings_rpc_get_set_reset_schema_and_redaction() {
         &running.config_file,
         serde_json::to_vec_pretty(&json!({
             "general.language": "en-US",
-            "network.proxy": "http://user:supersecret@proxy.local:8080"
+            "network.proxy": "http://user:supersecret@proxy.local:8080",
+            "schemaVersion": 7,
+            "setup.completed": true,
+            "setup.completedAt": "2026-01-02T03:04:05Z",
+            "setup.dockerPolicy": "keep"
         }))
         .expect("json"),
     )
@@ -336,7 +340,80 @@ async fn settings_rpc_get_set_reset_schema_and_redaction() {
     assert!(!proxy.contains("supersecret"), "proxy={proxy}");
     assert!(proxy.contains("[REDACTED]"), "proxy={proxy}");
 
+    // reset-all repõe defaults conhecidos mas preserva chaves extras/migradas.
+    let reset_preserving = client
+        .call("settings.reset", json!({}))
+        .await
+        .expect("reset all preservando extras");
+    assert_eq!(
+        reset_preserving["values"]["general.language"],
+        json!("pt-BR")
+    );
+    let stored: Value = serde_json::from_slice(
+        &std::fs::read(&running.config_file).expect("read config after reset"),
+    )
+    .expect("config json");
+    assert_eq!(stored["schemaVersion"], json!(7));
+    assert_eq!(stored["setup.completed"], json!(true));
+    assert_eq!(stored["setup.completedAt"], json!("2026-01-02T03:04:05Z"));
+    assert_eq!(stored["setup.dockerPolicy"], json!("keep"));
+    assert_eq!(
+        stored["network.proxy"],
+        json!("http://user:supersecret@proxy.local:8080")
+    );
+    assert_eq!(stored["machines.cpus"], json!(2));
+
     // schema também está no control.sock; agent.sock exige auth e nega chaves protegidas.
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_settings_set_preserves_all_keys_and_atomic_save() {
+    let running = RunningDaemon::start(false).await;
+    let updates = [
+        ("general.language", json!("en-US")),
+        ("appearance.theme", json!("dark")),
+        ("engine.mode", json!("rootful")),
+        ("agent.policy", json!("ask")),
+        ("agent.trustDestructive", json!(true)),
+        ("machines.cpus", json!(4)),
+        ("machines.memoryBytes", json!(8i64 * 1024 * 1024 * 1024)),
+        ("machines.diskBytes", json!(40i64 * 1024 * 1024 * 1024)),
+    ];
+    let mut handles = Vec::new();
+    for (key, value) in updates {
+        let socket = running.control.clone();
+        handles.push(tokio::spawn(async move {
+            let mut client = RpcClient::connect(&socket).await.expect("connect");
+            client
+                .call("settings.set", json!({"key": key, "value": value}))
+                .await
+                .expect("settings.set concorrente");
+        }));
+    }
+    for handle in handles {
+        handle.await.expect("join settings.set");
+    }
+    let mut client = RpcClient::connect(&running.control).await.expect("connect");
+    let all = client.call("settings.get", json!({})).await.expect("get");
+    assert_eq!(all["values"]["general.language"], json!("en-US"));
+    assert_eq!(all["values"]["appearance.theme"], json!("dark"));
+    assert_eq!(all["values"]["engine.mode"], json!("rootful"));
+    assert_eq!(all["values"]["agent.policy"], json!("ask"));
+    assert_eq!(all["values"]["agent.trustDestructive"], json!(true));
+    assert_eq!(all["values"]["machines.cpus"], json!(4));
+    assert_eq!(
+        all["values"]["machines.memoryBytes"],
+        json!(8i64 * 1024 * 1024 * 1024)
+    );
+    assert_eq!(
+        all["values"]["machines.diskBytes"],
+        json!(40i64 * 1024 * 1024 * 1024)
+    );
+    let stored: Value =
+        serde_json::from_slice(&std::fs::read(&running.config_file).expect("read config"))
+            .expect("config JSON válido");
+    assert_eq!(stored["machines.cpus"], json!(4));
     running.stop().await;
 }
 

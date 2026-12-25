@@ -9,6 +9,7 @@ use podstack_protocol::{codes, CallContext, RpcError, RpcService};
 use serde_json::{json, Map, Value};
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Mutex;
 
 /// Métodos de configurações expostos no `control.sock`.
 pub const METHODS: &[&str] = &[
@@ -21,11 +22,21 @@ pub const METHODS: &[&str] = &[
 /// Serviço de settings do daemon.
 pub struct SettingsService {
     runtime: RuntimeHandle,
+    write_lock: Mutex<()>,
 }
 
 impl SettingsService {
     pub fn new(runtime: RuntimeHandle) -> Self {
-        Self { runtime }
+        Self {
+            runtime,
+            write_lock: Mutex::new(()),
+        }
+    }
+
+    fn lock_writes(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.write_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 }
 
@@ -105,6 +116,7 @@ impl RpcService for SettingsService {
                     }
                 })(),
                 "settings.set" => (|| {
+                    let _write_guard = self.lock_writes();
                     let key = params
                         .get("key")
                         .and_then(Value::as_str)
@@ -127,6 +139,7 @@ impl RpcService for SettingsService {
                     }))
                 })(),
                 "settings.reset" => (|| {
+                    let _write_guard = self.lock_writes();
                     let defaults = Settings::defaults_for(&runtime.paths);
                     let current = Settings::load(config_file).map_err(map_core_error)?;
                     let (next, restart_required) = if let Some(key_value) = params.get("key") {
@@ -149,7 +162,15 @@ impl RpcService for SettingsService {
                             .keys()
                             .filter(|key| restart_required_key(key))
                             .any(|key| current.get(key) != defaults.get(key));
-                        (defaults, restart)
+                        // Preserva chaves desconhecidas/migradas (schemaVersion,
+                        // setup.*, network.proxy etc.) e repõe só as conhecidas.
+                        let mut next = current.clone();
+                        let default_map =
+                            defaults.to_json().as_object().cloned().unwrap_or_default();
+                        for (key, value) in default_map {
+                            next.set(&key, value).map_err(map_core_error)?;
+                        }
+                        (next, restart)
                     };
                     next.save(config_file).map_err(map_core_error)?;
                     Ok(json!({

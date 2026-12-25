@@ -5,7 +5,7 @@
 
 use crate::agent::{entry_matches_client, read_audit_entries, AgentRuntime};
 use podstack_core::audit::AuditLog;
-use podstack_core::path_guard::canonical_write_target;
+use podstack_core::path_guard::{canonical_write_target, PathGuardError};
 use podstack_core::policy::ApprovalDecision;
 use podstack_protocol::{CallContext, RpcError, RpcService};
 use serde_json::{json, Value};
@@ -86,6 +86,61 @@ fn entry_client(entry: &Value) -> Option<&str> {
         .and_then(Value::as_str)
         .or_else(|| client.as_str())
         .or_else(|| client.get("name").and_then(Value::as_str))
+}
+
+/// Valida um destino de escrita antes de criar diretórios: lexical absoluto,
+/// sem `..`, sem componentes symlink e com alvo resolvido sem efeitos.
+fn validate_export_path(raw: &Path) -> Result<std::path::PathBuf, PathGuardError> {
+    let raw_str = raw.to_str().ok_or(PathGuardError::ControlChars)?;
+    let lexical = podstack_core::path_guard::validate_lexical_absolute(raw_str)?;
+    if lexical.file_name().is_none() {
+        return Err(PathGuardError::Empty);
+    }
+    let components: Vec<_> = lexical.components().collect();
+    let last_index = components.len().saturating_sub(1);
+    let mut current = std::path::PathBuf::new();
+    for (index, component) in components.iter().enumerate() {
+        current.push(component.as_os_str());
+        match std::fs::symlink_metadata(&current) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err(PathGuardError::Symlink);
+                }
+                if index < last_index && !meta.is_dir() {
+                    return Err(PathGuardError::NotFound);
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => break,
+            Err(_) => return Err(PathGuardError::NotFound),
+        }
+    }
+    let mut existing = lexical.clone();
+    let mut suffix: Vec<std::ffi::OsString> = Vec::new();
+    loop {
+        match std::fs::canonicalize(&existing) {
+            Ok(canon) => {
+                let mut out = canon;
+                for part in suffix.iter().rev() {
+                    out.push(part);
+                }
+                return Ok(out);
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                let Some(name) = existing.file_name().map(|n| n.to_os_string()) else {
+                    return Err(PathGuardError::NotFound);
+                };
+                suffix.push(name);
+                let Some(parent) = existing.parent() else {
+                    return Err(PathGuardError::NotFound);
+                };
+                if parent.as_os_str().is_empty() {
+                    return Err(PathGuardError::NotFound);
+                }
+                existing = parent.to_path_buf();
+            }
+            Err(_) => return Err(PathGuardError::NotFound),
+        }
+    }
 }
 
 fn csv_escape(value: &str) -> String {
@@ -405,6 +460,23 @@ impl RpcService for AgentAdminService {
                             ext
                         )),
                     };
+                    let validated = validate_export_path(&raw_path).map_err(|err| {
+                        RpcError::invalid_params(format!(
+                            "Caminho de exportação inválido: {}",
+                            err.message()
+                        ))
+                    })?;
+                    let audit_path = runtime.audit_path();
+                    let audit_canonical = audit_path
+                        .parent()
+                        .and_then(|p| std::fs::canonicalize(p).ok())
+                        .and_then(|p| audit_path.file_name().map(|n| p.join(n)))
+                        .unwrap_or_else(|| audit_path.clone());
+                    if validated == audit_canonical || validated == audit_path {
+                        return Err(RpcError::invalid_params(
+                            "não é permitido sobrescrever o arquivo de auditoria",
+                        ));
+                    }
                     if let Some(parent) = raw_path.parent() {
                         if !parent.as_os_str().is_empty() && !parent.exists() {
                             std::fs::create_dir_all(parent).map_err(|err| {
@@ -422,12 +494,6 @@ impl RpcService for AgentAdminService {
                             err.message()
                         ))
                     })?;
-                    let audit_path = runtime.audit_path();
-                    let audit_canonical = audit_path
-                        .parent()
-                        .and_then(|p| std::fs::canonicalize(p).ok())
-                        .and_then(|p| audit_path.file_name().map(|n| p.join(n)))
-                        .unwrap_or_else(|| audit_path.clone());
                     if path == audit_canonical || path == audit_path {
                         return Err(RpcError::invalid_params(
                             "não é permitido sobrescrever o arquivo de auditoria",

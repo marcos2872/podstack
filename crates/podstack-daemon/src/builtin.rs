@@ -347,7 +347,138 @@ fn parse_since(raw: &str) -> Option<chrono::DateTime<chrono::Utc>> {
     chrono::Utc::now().checked_sub_signed(chrono::Duration::seconds(seconds))
 }
 
+const MAX_LOG_LINE_BYTES: usize = 256 * 1024;
+const MAX_LOG_SCAN_BYTES: u64 = 8 * 1024 * 1024;
+
+enum BoundedLine {
+    Line(Vec<u8>),
+    Oversized,
+    Eof,
+}
+
+fn next_bounded_line<R: std::io::BufRead>(reader: &mut R) -> std::io::Result<BoundedLine> {
+    let mut buf: Vec<u8> = Vec::new();
+    let mut oversized = false;
+    let mut saw_any = false;
+    loop {
+        let chunk = reader.fill_buf()?;
+        if chunk.is_empty() {
+            if !saw_any {
+                return Ok(BoundedLine::Eof);
+            }
+            break;
+        }
+        saw_any = true;
+        if let Some(pos) = chunk.iter().position(|&byte| byte == b'\n') {
+            if !oversized {
+                if buf.len().saturating_add(pos) > MAX_LOG_LINE_BYTES {
+                    oversized = true;
+                    buf.clear();
+                } else {
+                    buf.extend_from_slice(&chunk[..pos]);
+                }
+            }
+            reader.consume(pos + 1);
+            break;
+        }
+        let len = chunk.len();
+        if !oversized {
+            if buf.len().saturating_add(len) > MAX_LOG_LINE_BYTES {
+                oversized = true;
+                buf.clear();
+            } else {
+                buf.extend_from_slice(chunk);
+            }
+        }
+        reader.consume(len);
+    }
+    if oversized {
+        Ok(BoundedLine::Oversized)
+    } else {
+        if buf.last() == Some(&b'\r') {
+            buf.pop();
+        }
+        Ok(BoundedLine::Line(buf))
+    }
+}
+
+fn skip_partial_log_line<R: std::io::BufRead>(reader: &mut R) -> std::io::Result<()> {
+    loop {
+        let chunk = reader.fill_buf()?;
+        if chunk.is_empty() {
+            return Ok(());
+        }
+        if let Some(pos) = chunk.iter().position(|&byte| byte == b'\n') {
+            reader.consume(pos + 1);
+            return Ok(());
+        }
+        let len = chunk.len();
+        reader.consume(len);
+    }
+}
+
+fn parse_log_line(
+    raw_line: &str,
+    since: Option<chrono::DateTime<chrono::Utc>>,
+    level_filter: Option<u8>,
+    component_filter: Option<&str>,
+) -> Option<String> {
+    let (ts, level, component, message) = match serde_json::from_str::<Value>(raw_line) {
+        Ok(value) if value.is_object() => {
+            let ts = value
+                .get("ts")
+                .or_else(|| value.get("time"))
+                .or_else(|| value.get("timestamp"))
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let level = value
+                .get("level")
+                .or_else(|| value.get("lvl"))
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let component = value
+                .get("component")
+                .or_else(|| value.get("target"))
+                .or_else(|| value.get("source"))
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let message = value
+                .get("message")
+                .or_else(|| value.get("msg"))
+                .or_else(|| value.get("line"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .unwrap_or_else(|| raw_line.to_string());
+            (ts, level, component, message)
+        }
+        _ => (None, None, None, raw_line.to_string()),
+    };
+    if let (Some(ts), Some(since)) = (&ts, since) {
+        if let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(ts) {
+            if parsed.with_timezone(&chrono::Utc) < since {
+                return None;
+            }
+        }
+    }
+    if let Some(wanted) = level_filter {
+        let line_level = level.as_ref()?;
+        if level_rank(line_level) < wanted {
+            return None;
+        }
+    }
+    if let Some(wanted) = component_filter {
+        let line_component = component.as_ref()?;
+        if !line_component.contains(wanted) {
+            return None;
+        }
+    }
+    Some(redact_str(&message))
+}
+
 fn read_logs(paths: &Paths, params: &Value, default_tail: usize) -> (Vec<String>, bool) {
+    use std::collections::VecDeque;
+    use std::io::{BufReader, Read, Seek, SeekFrom};
+
     let dir = paths.state_dir.join("logs");
     let Ok(entries) = std::fs::read_dir(&dir) else {
         return (Vec::new(), false);
@@ -384,84 +515,80 @@ fn read_logs(paths: &Paths, params: &Value, default_tail: usize) -> (Vec<String>
         })
         .collect();
     files.sort();
-    let mut lines: Vec<String> = Vec::new();
+    let mut lines: VecDeque<String> = VecDeque::with_capacity(tail.min(1024));
+    let mut truncated = false;
     for file in files {
-        let Ok(contents) = std::fs::read_to_string(&file) else {
+        let Ok(metadata) = std::fs::metadata(&file) else {
             continue;
         };
-        for raw_line in contents.lines() {
-            let raw_line = raw_line.trim();
-            if raw_line.is_empty() {
+        if !metadata.is_file() {
+            continue;
+        }
+        let Ok(mut handle) = std::fs::File::open(&file) else {
+            continue;
+        };
+        let len = metadata.len();
+        let mut start = 0u64;
+        let mut skip_first_line = false;
+        if len > MAX_LOG_SCAN_BYTES {
+            start = len - MAX_LOG_SCAN_BYTES;
+            truncated = true;
+            let mut prev = [0u8; 1];
+            if handle
+                .seek(SeekFrom::Start(start.saturating_sub(1)))
+                .is_err()
+                || handle.read_exact(&mut prev).is_err()
+            {
                 continue;
             }
-            let (ts, level, component, message) = match serde_json::from_str::<Value>(raw_line) {
-                Ok(value) if value.is_object() => {
-                    let ts = value
-                        .get("ts")
-                        .or_else(|| value.get("time"))
-                        .or_else(|| value.get("timestamp"))
-                        .and_then(Value::as_str)
-                        .map(str::to_string);
-                    let level = value
-                        .get("level")
-                        .or_else(|| value.get("lvl"))
-                        .and_then(Value::as_str)
-                        .map(str::to_string);
-                    let component = value
-                        .get("component")
-                        .or_else(|| value.get("target"))
-                        .or_else(|| value.get("source"))
-                        .and_then(Value::as_str)
-                        .map(str::to_string);
-                    let message = value
-                        .get("message")
-                        .or_else(|| value.get("msg"))
-                        .or_else(|| value.get("line"))
-                        .and_then(Value::as_str)
-                        .map(str::to_string)
-                        .unwrap_or_else(|| raw_line.to_string());
-                    (ts, level, component, message)
+            if prev[0] != b'\n' {
+                skip_first_line = true;
+            }
+        }
+        if handle.seek(SeekFrom::Start(start)).is_err() {
+            continue;
+        }
+        let mut reader = BufReader::new(handle);
+        if skip_first_line && skip_partial_log_line(&mut reader).is_err() {
+            continue;
+        }
+        loop {
+            match next_bounded_line(&mut reader) {
+                Ok(BoundedLine::Eof) => break,
+                Ok(BoundedLine::Oversized) => {
+                    truncated = true;
+                    continue;
                 }
-                _ => (None, None, None, raw_line.to_string()),
-            };
-            if let (Some(ref ts), Some(since)) = (&ts, since) {
-                if let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(ts) {
-                    if parsed.with_timezone(&chrono::Utc) < since {
+                Ok(BoundedLine::Line(bytes)) => {
+                    let Ok(raw_text) = String::from_utf8(bytes) else {
+                        continue;
+                    };
+                    let raw_line = raw_text.trim();
+                    if raw_line.is_empty() {
                         continue;
                     }
+                    let Some(message) =
+                        parse_log_line(raw_line, since, level_filter, component_filter.as_deref())
+                    else {
+                        continue;
+                    };
+                    if lines.len() >= tail {
+                        lines.pop_front();
+                        truncated = true;
+                    }
+                    lines.push_back(message);
                 }
+                Err(_) => break,
             }
-            if let Some(wanted) = level_filter {
-                let Some(ref line_level) = level else {
-                    continue;
-                };
-                if level_rank(line_level) < wanted {
-                    continue;
-                }
-            }
-            if let Some(ref wanted) = component_filter {
-                let Some(ref line_component) = component else {
-                    continue;
-                };
-                if !line_component.contains(wanted) {
-                    continue;
-                }
-            }
-            lines.push(redact_str(&message));
         }
     }
-    let truncated = lines.len() > tail;
-    if truncated {
-        let start = lines.len() - tail;
-        lines = lines.split_off(start);
-    }
-    (lines, truncated)
+    (lines.into_iter().collect(), truncated)
 }
-
 fn doctor_checks(
     probe: &EngineProbe,
     runtime: &crate::agent::AgentRuntime,
     deep: bool,
+    engine_socket: &str,
 ) -> (bool, Vec<Value>) {
     let paths = &runtime.paths;
     let mut checks = Vec::new();
@@ -475,17 +602,12 @@ fn doctor_checks(
     }));
     let engine_detail = if probe.reachable {
         match &probe.version {
-            Some(version) => format!(
-                "{} (Podman {})",
-                paths.podman_socket.to_string_lossy(),
-                version
-            ),
-            None => format!("{} (alcançável)", paths.podman_socket.to_string_lossy()),
+            Some(version) => format!("{engine_socket} (Podman {version})"),
+            None => format!("{engine_socket} (alcançável)"),
         }
     } else {
         format!(
-            "{}: {}",
-            paths.podman_socket.to_string_lossy(),
+            "{engine_socket}: {}",
             probe.note.as_deref().unwrap_or("indisponível")
         )
     };
@@ -731,7 +853,7 @@ impl BuiltinService {
             .unwrap_or(false);
         let runtime = self.current_runtime();
         let probe = self.engine_probe().await;
-        let (ok, checks) = doctor_checks(&probe, &runtime, false);
+        let (ok, checks) = doctor_checks(&probe, &runtime, false, &self.engine_socket);
         let settings = match podstack_core::settings::Settings::load(&runtime.paths.config_file) {
             Ok(settings) => redact_json(&settings.to_json()),
             Err(err) => json!({"error": redact_str(&err.to_string())}),
@@ -759,7 +881,12 @@ impl BuiltinService {
         report.insert("doctor".into(), json!({"ok": ok, "checks": checks}));
         report.insert("includeLogs".into(), json!(include_logs));
         if include_logs {
-            let (logs, truncated) = read_logs(&runtime.paths, &json!({"tail": 10000}), 10000);
+            let paths = runtime.paths.clone();
+            let (logs, truncated) = tokio::task::spawn_blocking(move || {
+                read_logs(&paths, &json!({"tail": 10000}), 10000)
+            })
+            .await
+            .map_err(|err| RpcError::internal(format!("falha ao ler logs: {err}")))?;
             report.insert(
                 "logs".into(),
                 json!({"lines": logs, "truncated": truncated}),
@@ -871,7 +998,7 @@ impl RpcService for BuiltinService {
                     let deep = params.get("deep").and_then(Value::as_bool).unwrap_or(false);
                     let probe = self.engine_probe().await;
                     let runtime = self.current_runtime();
-                    let (ok, checks) = doctor_checks(&probe, &runtime, deep);
+                    let (ok, checks) = doctor_checks(&probe, &runtime, deep, &self.engine_socket);
                     Some(Ok(json!({"ok": ok, "checks": checks})))
                 }
                 "system.report" => Some(self.system_report(&params).await),
@@ -912,12 +1039,22 @@ impl RpcService for BuiltinService {
                 "system.emulation" => Some(Ok(emulation_json())),
                 "system.logs" => {
                     let runtime = self.current_runtime();
-                    let (lines, truncated) = read_logs(&runtime.paths, &params, 500);
-                    Some(Ok(json!({
-                        "lines": lines,
-                        "truncated": truncated,
-                        "count": lines.len(),
-                    })))
+                    let paths = runtime.paths.clone();
+                    let params = params.clone();
+                    let result =
+                        match tokio::task::spawn_blocking(move || read_logs(&paths, &params, 500))
+                            .await
+                        {
+                            Ok((lines, truncated)) => Ok(json!({
+                                "lines": lines,
+                                "truncated": truncated,
+                                "count": lines.len(),
+                            })),
+                            Err(err) => {
+                                Err(RpcError::internal(format!("falha ao ler logs: {err}")))
+                            }
+                        };
+                    Some(result)
                 }
                 "system.engineStart" => Some(self.system_engine_start().await),
                 _ => None,
@@ -1124,6 +1261,23 @@ mod tests {
 
     fn temp_service() -> (tempfile::TempDir, BuiltinService) {
         let dir = tempfile::tempdir().expect("tempdir");
+        let socket = dir
+            .path()
+            .join("podman.sock")
+            .to_string_lossy()
+            .into_owned();
+        temp_service_in(dir, socket)
+    }
+
+    fn temp_service_with_socket(socket: &str) -> (tempfile::TempDir, BuiltinService) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        temp_service_in(dir, socket.to_string())
+    }
+
+    fn temp_service_in(
+        dir: tempfile::TempDir,
+        engine_socket: String,
+    ) -> (tempfile::TempDir, BuiltinService) {
         let mut paths = Paths::from_env();
         paths.runtime_dir = dir.path().join("runtime");
         paths.control_socket = paths.runtime_dir.join("control.sock");
@@ -1141,8 +1295,7 @@ mod tests {
         settings.save(&paths.config_file).expect("config");
         let runtime = crate::agent::AgentRuntime::for_paths(paths);
         let handle = crate::admin::runtime_handle(runtime);
-        let service = BuiltinService::new(dir.path().join("podman.sock").to_string_lossy())
-            .with_runtime(handle);
+        let service = BuiltinService::new(engine_socket).with_runtime(handle);
         (dir, service)
     }
 
@@ -1245,6 +1398,56 @@ mod tests {
         let tailed = call_method(&service, "system.logs", json!({"tail": 1})).await;
         assert_eq!(tailed["lines"].as_array().unwrap().len(), 1);
         assert_eq!(tailed["truncated"], json!(true));
+    }
+
+    #[tokio::test]
+    async fn doctor_reports_configured_engine_socket() {
+        let (_dir, service) = temp_service_with_socket("/run/podman/podman.sock");
+        let doctor = call_method(&service, "system.doctor", json!({})).await;
+        let engine = doctor["checks"]
+            .as_array()
+            .expect("checks")
+            .iter()
+            .find(|c| c["id"] == json!("engine.socket"))
+            .expect("engine.socket check");
+        let detail = engine["detail"].as_str().unwrap_or_default();
+        assert!(
+            detail.starts_with("/run/podman/podman.sock"),
+            "detail={detail}"
+        );
+    }
+
+    #[tokio::test]
+    async fn logs_large_file_reads_bounded_tail() {
+        use std::io::Write;
+        let (dir, service) = temp_service();
+        let logs_dir = dir.path().join("state").join("logs");
+        std::fs::create_dir_all(&logs_dir).expect("logs dir");
+        let log_path = logs_dir.join("daemon.log");
+        let file = std::fs::File::create(&log_path).expect("log file");
+        let mut writer = std::io::BufWriter::new(file);
+        let line_count = 120_000usize;
+        for index in 0..line_count {
+            writeln!(
+                writer,
+                "{{\"level\":\"info\",\"component\":\"api\",\"message\":\"linha {index} padding padding padding padding padding\"}}"
+            )
+            .expect("write log");
+        }
+        writer.flush().expect("flush log");
+        assert!(std::fs::metadata(&log_path).unwrap().len() > 8 * 1024 * 1024);
+        let logs = call_method(&service, "system.logs", json!({"tail": 3})).await;
+        let lines = logs["lines"].as_array().expect("lines");
+        assert_eq!(lines.len(), 3);
+        assert!(lines[2]
+            .as_str()
+            .unwrap()
+            .contains(&format!("linha {}", line_count - 1)));
+        assert!(lines[0]
+            .as_str()
+            .unwrap()
+            .contains(&format!("linha {}", line_count - 3)));
+        assert_eq!(logs["truncated"], json!(true));
     }
 
     #[tokio::test]

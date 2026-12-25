@@ -10,8 +10,10 @@ use crate::paths::Paths;
 use crate::CoreError;
 use serde_json::{json, Map, Value};
 use std::fs;
+use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Lista de chaves conhecidas com tipo e validação básica.
 #[derive(Debug, Clone)]
@@ -107,8 +109,10 @@ impl Settings {
         Ok(settings)
     }
 
-    /// Salva atomicamente com permissões `0600` (diretório pai `0700`).
+    /// Salva atomicamente com permissões `0600` (diretório pai `0700`) usando
+    /// um temporário exclusivo por escrita (`create_new`), fsync e rename.
     pub fn save(&self, path: impl AsRef<Path>) -> Result<(), CoreError> {
+        static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
         let path = path.as_ref();
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() && !parent.exists() {
@@ -120,22 +124,45 @@ impl Settings {
                 }
             }
         }
-        let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
         let bytes = serde_json::to_vec_pretty(&Value::Object(self.values.clone()))?;
-        {
-            let mut file = fs::OpenOptions::new()
-                .create(true)
-                .truncate(true)
+        let mut tmp = None;
+        for _ in 0..64 {
+            let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let candidate =
+                path.with_extension(format!("json.tmp.{}.{}.{}", std::process::id(), seq, nanos));
+            match fs::OpenOptions::new()
+                .create_new(true)
                 .write(true)
                 .mode(0o600)
-                .open(&tmp)?;
-            use std::io::Write;
-            file.write_all(&bytes)?;
-            file.write_all(b"\n")?;
-            file.flush()?;
+                .open(&candidate)
+            {
+                Ok(mut file) => {
+                    file.write_all(&bytes)?;
+                    file.write_all(b"\n")?;
+                    file.flush()?;
+                    file.sync_all()?;
+                    fs::set_permissions(&candidate, fs::Permissions::from_mode(0o600))?;
+                    tmp = Some(candidate);
+                    break;
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(err) => return Err(err.into()),
+            }
         }
-        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
-        fs::rename(&tmp, path)?;
+        let Some(tmp) = tmp else {
+            return Err(CoreError::InvalidValue {
+                key: "<config>".into(),
+                message: "não foi possível reservar um arquivo temporário".into(),
+            });
+        };
+        if let Err(err) = fs::rename(&tmp, path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(err.into());
+        }
         Ok(())
     }
 
