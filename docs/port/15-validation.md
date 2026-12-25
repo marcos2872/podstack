@@ -118,24 +118,78 @@ com política/aprovação/auditoria não funciona ponta a ponta (audit ficou com
   ocorrências são caminho do token e rótulo "instalado"); testes de redaction, policy, approval
   e audit verdes.
 
-### Riscos, limitações e próximos passos
+## Rodada 3 — pós-correção B6 (HEAD `d50beb4`)
 
-1. **Corrigir B6** (handshake `agent.hello` no cliente CLI/MCP ou auth por `_meta.agentToken`)
-   e validar MCP autenticado → política → aprovação → auditoria/`audit verify` ponta a ponta.
-2. **Validar GUI em runtime** (wayland/X11, render llvmpipe, IME, tema/contraste, tray): nesta
-   rodada só `cargo check` (0 warnings) e 37 testes unitários `--lib`; nenhum teste de janela.
-3. **Validar engine/machines contra Podman/QEMU reais**: smoke usou socket Podman ausente
-   (erro estruturado) e os testes usam fakes; falta exercitar Libpod real, QMP/SSH, snapshots,
-   port-forward e virtiofs em host com `/dev/kvm`.
-4. **`audit verify` só existe como RPC** (`audit.verify`), não como verbo CLI apesar de D19b
-   citar o comando; decidir se vira `podstack audit verify` (owner cli/foundation).
-5. **Não verificado:** runtime GUI, Podman/QEMU reais, MCP autenticado e2e via `agent.sock`
-   (bloqueado por B6), operações longas duráveis, instalação empacotada RPM/DEB.
+> **Data:** 2026-12-25 · mesmos limites de hardware/env (`CARGO_BUILD_JOBS=2`, `DEBUG=0`,
+> `CARGO_TARGET_DIR=.../target`). Mudança coberta: `915e332` (CLI envia `agent.hello` na
+> conexão autenticada; teste novo em `podstack-cli`, total **83** non-GUI).
 
-## Veredito
+### Matriz final PASS/FAIL
 
-Correções de B1–B5 verificadas: non-GUI **82/82 testes, fmt e clippy `-D warnings` limpos**;
-GUI **check 0 erros/0 warnings e 37/37 testes**; smoke de daemon/CLI/MCP/agent e varredura de
-segredos OK. Único bloqueador funcional remanescente à integração agêntica é **B6**
-(`agent.sock` autenticado via CLI/MCP), já fora do escopo declarado desta rodada. Aprovado para
-integração com B6 e a validação em runtime/Podman real como próximos passos.
+| Etapa | Resultado | Evidência |
+|---|---|---|
+| 1. `cargo fmt --all -- --check` | **PASS** | exit 0, 0 diffs |
+| 2. `cargo check --workspace --exclude podstack-gui --all-targets` | **PASS** | exit 0, 0 warnings |
+| 2b. `cargo test --workspace --exclude podstack-gui -- --test-threads=2` | **PASS** | **83 passed / 0 failed** |
+| 3. `cargo clippy ... -- -D warnings` (non-GUI) | **PASS** | exit 0, 0 warnings |
+| 4. `cargo check -p podstack-gui` | **PASS** | exit 0 (target aquecido), 0 erros/0 warnings |
+| 4b. `cargo test -p podstack-gui --lib` | **PASS** | **37 passed / 0 failed** |
+| 5. Smoke e2e CLI/MCP autenticado + auditoria/aprovação | **PASS** | ver abaixo; B6 resolvido |
+| 6. Consistência (SPDX/hex/perm/redaction/limpeza) | **PASS** | ver abaixo |
+
+**Totais:** non-GUI **83/83** (protocol 7, core 7, podman 11, machines 21, cli **14**, agent 7,
+mpc 9, daemon 7) + GUI **37/37** = **120/120 testes**. `Cargo.lock` sem diff; `git status`
+limpo exceto `?? target-mcp/` pré-existente. Nenhum warning/erro de compilação ou lint.
+
+### Evidência do fluxo autenticado (B6 resolvido)
+
+- **Daemon:** sockets `control.sock`/`agent.sock` `0600` em dir `0700`; `agent install
+  claude-code` criou token `0600` (dir `0700`), config sem token inline e skill.
+- **CLI autenticado no `agent.sock`** (`PODSTACK_AGENT_TOKEN_FILE` + `--socket <agent.sock>`):
+  `system status --json` → exit 0, `ok:true`, `data.state:"ok"` (hello aceito); `container list
+  --json` → exit 7, `PODSTACK_ENGINE_UNAVAILABLE` (erro de domínio, **não** `PERMISSION_DENIED`).
+- **MCP autenticado** (`PODSTACK_AGENT_TOKEN_FILE` + `PODSTACK_AGENT_SOCKET`): `podstack_status`
+  → `isError:false`, `structuredContent.ok:true`, `data.state:"ok"`; `podstack_containers_list`
+  → `isError:true`, `PODSTACK_ENGINE_UNAVAILABLE`. Política `trusted` → `auto-allow`.
+- **Aprovação destrutiva ponta a ponta (RPC Python):** `agent.hello` (claude-code) →
+  `containers.remove {id:"api",force:true,password:"hunter2"}` → `agent.approvals.list` mostra
+  `{capability:"containers.remove", risk:"destructive", client:"claude-code"}` com
+  `args.password:"[REDACTED]"`; `agent.approvals.decide {decision:"deny"}` → chamada falha com
+  `-32011` (`PODSTACK_CONSENT_REQUIRED`).
+- **Auditoria** em `$XDG_STATE_HOME/podstack/agent/audit.jsonl` (`0600`): 10 registros com
+  `prev_hash`/`hash` encadeados; `audit.verify` → `{valid:true,entries:10}`; `audit.query` →
+  10 itens; `Counter` de decisões: `agent.hello auto-allow` (5), `podstack_status auto-allow`
+  (2), `podstack_containers_list auto-allow` (2), `podstack_containers_remove denied-user` (1).
+  Token real, `PODSTACK_AGENT_TOKEN` do ambiente e `hunter2` **não** aparecem no audit, nos
+  outputs, no export nem no `agent doctor --json`.
+- **CLI `audit`:** `audit ls --json` → `ok:true`, 2 itens (inclui `agent.hello` com
+  `"token":"[REDACTED]"`); `audit export --output <path> --json` → `ok:true`, arquivo `0600`
+  (`redacted:true`). Observação: `audit ls/export` com `PODSTACK_AGENT_TOKEN` **inválido** no
+  ambiente falham com `PODSTACK_PERMISSION_DENIED` (exit 6) porque o CLI faz `agent.hello` em
+  qualquer socket; com token válido/ausente funcionam — comportamento coerente, documentar.
+- **Redaction/limpeza:** sem logs de segredos; sem temporários nossos em `/tmp`; daemon derrubado
+  por SIGTERM. Há um `podstackd --no-agent` alheio pré-existente (tmp `auFzgekLBk`) não tocado.
+
+### Consistência
+
+- **SPDX:** 100% dos `.rs` com `// SPDX-License-Identifier: GPL-3.0-or-later`; **hex** nenhum
+  fora de `theme/`; 4 `Duration::from_*` externos são funcionais (RPC timeout/relógio/expiração);
+  permissões `0600/0700/0644/0755` conferidas; logs do agent só imprimem caminho do token.
+
+### Pendências (não bloqueadoras)
+
+1. **Não verificado:** runtime GUI (wayland/X11, llvmpipe, IME, tema/tray), Podman/QEMU reais
+   (`/dev/kvm`), operações longas duráveis, instalação empacotada RPM/DEB. Testes de engine/
+   machines usam fakes; smoke usa Podman ausente (erro estruturado).
+2. **Menor:** `audit verify` só existe como RPC (`audit.verify`), não como verbo CLI apesar de
+   D19b citar `audit verify`; decidir se adiciona `podstack audit verify` (cli/foundation).
+3. **Menor:** `--json` após `--` em `container exec` é argumento do comando (contrato); flags
+   globais precisam vir antes de `--` — considerar nota no help da CLI.
+
+## Veredito final
+
+**PASS.** Rodada 3 em `d50beb4`: fmt/check/clippy limpos, **83/83 testes non-GUI + 37/37 GUI**,
+GUI compila sem warnings, smoke CLI/MCP/agent OK e **B6 resolvido** com fluxo autenticado via
+`agent.sock`, aprovação destrutiva negável e auditoria hash-chain/redigida verificada. Restam
+apenas validações fora do escopo hermético (runtime GUI, Podman/QEMU reais, RPM/DEB) e ajustes
+menores de paridade de CLI.
