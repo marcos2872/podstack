@@ -2,13 +2,30 @@
 //! Paleta de comandos (`Ctrl+K`, §2.5): overlay 560 px no topo 80 px.
 
 use crate::app::AppModel;
+use crate::components::fade::bottom_fade;
 use crate::components::focus_ring_visible_inner;
 use crate::components::input::input_box;
 use crate::theme::tokens::{self, radius, size, UI_FONT};
 use crate::theme::Theme;
 use gpui::prelude::*;
-use gpui::{div, px, AnyElement, Context, IntoElement, MouseButton, Window};
+use gpui::{div, px, AnyElement, Context, IntoElement, MouseButton, ScrollHandle, Window};
 use rust_i18n::t;
+
+/// Altura estimada do cabeçalho de grupo (pt 8 + pb 4 + linha 15).
+const PALETTE_GROUP_H: f32 = 28.0;
+/// Padding inferior (`pb SM`) da lista.
+const PALETTE_LIST_PAD: f32 = tokens::space::SM;
+
+// Handle persistente para manter o item ativo visível e o indicador de rolagem.
+thread_local! {
+    static PALETTE_SCROLL: ScrollHandle = ScrollHandle::new();
+}
+
+/// Estima se a lista da paleta excede a altura máxima visível (para exibir o fade).
+pub fn palette_list_overflows(entries: usize, groups: usize, max_h: f32) -> bool {
+    let content_h = entries as f32 * size::ROW + groups as f32 * PALETTE_GROUP_H + PALETTE_LIST_PAD;
+    content_h > max_h
+}
 
 impl AppModel {
     pub fn render_command_palette(
@@ -25,6 +42,7 @@ impl AppModel {
         let selected = self.palette_index;
         let count = entries.len();
         let palette_focus = self.palette_focus.clone();
+        let scroll_handle = PALETTE_SCROLL.with(|handle| handle.clone());
 
         let placeholder = t!("Digite um comando ou recurso…").to_string();
         let input = input_box(
@@ -58,8 +76,12 @@ impl AppModel {
             .w_full()
             .max_h(px(max_list_h))
             .overflow_y_scroll()
-            .scrollbar_width(px(4.0))
+            .scrollbar_width(px(6.0))
+            .track_scroll(&scroll_handle)
             .pb(px(tokens::space::SM));
+        let mut group_count = 0usize;
+        let mut child_index = 0usize;
+        let mut active_child = None;
         if entries.is_empty() {
             list = list.child(
                 div()
@@ -80,6 +102,8 @@ impl AppModel {
         for (idx, entry) in entries.into_iter().enumerate() {
             if entry.group != last_group {
                 last_group = entry.group;
+                group_count += 1;
+                child_index += 1;
                 list = list.child(
                     div()
                         .px(px(tokens::space::LG))
@@ -93,6 +117,10 @@ impl AppModel {
                 );
             }
             let active = idx == selected;
+            if active {
+                active_child = Some(child_index);
+            }
+            child_index += 1;
             let hover = p.bg_hover;
             let focus = p.focus_ring;
             let command = entry.command.clone();
@@ -136,6 +164,19 @@ impl AppModel {
                     ),
             );
         }
+        // Mantém o item ativo visível com o mínimo de rolagem necessária.
+        if let Some(index) = active_child {
+            scroll_handle.scroll_to_item(index);
+        }
+        let has_overflow = palette_list_overflows(count, group_count, max_list_h);
+        let list = div()
+            .relative()
+            .w_full()
+            .min_h(px(0.0))
+            .child(list)
+            .when(has_overflow, |el| {
+                el.child(bottom_fade(theme, p.bg_overlay, 28.0))
+            });
 
         let card = div()
             .id("palette-card")
@@ -216,5 +257,22 @@ impl AppModel {
             )
             .child(card)
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn palette_overflow_detection() {
+        assert!(!palette_list_overflows(3, 1, 380.0));
+        assert!(palette_list_overflows(34, 4, 380.0));
+        // Exatamente no limite não precisa de fade.
+        assert!(!palette_list_overflows(
+            10,
+            0,
+            10.0 * size::ROW + PALETTE_LIST_PAD
+        ));
     }
 }
