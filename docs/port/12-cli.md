@@ -123,7 +123,8 @@ sucesso; em modo humano o exit remoto (0–255) é devolvido.
   `machines.console(.read)`, `machines.stats(.subscribe)`,
   `events.subscribe`, `system.logs`, `k8s.logs.subscribe`. `--follow` sem
   `--for` usa janela de 10 s (`followSeconds`); `system logs` e `machine console`
-  acompanham anexos nessa janela no daemon.
+  acompanham anexos nessa janela no daemon e o timeout de operação cresce com a janela
+  (até 60 s / 30 s + margem).
 - Jobs: mutações com `--wait` detectam `jobId`/`operationId`/`buildId` e
   consultam `operations.get` → `jobs.get` → `builds.get` (fallback em
   `METHOD_NOT_FOUND`) até estado terminal, com timeout (`--timeout`, default

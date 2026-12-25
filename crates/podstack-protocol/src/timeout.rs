@@ -81,6 +81,29 @@ pub fn operation_timeout(method: &str, params: &Value) -> Option<Duration> {
         | "machines.create" => Some(secs(180)),
         // Transferências SCP podem levar até 600 s.
         "machines.files.download" | "machines.files.upload" => Some(secs(660)),
+        // Follows de logs/console têm janela própria (60 s / 30 s) + margem.
+        "system.logs" | "machines.console" => {
+            let window = params
+                .get("followSeconds")
+                .and_then(|value| value.as_f64().or_else(|| value.as_u64().map(|n| n as f64)))
+                .filter(|value| value.is_finite() && *value >= 0.0);
+            let follow = params
+                .get("follow")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+                || window.unwrap_or(0.0) > 0.0;
+            if !follow {
+                None
+            } else {
+                let cap = if method == "system.logs" { 60.0 } else { 30.0 };
+                let seconds = window.unwrap_or(10.0).min(cap);
+                if seconds <= 0.0 {
+                    None
+                } else {
+                    Some(secs(seconds.ceil() as u64 + 10))
+                }
+            }
+        }
         _ => None,
     }
 }
@@ -118,5 +141,35 @@ mod tests {
         );
         assert_eq!(operation_timeout("containers.list", &json!({})), None);
         assert_eq!(operation_timeout("system.status", &json!({})), None);
+    }
+
+    #[test]
+    fn follow_reads_scale_timeout_with_window_and_cap() {
+        assert_eq!(
+            operation_timeout("system.logs", &json!({"follow": true, "followSeconds": 45})),
+            Some(Duration::from_secs(55))
+        );
+        assert_eq!(
+            operation_timeout("system.logs", &json!({"followSeconds": 90})),
+            Some(Duration::from_secs(70))
+        );
+        assert_eq!(operation_timeout("system.logs", &json!({"tail": 10})), None);
+        assert_eq!(
+            operation_timeout("machines.console", &json!({"followSeconds": 30})),
+            Some(Duration::from_secs(40))
+        );
+        assert_eq!(
+            operation_timeout("machines.console", &json!({"followSeconds": 60})),
+            Some(Duration::from_secs(40))
+        );
+        assert_eq!(
+            operation_timeout("machines.console", &json!({"follow": true})),
+            Some(Duration::from_secs(20))
+        );
+        assert_eq!(
+            operation_timeout("machines.console", &json!({"followSeconds": 0})),
+            None
+        );
+        assert_eq!(operation_timeout("machines.console.read", &json!({})), None);
     }
 }
