@@ -833,12 +833,28 @@ pub fn install(client: &str, project: bool, print_only: bool) -> Result<()> {
     install_with_options(client, project, print_only, false)
 }
 
-/// Igual a [`install`], com opção de rotação de token (`--update` não rotaciona).
+/// Igual a [`install`], com opção de rotação de token.
 pub fn install_with_options(
     client: &str,
     project: bool,
     print_only: bool,
     rotate: bool,
+) -> Result<()> {
+    install_impl(client, project, print_only, rotate, false)
+}
+
+/// Atualiza uma instalação existente (`--update`): regrava skill/config e
+/// manifesto sem rotacionar o token; falha se o cliente não estiver instalado.
+pub fn update(client: &str, project: bool, print_only: bool) -> Result<()> {
+    install_impl(client, project, print_only, false, true)
+}
+
+fn install_impl(
+    client: &str,
+    project: bool,
+    print_only: bool,
+    rotate: bool,
+    update: bool,
 ) -> Result<()> {
     let spec = spec_for(client)?;
     let paths = Paths::from_env();
@@ -849,8 +865,10 @@ pub fn install_with_options(
 
     if print_only {
         println!(
-            "[dry-run] cliente: {} ({}) escopo: {scope}",
-            spec.display, spec.id
+            "[dry-run] cliente: {} ({}) escopo: {scope}{}",
+            spec.display,
+            spec.id,
+            if update { " (update)" } else { "" }
         );
         println!(
             "[dry-run] token: {}{}",
@@ -862,6 +880,14 @@ pub fn install_with_options(
         println!("[dry-run] snippet MCP:");
         println!("{}", config_snippet(client)?);
         return Ok(());
+    }
+
+    if update {
+        let manifest = load_manifest(&paths);
+        let installed = manifest_for(&manifest, client, scope).is_some();
+        if !installed && !token_file.exists() {
+            bail!("{client} não está instalado no escopo {scope}; rode `podstack agent install`");
+        }
     }
 
     let token_file = ensure_token(&paths, client, rotate)?;
@@ -885,8 +911,10 @@ pub fn install_with_options(
         }),
     )?;
     println!(
-        "podstack agent install: {} ({}) instalado (escopo {scope})",
-        spec.display, spec.id
+        "podstack agent install: {} ({}) {} (escopo {scope})",
+        spec.display,
+        spec.id,
+        if update { "atualizado" } else { "instalado" }
     );
     println!(
         "  config: {} ({})",

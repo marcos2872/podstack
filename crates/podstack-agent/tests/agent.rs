@@ -573,6 +573,28 @@ fn print_config_clients_and_unknown_client_error() {
 }
 
 #[test]
+fn update_rewrites_skill_without_rotating_token_and_requires_install() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let env = TestEnv::new();
+
+    assert!(agent::update("pi", false, false).is_err());
+    agent::install("pi", false, false).expect("install pi");
+    let token_file = env.token_file("pi");
+    let token_before = fs::read_to_string(&token_file).expect("token");
+    let skill = env
+        .home()
+        .join(expected_skill_rel("pi", false))
+        .join("SKILL.md");
+    let skill_before = fs::read_to_string(&skill).expect("skill");
+    fs::write(&skill, "stale").unwrap();
+
+    agent::update("pi", false, false).expect("update pi");
+    assert_eq!(fs::read_to_string(&token_file).unwrap(), token_before);
+    assert_eq!(fs::read_to_string(&skill).unwrap(), skill_before);
+    agent::uninstall("pi", false).expect("uninstall pi");
+}
+
+#[test]
 fn project_uninstall_preserves_shared_user_token() {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let env = TestEnv::new();

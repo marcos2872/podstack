@@ -126,12 +126,20 @@ fn run_agent(args: &[String]) -> i32 {
     let client = client_flag
         .or(client_positional)
         .unwrap_or_else(|| "claude-code".to_string());
-    let _ = update;
+    if update && sub != "install" {
+        eprintln!("podstack agent: --update só é válido com o subcomando install");
+        return 2;
+    }
+    if update && rotate {
+        eprintln!("podstack agent: --update e --rotate são mutuamente exclusivos");
+        return 2;
+    }
     if transport != "stdio" {
         eprintln!("podstack agent: transporte '{transport}' não suportado (somente stdio, D18)");
         return 2;
     }
     let outcome = match sub.as_str() {
+        "install" if update => podstack_agent::update(&client, project, print_only),
         "install" => podstack_agent::install_with_options(&client, project, print_only, rotate),
         "uninstall" => podstack_agent::uninstall(&client, project),
         "status" => {

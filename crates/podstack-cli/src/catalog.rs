@@ -1441,7 +1441,7 @@ fn commands() -> Vec<Value> {
         "R",
         &["machines.stats"],
         &["id"],
-        &["--once|-|bool|Uma amostra", "--interval|-|value|Intervalo"],
+        &["--once|-|bool|Uma amostra"],
         true,
         false,
     ));

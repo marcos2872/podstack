@@ -678,19 +678,11 @@ impl App<'_> {
                 Ok(CommandOutput::new(data))
             }
             "stats" => {
-                let parsed = self.parse(rest, &["interval"], &["once"], &[])?;
-                let id = self.require_positional(
-                    &parsed,
-                    0,
-                    "id",
-                    "machine stats <id> [--once|--interval]",
-                )?;
-                if let Some(interval) = parsed.value("interval") {
-                    crate::globals::parse_duration(interval).ok_or_else(|| {
-                        self.usage(self.tr("intervalo inválido", "invalid interval"))
-                    })?;
-                }
-                let _ = parsed.has("once");
+                // `--once` é o único modo (coleta one-shot); `--interval` é
+                // rejeitado como flag desconhecida em vez de aceito sem efeito.
+                let parsed = self.parse(rest, &[], &["once"], &[])?;
+                let id =
+                    self.require_positional(&parsed, 0, "id", "machine stats <id> [--once]")?;
                 // Sem canal de notificações no transporte atual: uma amostra.
                 let data = self
                     .call("machines.stats", json!({"id": id}), false)

@@ -11,8 +11,37 @@ use tokio::net::UnixListener;
 
 type Handler = Arc<dyn Fn(&str, &Value, &Value) -> Result<Value, RpcError> + Send + Sync>;
 
-/// Serializa testes async que alteram variáveis de ambiente do processo.
-static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// Serializa testes que alteram variáveis de ambiente (write) contra os que
+/// podem observá-las via CLI (read). Leitores continuam em paralelo; escritores
+/// ficam exclusivos.
+static ENV_LOCK: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+
+/// Salva e restaura variáveis de ambiente mesmo se o teste falhar (panic).
+struct EnvGuard {
+    saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
+}
+
+impl EnvGuard {
+    fn capture(keys: &[&'static str]) -> Self {
+        Self {
+            saved: keys
+                .iter()
+                .map(|key| (*key, std::env::var_os(key)))
+                .collect(),
+        }
+    }
+}
+
+impl Drop for EnvGuard {
+    fn drop(&mut self) {
+        for (key, value) in &self.saved {
+            match value {
+                Some(value) => std::env::set_var(key, value),
+                None => std::env::remove_var(key),
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 struct Call {
@@ -119,13 +148,18 @@ fn to_argv(args: &[&str]) -> Vec<String> {
     argv
 }
 
-async fn run_local(args: &[&str], input: &[&str]) -> (i32, BufferIo) {
+async fn run_local_unlocked(args: &[&str], input: &[&str]) -> (i32, BufferIo) {
     let mut io = BufferIo::with_input(input.iter().map(|s| (*s).to_string()));
     let code = run_async(to_argv(args), &mut io).await;
     (code, io)
 }
 
 async fn run_sock(server: &MockServer, args: &[&str], input: &[&str]) -> (i32, BufferIo) {
+    let _env = ENV_LOCK.read().await;
+    run_sock_unlocked(server, args, input).await
+}
+
+async fn run_sock_unlocked(server: &MockServer, args: &[&str], input: &[&str]) -> (i32, BufferIo) {
     let mut argv = vec![
         "podstack".to_string(),
         "--socket".to_string(),
@@ -143,6 +177,7 @@ fn echo_handler(method: &str, params: &Value, _meta: &Value) -> Result<Value, Rp
 
 #[test]
 fn help_version_and_catalog_cover_all_commands() {
+    let _env = ENV_LOCK.blocking_read();
     let mut io = BufferIo::new();
     let code = run(to_argv(&["--help"]), &mut io);
     assert_eq!(code, 0);
@@ -437,6 +472,7 @@ async fn error_envelopes_and_exit_codes() {
 
 #[test]
 fn daemon_unavailable_and_usage_exit_2() {
+    let _env = ENV_LOCK.blocking_read();
     let missing =
         std::env::temp_dir().join(format!("podstack-cli-missing-{}.sock", std::process::id()));
     let mut io = BufferIo::new();
@@ -629,20 +665,17 @@ async fn confirmation_dry_run_and_mutations() {
 
 #[tokio::test]
 async fn destructive_confirmation_bypass_requires_agent_socket_and_token() {
-    let _env = ENV_LOCK.lock().await;
+    let _env = ENV_LOCK.write().await;
     let dir = tempfile::tempdir().unwrap();
     let token_path = dir.path().join("agent.token");
     std::fs::write(&token_path, "tok-agent\n").unwrap();
-    let saved: Vec<(&str, Option<std::ffi::OsString>)> = [
+    let _saved = EnvGuard::capture(&[
         "PODSTACK_CAPABILITY",
         "PODSTACK_AGENT_TOKEN_FILE",
         "PODSTACK_AGENT_TOKEN",
         "PODSTACK_AGENT_SOCKET",
         "PODSTACK_SOCKET",
-    ]
-    .iter()
-    .map(|key| (*key, std::env::var_os(key)))
-    .collect();
+    ]);
     std::env::set_var("PODSTACK_CAPABILITY", "containers.remove");
     std::env::remove_var("PODSTACK_AGENT_TOKEN_FILE");
     std::env::remove_var("PODSTACK_AGENT_TOKEN");
@@ -651,7 +684,7 @@ async fn destructive_confirmation_bypass_requires_agent_socket_and_token() {
 
     // Humano em control.sock: capability isolada não pula o prompt.
     let control = MockServer::start(echo_handler).await;
-    let (code, io) = run_sock(
+    let (code, io) = run_sock_unlocked(
         &control,
         &["container", "rm", "web", "--no-input", "--json"],
         &[],
@@ -666,7 +699,7 @@ async fn destructive_confirmation_bypass_requires_agent_socket_and_token() {
 
     // Mesmo com token, control.sock (socket não é agent.sock) continua pedindo confirmação.
     std::env::set_var("PODSTACK_AGENT_TOKEN_FILE", &token_path);
-    let (code, io) = run_sock(
+    let (code, io) = run_sock_unlocked(
         &control,
         &["container", "rm", "web", "--no-input", "--json"],
         &[],
@@ -682,7 +715,7 @@ async fn destructive_confirmation_bypass_requires_agent_socket_and_token() {
     // Agente autenticado em agent.sock: bypass local permitido (daemon decide).
     let agent = MockServer::start(echo_handler).await;
     std::env::set_var("PODSTACK_AGENT_SOCKET", agent.socket());
-    let (code, io) = run_sock(
+    let (code, io) = run_sock_unlocked(
         &agent,
         &["container", "rm", "web", "--no-input", "--json"],
         &[],
@@ -693,13 +726,6 @@ async fn destructive_confirmation_bypass_requires_agent_socket_and_token() {
         .calls()
         .iter()
         .any(|call| call.method == "containers.remove"));
-
-    for (key, value) in saved {
-        match value {
-            Some(value) => std::env::set_var(key, value),
-            None => std::env::remove_var(key),
-        }
-    }
 }
 
 #[tokio::test]
@@ -1628,15 +1654,20 @@ async fn compose_build_and_machine_calls() {
     assert_eq!(code, 0);
     assert_eq!(server.last().method, "machines.stats");
     assert_eq!(io.stdout_json().unwrap()["data"]["cpuPercent"], json!(12.5));
-    let (code, _) = run_sock(
+    // `--interval` não existe no modo one-shot: é rejeitado em vez de no-op.
+    let calls_before = server.calls().len();
+    let (code, io) = run_sock(
         &server,
         &["machine", "stats", "dev", "--interval", "2s", "--json"],
         &[],
     )
     .await;
-    assert_eq!(code, 0);
-    assert_eq!(server.last().method, "machines.stats");
-    assert_eq!(server.last().params["id"], json!("dev"));
+    assert_eq!(code, 2, "stdout={} stderr={}", io.stdout, io.stderr);
+    assert_eq!(
+        io.stdout_json().unwrap()["error"]["code"],
+        json!("PODSTACK_INVALID_PARAMS")
+    );
+    assert_eq!(server.calls().len(), calls_before);
 
     // files
     let (code, _) = run_sock(
@@ -2229,7 +2260,8 @@ async fn system_config_event_job_audit_kube_setup_update() {
 
 #[tokio::test]
 async fn context_local_commands_and_socket_selection() {
-    let _env = ENV_LOCK.lock().await;
+    let _env = ENV_LOCK.write().await;
+    let _saved = EnvGuard::capture(&["PODSTACK_CONTEXT_FILE"]);
     let server = MockServer::start(|method, params, _meta| {
         if method == "system.hello" {
             Ok(json!({"apiVersion": 1, "daemonVersion": "0.1.8", "echo": params}))
@@ -2244,14 +2276,14 @@ async fn context_local_commands_and_socket_selection() {
     let contexts_file = dir.path().join("contexts.json");
     std::env::set_var("PODSTACK_CONTEXT_FILE", &contexts_file);
 
-    let (code, io) = run_local(&["context", "ls", "--json"], &[]).await;
+    let (code, io) = run_local_unlocked(&["context", "ls", "--json"], &[]).await;
     assert_eq!(code, 0, "stderr={}", io.stderr);
     let env = io.stdout_json().unwrap();
     assert_eq!(env["data"]["current"], json!("default"));
     assert_eq!(env["data"]["items"][0]["name"], json!("default"));
 
     let socket_str = server.socket().to_string_lossy().into_owned();
-    let (code, io) = run_local(
+    let (code, io) = run_local_unlocked(
         &["context", "use", "dev", "--socket", &socket_str, "--json"],
         &[],
     )
@@ -2262,23 +2294,23 @@ async fn context_local_commands_and_socket_selection() {
     use std::os::unix::fs::PermissionsExt;
     assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
 
-    let (code, io) = run_local(&["context", "get", "dev", "--json"], &[]).await;
+    let (code, io) = run_local_unlocked(&["context", "get", "dev", "--json"], &[]).await;
     assert_eq!(code, 0);
     assert_eq!(
         io.stdout_json().unwrap()["data"]["socket"],
         json!(socket_str)
     );
-    let (code, io) = run_local(&["context", "ls", "--json"], &[]).await;
+    let (code, io) = run_local_unlocked(&["context", "ls", "--json"], &[]).await;
     assert_eq!(code, 0);
     assert_eq!(io.stdout_json().unwrap()["data"]["current"], json!("dev"));
 
     // context test usa o socket do contexto (sem --socket).
-    let (code, io) = run_local(&["context", "test", "dev", "--json"], &[]).await;
+    let (code, io) = run_local_unlocked(&["context", "test", "dev", "--json"], &[]).await;
     assert_eq!(code, 0, "stderr={}", io.stderr);
     assert_eq!(io.stdout_json().unwrap()["data"]["apiVersion"], json!(1));
 
     // Comando normal usa o contexto corrente (socket do dev).
-    let (code, io) = run_local(&["container", "ls", "--json"], &[]).await;
+    let (code, io) = run_local_unlocked(&["container", "ls", "--json"], &[]).await;
     assert_eq!(code, 0, "stderr={}", io.stderr);
     assert_eq!(
         io.stdout_json().unwrap()["data"]["items"][0]["id"],
@@ -2286,15 +2318,17 @@ async fn context_local_commands_and_socket_selection() {
     );
 
     // --context explícito e contexto ausente.
-    let (code, _io) = run_local(&["--context", "dev", "system", "hello", "--json"], &[]).await;
+    let (code, _io) =
+        run_local_unlocked(&["--context", "dev", "system", "hello", "--json"], &[]).await;
     assert_eq!(code, 2); // system hello não é comando do CLI
-    let (code, io) = run_local(&["context", "get", "nope", "--json"], &[]).await;
+    let (code, io) = run_local_unlocked(&["context", "get", "nope", "--json"], &[]).await;
     assert_eq!(code, 4);
     assert_eq!(
         io.stdout_json().unwrap()["error"]["code"],
         json!("PODSTACK_NOT_FOUND")
     );
-    let (code, io) = run_local(&["--context", "nope", "container", "ls", "--json"], &[]).await;
+    let (code, io) =
+        run_local_unlocked(&["--context", "nope", "container", "ls", "--json"], &[]).await;
     assert_eq!(code, 4);
     assert_eq!(
         io.stdout_json().unwrap()["error"]["code"],
@@ -2303,7 +2337,7 @@ async fn context_local_commands_and_socket_selection() {
 
     // dry-run em context use não grava.
     let before = std::fs::read_to_string(&contexts_file).unwrap();
-    let (code, io) = run_local(
+    let (code, io) = run_local_unlocked(
         &[
             "context",
             "use",
@@ -2319,8 +2353,6 @@ async fn context_local_commands_and_socket_selection() {
     assert_eq!(code, 0);
     assert_eq!(io.stdout_json().unwrap()["data"]["dryRun"], json!(true));
     assert_eq!(std::fs::read_to_string(&contexts_file).unwrap(), before);
-
-    std::env::remove_var("PODSTACK_CONTEXT_FILE");
 }
 
 #[tokio::test]
@@ -2532,7 +2564,12 @@ async fn global_parse_errors_keep_format_and_stream_shapes() {
 async fn agent_handshake_is_sent_on_authenticated_connection() {
     use std::os::unix::fs::PermissionsExt;
 
-    let _env = ENV_LOCK.lock().await;
+    let _env = ENV_LOCK.write().await;
+    let _saved = EnvGuard::capture(&[
+        "PODSTACK_AGENT_TOKEN_FILE",
+        "PODSTACK_AGENT_TOKEN",
+        "PODSTACK_MCP_CLIENT",
+    ]);
     let dir = tempfile::tempdir().unwrap();
     let token_path = dir.path().join("token");
     let token = "tok-b6-secret-123";
@@ -2563,7 +2600,7 @@ async fn agent_handshake_is_sent_on_authenticated_connection() {
     })
     .await;
 
-    let (code, io) = run_sock(&agent, &["system", "status", "--json"], &[]).await;
+    let (code, io) = run_sock_unlocked(&agent, &["system", "status", "--json"], &[]).await;
     assert_eq!(code, 0, "stderr={} stdout={}", io.stderr, io.stdout);
     let env = io.stdout_json().expect("envelope JSON");
     assert_eq!(env["ok"], json!(true));
@@ -2585,7 +2622,7 @@ async fn agent_handshake_is_sent_on_authenticated_connection() {
         _ => Ok(json!({"state": "ok"})),
     })
     .await;
-    let (code, io) = run_sock(&control, &["system", "status", "--json"], &[]).await;
+    let (code, io) = run_sock_unlocked(&control, &["system", "status", "--json"], &[]).await;
     assert_eq!(code, 0, "stderr={} stdout={}", io.stderr, io.stdout);
     assert_eq!(io.stdout_json().unwrap()["ok"], json!(true));
     let calls = control.calls();
@@ -2599,7 +2636,7 @@ async fn agent_handshake_is_sent_on_authenticated_connection() {
         _ => Ok(json!({"state": "ok"})),
     })
     .await;
-    let (code, io) = run_sock(&invalid, &["system", "status", "--json"], &[]).await;
+    let (code, io) = run_sock_unlocked(&invalid, &["system", "status", "--json"], &[]).await;
     assert_eq!(code, 6, "stderr={} stdout={}", io.stderr, io.stdout);
     let env = io.stdout_json().expect("envelope JSON de erro");
     assert_eq!(env["ok"], json!(false));
@@ -2609,15 +2646,12 @@ async fn agent_handshake_is_sent_on_authenticated_connection() {
     let calls = invalid.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].method, "agent.hello");
-
-    std::env::remove_var("PODSTACK_AGENT_TOKEN_FILE");
-    std::env::remove_var("PODSTACK_AGENT_TOKEN");
-    std::env::remove_var("PODSTACK_MCP_CLIENT");
 }
 
 #[tokio::test]
 async fn machine_create_user_data_agent_mode_enforces_allowed_roots() {
-    let _env = ENV_LOCK.lock().await;
+    let _env = ENV_LOCK.write().await;
+    let _saved = EnvGuard::capture(&["PODSTACK_CAPABILITY", "XDG_CONFIG_HOME"]);
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("allowed");
     let outside = dir.path().join("outside");
@@ -2643,14 +2677,12 @@ async fn machine_create_user_data_agent_mode_enforces_allowed_roots() {
     )
     .unwrap();
 
-    let prev_capability = std::env::var("PODSTACK_CAPABILITY").ok();
-    let prev_config_home = std::env::var("XDG_CONFIG_HOME").ok();
     std::env::set_var("PODSTACK_CAPABILITY", "machines.create");
     std::env::set_var("XDG_CONFIG_HOME", &config_home);
 
     let server = MockServer::start(echo_handler).await;
 
-    let (code, io) = run_sock(
+    let (code, io) = run_sock_unlocked(
         &server,
         &[
             "machine",
@@ -2678,7 +2710,7 @@ async fn machine_create_user_data_agent_mode_enforces_allowed_roots() {
 
     for bad in [&outside_file, &symlink_escape] {
         server.clear();
-        let (code, io) = run_sock(
+        let (code, io) = run_sock_unlocked(
             &server,
             &[
                 "machine",
@@ -2711,7 +2743,7 @@ async fn machine_create_user_data_agent_mode_enforces_allowed_roots() {
     // traversal relativo escapando da raiz
     let traversal = format!("{}/../outside/secret.yaml", root.display());
     server.clear();
-    let (code, io) = run_sock(
+    let (code, io) = run_sock_unlocked(
         &server,
         &[
             "machine",
@@ -2731,7 +2763,7 @@ async fn machine_create_user_data_agent_mode_enforces_allowed_roots() {
 
     // arquivo ausente dentro da raiz: erro de parâmetro local, sem RPC
     server.clear();
-    let (code, io) = run_sock(
+    let (code, io) = run_sock_unlocked(
         &server,
         &[
             "machine",
@@ -2747,13 +2779,4 @@ async fn machine_create_user_data_agent_mode_enforces_allowed_roots() {
     .await;
     assert_eq!(code, 2, "stderr={} stdout={}", io.stderr, io.stdout);
     assert!(server.calls().iter().all(|c| c.method != "machines.create"));
-
-    match prev_capability {
-        Some(v) => std::env::set_var("PODSTACK_CAPABILITY", v),
-        None => std::env::remove_var("PODSTACK_CAPABILITY"),
-    }
-    match prev_config_home {
-        Some(v) => std::env::set_var("XDG_CONFIG_HOME", v),
-        None => std::env::remove_var("XDG_CONFIG_HOME"),
-    }
 }
