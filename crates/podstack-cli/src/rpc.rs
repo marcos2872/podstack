@@ -49,6 +49,37 @@ impl RpcSession {
         if let Some(timeout) = self.globals.timeout {
             client = client.with_timeout(Some(timeout));
         }
+        // Em `agent.sock`, a sessão é autenticada por conexão via `agent.hello`.
+        // Sem token (ou em socket de controle sem o método), apenas seguimos.
+        if let Some(token) = self
+            .meta
+            .get("agentToken")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+        {
+            let client_label = std::env::var("PODSTACK_MCP_CLIENT")
+                .ok()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| "podstack-cli".to_string());
+            let outcome = client
+                .call_with_meta(
+                    "agent.hello",
+                    json!({
+                        "token": token,
+                        "client": client_label,
+                        "version": env!("CARGO_PKG_VERSION"),
+                        "pid": std::process::id(),
+                    }),
+                    Some(self.meta.clone()),
+                )
+                .await;
+            if let Err(err) = outcome {
+                if err.code != codes::JSONRPC_METHOD_NOT_FOUND {
+                    return Err(CliFailure::from_rpc(err));
+                }
+            }
+        }
         self.client = Some(client);
         Ok(())
     }
@@ -149,6 +180,13 @@ fn build_meta(trace_id: &str) -> Value {
             meta["capability"] = json!(trimmed);
         }
     }
+    if let Some(token) = agent_token() {
+        meta["agentToken"] = json!(token);
+    }
+    meta
+}
+
+fn agent_token() -> Option<String> {
     let mut token: Option<String> = None;
     if let Ok(path) = std::env::var("PODSTACK_AGENT_TOKEN_FILE") {
         if !path.trim().is_empty() {
@@ -168,10 +206,7 @@ fn build_meta(trace_id: &str) -> Value {
             }
         }
     }
-    if let Some(token) = token {
-        meta["agentToken"] = json!(token);
-    }
-    meta
+    token
 }
 
 /// Injeta `idempotencyKey` em mutações quando a flag foi fornecida.
