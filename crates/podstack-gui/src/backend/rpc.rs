@@ -254,7 +254,16 @@ pub fn shell_split(input: &str) -> Result<Vec<String>, ShellSplitError> {
             Some('"') => match ch {
                 '"' => quote = None,
                 '\\' => match chars.next() {
-                    Some(next) => current.push(next),
+                    // Dentro de aspas duplas o shell só trata `\` como escape
+                    // antes de `"`, `\`, `$`, `` ` `` e newline; nos demais
+                    // casos a barra invertida é literal.
+                    Some(next) if matches!(next, '"' | '\\' | '$' | '`' | '\n') => {
+                        current.push(next)
+                    }
+                    Some(next) => {
+                        current.push('\\');
+                        current.push(next);
+                    }
                     None => return Err(ShellSplitError::DanglingEscape),
                 },
                 other => current.push(other),
@@ -606,6 +615,8 @@ pub struct Completed {
     pub resource: ResourceKind,
     pub action: String,
     pub target: String,
+    /// Valor efetivamente confirmado pelo daemon em `settings.set` (ACK).
+    pub value: Option<Value>,
 }
 
 #[derive(Clone, Debug)]
@@ -680,7 +691,9 @@ pub enum BackendEvent {
     Agent {
         policy: PolicyVm,
         connections: Vec<ConnectionVm>,
-        approvals: Vec<ApprovalVm>,
+        /// `None` quando `agent.approvals.list` falhou de forma transitória
+        /// (preserva a lista/modal já carregados em vez de limpar).
+        approvals: Option<Vec<ApprovalVm>>,
     },
     Connections {
         items: Vec<ConnectionVm>,
@@ -1083,6 +1096,7 @@ async fn execute_command(
                         resource: ResourceKind::Containers,
                         action: action_code.to_string(),
                         target: name,
+                        value: None,
                     }));
                 }
                 Err(err) => emit_error(&tx, resource, method, Some(action_code.to_string()), err),
@@ -1117,6 +1131,7 @@ async fn execute_command(
                     resource: ResourceKind::Containers,
                     action: "container.remove".to_string(),
                     target: ids.len().to_string(),
+                    value: None,
                 }));
             }
         }
@@ -1132,6 +1147,7 @@ async fn execute_command(
                         resource: ResourceKind::Containers,
                         action: "container.create".to_string(),
                         target,
+                        value: None,
                     }));
                 }
                 Err(err) => emit_error(
@@ -1150,6 +1166,7 @@ async fn execute_command(
                         resource: ResourceKind::Images,
                         action: "image.pull".to_string(),
                         target: reference,
+                        value: None,
                     }));
                 }
                 Err(err) => emit_error(
@@ -1171,6 +1188,7 @@ async fn execute_command(
                     resource: ResourceKind::Images,
                     action: "image.remove".to_string(),
                     target: reference,
+                    value: None,
                 }));
             }
             Err(err) => emit_error(
@@ -1192,6 +1210,7 @@ async fn execute_command(
                     resource: ResourceKind::Images,
                     action: "image.prune".to_string(),
                     target: removed.to_string(),
+                    value: None,
                 }));
             }
             Err(err) => emit_error(
@@ -1215,6 +1234,7 @@ async fn execute_command(
                         resource: ResourceKind::Volumes,
                         action: "volume.create".to_string(),
                         target: name,
+                        value: None,
                     }));
                 }
                 Err(err) => emit_error(
@@ -1239,6 +1259,7 @@ async fn execute_command(
                         resource: ResourceKind::Volumes,
                         action: "volume.remove".to_string(),
                         target: name,
+                        value: None,
                     }));
                 }
                 Err(err) => emit_error(
@@ -1261,6 +1282,7 @@ async fn execute_command(
                     resource: ResourceKind::Volumes,
                     action: "volume.prune".to_string(),
                     target: removed.to_string(),
+                    value: None,
                 }));
             }
             Err(err) => emit_error(
@@ -1279,6 +1301,7 @@ async fn execute_command(
                         resource: ResourceKind::Networks,
                         action: "network.create".to_string(),
                         target,
+                        value: None,
                     }));
                 }
                 Err(err) => emit_error(
@@ -1297,6 +1320,7 @@ async fn execute_command(
                         resource: ResourceKind::Networks,
                         action: "network.remove".to_string(),
                         target: name,
+                        value: None,
                     }));
                 }
                 Err(err) => emit_error(
@@ -1316,6 +1340,7 @@ async fn execute_command(
                         resource: ResourceKind::Machines,
                         action: "machine.create".to_string(),
                         target: name,
+                        value: None,
                     }));
                 }
                 Err(err) => emit_error(
@@ -1339,6 +1364,7 @@ async fn execute_command(
                         resource: ResourceKind::Machines,
                         action: code.to_string(),
                         target: name,
+                        value: None,
                     }));
                 }
                 Err(err) => emit_error(&tx, resource, method, Some(code.to_string()), err),
@@ -1351,6 +1377,7 @@ async fn execute_command(
                         resource: ResourceKind::Machines,
                         action: "machine.delete".to_string(),
                         target: name,
+                        value: None,
                     }));
                 }
                 Err(err) => emit_error(
@@ -1372,6 +1399,7 @@ async fn execute_command(
                     resource: ResourceKind::Machines,
                     action: "machine.clone".to_string(),
                     target: format!("{source_name} → {name}"),
+                    value: None,
                 }));
             }
             Err(err) => emit_error(
@@ -1401,6 +1429,7 @@ async fn execute_command(
                         resource: ResourceKind::Machines,
                         action: "machine.update".to_string(),
                         target: name,
+                        value: None,
                     }));
                 }
                 Err(err) => emit_error(
@@ -1425,6 +1454,7 @@ async fn execute_command(
                         resource: ResourceKind::MachineDetail,
                         action: "snapshot.create".to_string(),
                         target: format!("{name} · {snapshot}"),
+                        value: None,
                     }));
                 }
                 Err(err) => emit_error(
@@ -1449,6 +1479,7 @@ async fn execute_command(
                         resource: ResourceKind::MachineDetail,
                         action: "snapshot.restore".to_string(),
                         target: format!("{name} · {snapshot}"),
+                        value: None,
                     }));
                 }
                 Err(err) => emit_error(
@@ -1473,6 +1504,7 @@ async fn execute_command(
                         resource: ResourceKind::MachineDetail,
                         action: "snapshot.remove".to_string(),
                         target: snapshot,
+                        value: None,
                     }));
                 }
                 Err(err) => emit_error(
@@ -1497,6 +1529,7 @@ async fn execute_command(
                         resource: ResourceKind::MachineDetail,
                         action: "ports.set".to_string(),
                         target: name,
+                        value: None,
                     }));
                 }
                 Err(err) => emit_error(
@@ -1557,19 +1590,22 @@ async fn execute_command(
             });
         }
         BackendCommand::SettingsSet { key, value } => {
+            let key_for_error = key.clone();
+            let value_for_ack = value.clone();
             match rpc_call(socket, "settings.set", json!({"key": key, "value": value})).await {
                 Ok(_) => {
                     let _ = tx.send(BackendEvent::Completed(Completed {
                         resource: ResourceKind::Settings,
                         action: "settings.set".to_string(),
-                        target: key,
+                        target: key_for_error,
+                        value: Some(value_for_ack),
                     }));
                 }
                 Err(err) => emit_error(
                     &tx,
                     resource,
                     "settings.set",
-                    Some("settings.set".to_string()),
+                    Some(format!("settings.set:{}", key_for_error)),
                     err,
                 ),
             }
@@ -1648,7 +1684,7 @@ async fn execute_command(
                 }
             };
             let approvals = match rpc_call(socket, "agent.approvals.list", json!({})).await {
-                Ok(v) => parse_approvals(&v, chrono::Utc::now()),
+                Ok(v) => Some(parse_approvals(&v, chrono::Utc::now())),
                 Err(err) => {
                     let info = ErrorInfo::from_rpc("agent.approvals.list", &err);
                     if info.is_unavailable() {
@@ -1656,7 +1692,7 @@ async fn execute_command(
                             resource: ResourceKind::Approvals,
                             method: "agent.approvals.list".to_string(),
                         });
-                        Vec::new()
+                        Some(Vec::new())
                     } else if info.is_offline() {
                         let _ = tx.send(BackendEvent::Offline {
                             resource,
@@ -1664,6 +1700,7 @@ async fn execute_command(
                         });
                         return;
                     } else {
+                        // Erro transitório: preserva lista/modal existentes.
                         emit_error(
                             &tx,
                             ResourceKind::Approvals,
@@ -1671,7 +1708,7 @@ async fn execute_command(
                             None,
                             err,
                         );
-                        Vec::new()
+                        None
                     }
                 }
             };
@@ -1737,6 +1774,7 @@ async fn execute_command(
                         resource: ResourceKind::Connections,
                         action: "connection.revoke".to_string(),
                         target: id,
+                        value: None,
                     }));
                 }
                 Err(err) => emit_error(
@@ -1755,6 +1793,7 @@ async fn execute_command(
                         resource: ResourceKind::Connections,
                         action: "connection.revokeAll".to_string(),
                         target: String::new(),
+                        value: None,
                     }));
                 }
                 Err(err) => emit_error(
@@ -1787,6 +1826,7 @@ async fn execute_command(
                         resource: ResourceKind::Terminal,
                         action: "terminal.open".to_string(),
                         target: label,
+                        value: None,
                     }));
                 }
                 Err(message) => {
@@ -1979,6 +2019,19 @@ mod tests {
         assert_eq!(
             shell_split("trailing\\").unwrap_err(),
             ShellSplitError::DanglingEscape
+        );
+        // Dentro de aspas duplas: barra só escapa " \\ $ ` e newline.
+        assert_eq!(
+            shell_split(r#"sh -c "printf 'a\nb'""#).unwrap(),
+            vec!["sh", "-c", r"printf 'a\nb'"]
+        );
+        assert_eq!(
+            shell_split(r#"sh -c "echo \"hi\" \$HOME \`id\` \\ end""#).unwrap(),
+            vec!["sh", "-c", r#"echo "hi" $HOME `id` \ end"#]
+        );
+        assert_eq!(
+            shell_split(r#""path\to\file""#).unwrap(),
+            vec![r"path\to\file"]
         );
     }
 

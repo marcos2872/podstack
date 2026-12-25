@@ -611,6 +611,9 @@ pub struct AppModel {
     pub policy: PolicyVm,
     pub connections: Vec<ConnectionVm>,
     pub approvals: Vec<ApprovalVm>,
+    /// IDs de aprovações já decididas localmente: snapshots atrasados não
+    /// podem ressuscitá-las nem reabrir o modal.
+    pub decided_approval_ids: HashSet<String>,
     pub audit: Vec<AuditEventVm>,
     pub selected_connection: Option<String>,
     pub selected_audit: Option<String>,
@@ -746,6 +749,85 @@ pub fn base_poll_commands(route: &Route) -> Vec<BackendCommand> {
         Route::Agents | Route::Settings => {}
     }
     commands
+}
+
+/// Comandos de recuperação quando um poll de `Containers` chega enquanto o
+/// header ainda está offline: pede só `SystemStatus` (que, ao confirmar online,
+/// dispara `recovery_commands(false)`). Não reenvia `ContainersList` para não
+/// criar loop com engine lento.
+pub fn offline_containers_recovery_commands() -> Vec<BackendCommand> {
+    vec![BackendCommand::SystemStatus]
+}
+
+/// Aplica o ACK de `settings.set` usando o valor exato confirmado pelo daemon
+/// (nunca o pendente mais recente). Retorna o valor aplicado e os IDs de
+/// aprovações a negar quando o ACK confirma `agent.policy=read-only`.
+pub fn apply_settings_ack(
+    pending: &mut HashMap<String, Value>,
+    key: &str,
+    ack_value: Option<&Value>,
+    approvals: &mut Vec<ApprovalVm>,
+    dialog_id: &mut Option<String>,
+) -> (Option<Value>, Vec<String>) {
+    let applied = ack_value.cloned().or_else(|| pending.get(key).cloned());
+    if applied.is_some() && pending.get(key) == applied.as_ref() {
+        pending.remove(key);
+    }
+    let deny_ids =
+        if crate::views::settings_agents::ack_denies_pending_approvals(key, applied.as_ref()) {
+            let ids: Vec<String> = approvals
+                .iter()
+                .map(|approval| approval.id.clone())
+                .collect();
+            approvals.clear();
+            *dialog_id = None;
+            ids
+        } else {
+            Vec::new()
+        };
+    (applied, deny_ids)
+}
+
+/// Remove o valor pendente correspondente quando `ActionError` reporta falha
+/// de `settings.set` (o action codifica a chave como `settings.set:<key>`).
+pub fn remove_pending_setting_on_error(
+    pending: &mut HashMap<String, Value>,
+    action: Option<&str>,
+) -> Option<String> {
+    let key = action?.strip_prefix("settings.set:")?;
+    pending.remove(key);
+    Some(key.to_string())
+}
+
+/// Aplica um snapshot de aprovações filtrando IDs já decididos localmente.
+pub fn apply_approvals_snapshot(
+    approvals: &mut Vec<ApprovalVm>,
+    dialog_id: &mut Option<String>,
+    decided: &HashSet<String>,
+    incoming: Vec<ApprovalVm>,
+) {
+    *approvals = incoming
+        .into_iter()
+        .filter(|approval| !decided.contains(&approval.id))
+        .collect();
+    if let Some(id) = dialog_id.as_deref() {
+        if !approvals.iter().any(|approval| approval.id == id) {
+            *dialog_id = None;
+        }
+    }
+}
+
+/// Resultado de `AgentsLoad`: `None` em erro transitório preserva a lista e o
+/// modal atuais; `Some(items)` aplica o snapshot filtrando decididas.
+pub fn apply_agent_approvals(
+    approvals: &mut Vec<ApprovalVm>,
+    dialog_id: &mut Option<String>,
+    decided: &HashSet<String>,
+    incoming: Option<Vec<ApprovalVm>>,
+) {
+    if let Some(items) = incoming {
+        apply_approvals_snapshot(approvals, dialog_id, decided, items);
+    }
 }
 
 /// Recursos de dados que precisam ser revalidados quando o daemon volta online.
@@ -922,6 +1004,7 @@ impl AppModel {
             policy: PolicyVm::default(),
             connections: Vec::new(),
             approvals: Vec::new(),
+            decided_approval_ids: HashSet::new(),
             audit: Vec::new(),
             selected_connection: None,
             selected_audit: None,
@@ -1203,6 +1286,7 @@ impl AppModel {
             .collect();
         for id in expired {
             self.denied_expiry.insert(id.clone());
+            self.decided_approval_ids.insert(id.clone());
             self.send(BackendCommand::DecideApproval {
                 id,
                 decision: ApprovalDecision::Deny,
@@ -1299,10 +1383,11 @@ impl AppModel {
                 self.last_success = Some(self.now);
                 self.poll_failures = 0;
                 if matches!(self.daemon, DaemonStatus::Offline { .. }) {
-                    // Ainda offline no header; confirma status real e revalida
-                    // todas as listas logo que possível (sem voltar a Unknown).
+                    // Ainda offline no header: pede apenas SystemStatus. O ACK
+                    // de System marca online e dispara recovery_commands(false),
+                    // evitando reenviar ContainersList a cada resposta.
                     self.poll_failures = 0;
-                    for command in recovery_commands(true) {
+                    for command in offline_containers_recovery_commands() {
                         self.request(command);
                     }
                 }
@@ -1438,7 +1523,12 @@ impl AppModel {
                 self.inflight.remove(&ResourceKind::Approvals);
                 self.policy = policy;
                 self.connections = connections;
-                self.approvals = approvals;
+                apply_agent_approvals(
+                    &mut self.approvals,
+                    &mut self.approval_dialog_id,
+                    &self.decided_approval_ids,
+                    approvals,
+                );
                 self.after_approvals_changed(cx);
             }
             BackendEvent::Connections { items } => {
@@ -1452,7 +1542,12 @@ impl AppModel {
             }
             BackendEvent::Approvals { items } => {
                 self.inflight.remove(&ResourceKind::Approvals);
-                self.approvals = items;
+                apply_approvals_snapshot(
+                    &mut self.approvals,
+                    &mut self.approval_dialog_id,
+                    &self.decided_approval_ids,
+                    items,
+                );
                 self.after_approvals_changed(cx);
             }
             BackendEvent::Audit { events } => {
@@ -1462,6 +1557,7 @@ impl AppModel {
             }
             BackendEvent::ApprovalDecided { id, decision } => {
                 self.inflight.remove(&ResourceKind::Approvals);
+                self.decided_approval_ids.insert(id.clone());
                 let had_dialog = self.approval_dialog_id.as_deref() == Some(id.as_str());
                 apply_approval_decision(&mut self.approvals, &mut self.approval_dialog_id, &id);
                 if had_dialog && self.approval_dialog_id.is_none() {
@@ -1532,6 +1628,7 @@ impl AppModel {
                     self.enter_offline_safe_state(cx);
                 }
                 if let Some(action) = action.as_deref() {
+                    remove_pending_setting_on_error(&mut self.pending_setting_values, Some(action));
                     match action {
                         "container.start" | "container.stop" | "container.restart"
                         | "container.pause" | "container.unpause" => {
@@ -1574,11 +1671,27 @@ impl AppModel {
         self.inflight.remove(&done.resource);
         self.pending_container_actions.clear();
         self.machine_pending.clear();
+        let mut deny_approval_ids: Vec<String> = Vec::new();
         let applied_value = if done.action == "settings.set" {
-            self.pending_setting_values.remove(&done.target)
+            let (value, denied) = apply_settings_ack(
+                &mut self.pending_setting_values,
+                &done.target,
+                done.value.as_ref(),
+                &mut self.approvals,
+                &mut self.approval_dialog_id,
+            );
+            deny_approval_ids = denied;
+            value
         } else {
             None
         };
+        for id in &deny_approval_ids {
+            self.decided_approval_ids.insert(id.clone());
+            self.send(BackendCommand::DecideApproval {
+                id: id.clone(),
+                decision: ApprovalDecision::Deny,
+            });
+        }
         let (kind, title) = if done.action == "settings.set" {
             (
                 ToastKind::Success,
@@ -1661,23 +1774,8 @@ impl AppModel {
             }
             ResourceKind::Settings => {
                 self.applied_at = Some((done.target.clone(), Instant::now()));
-                // Somente depois do ACK do daemon: trocar para somente leitura
-                // nega todas as aprovações pendentes.
-                if done.action == "settings.set"
-                    && crate::views::settings_agents::ack_denies_pending_approvals(
-                        &done.target,
-                        applied_value.as_ref(),
-                    )
-                {
-                    for approval in self.approvals.clone() {
-                        self.send(BackendCommand::DecideApproval {
-                            id: approval.id,
-                            decision: ApprovalDecision::Deny,
-                        });
-                    }
-                    self.approvals.clear();
-                    self.approval_dialog_id = None;
-                }
+                // O ACK de `settings.set` (com o valor exato confirmado pelo
+                // daemon) já negou as pendências em `apply_settings_ack`.
                 self.request(BackendCommand::SettingsLoad);
                 self.request(BackendCommand::AgentsLoad);
             }
@@ -2211,6 +2309,7 @@ impl AppModel {
             ConfirmAction::DisableMcp { .. } => {
                 self.send_settings_set("agent.mcp.enabled".to_string(), json!(false));
                 for approval in self.approvals.clone() {
+                    self.decided_approval_ids.insert(approval.id.clone());
                     self.send(BackendCommand::DecideApproval {
                         id: approval.id,
                         decision: ApprovalDecision::Deny,
@@ -3094,6 +3193,7 @@ impl AppModel {
         decision: ApprovalDecision,
         cx: &mut Context<Self>,
     ) {
+        self.decided_approval_ids.insert(id.clone());
         self.send(BackendCommand::DecideApproval {
             id: id.clone(),
             decision,
@@ -3109,6 +3209,7 @@ impl AppModel {
 
     pub fn deny_all_approvals(&mut self, cx: &mut Context<Self>) {
         for approval in self.approvals.clone() {
+            self.decided_approval_ids.insert(approval.id.clone());
             self.send(BackendCommand::DecideApproval {
                 id: approval.id,
                 decision: ApprovalDecision::Deny,
@@ -5606,6 +5707,141 @@ mod tests {
         assert!(online.is_online());
         assert!(!online.is_offline());
         assert_eq!(engine_summary(&online).0, "Podman 6.2.1 · rootless");
+    }
+
+    #[test]
+    fn settings_ack_uses_ack_value_and_clears_pending_on_error() {
+        use podstack_core::policy::RiskClass;
+        let mut pending = HashMap::new();
+        pending.insert("agent.policy".to_string(), json!("ask"));
+        pending.insert("agent.policy".to_string(), json!("read-only"));
+        let mut approvals = vec![
+            test_approval("a", RiskClass::Destructive),
+            test_approval("b", RiskClass::Destructive),
+        ];
+        let mut dialog = Some("a".to_string());
+
+        // ACK atrasado de "ask" chega antes do ACK de "read-only": não pode
+        // usar o pendente mais recente nem negar aprovações.
+        let (applied, denied) = apply_settings_ack(
+            &mut pending,
+            "agent.policy",
+            Some(&json!("ask")),
+            &mut approvals,
+            &mut dialog,
+        );
+        assert_eq!(applied, Some(json!("ask")));
+        assert!(denied.is_empty());
+        assert_eq!(approvals.len(), 2);
+        assert_eq!(dialog.as_deref(), Some("a"));
+        assert_eq!(pending.get("agent.policy"), Some(&json!("read-only")));
+
+        // ACK de "read-only" nega todas as pendências e fecha o modal.
+        let (applied, denied) = apply_settings_ack(
+            &mut pending,
+            "agent.policy",
+            Some(&json!("read-only")),
+            &mut approvals,
+            &mut dialog,
+        );
+        assert_eq!(applied, Some(json!("read-only")));
+        assert_eq!(denied, vec!["a".to_string(), "b".to_string()]);
+        assert!(approvals.is_empty());
+        assert!(dialog.is_none());
+        assert!(!pending.contains_key("agent.policy"));
+
+        // Rollback (erro): remove o pendente sem confirmar nada.
+        let mut pending = HashMap::new();
+        pending.insert("agent.policy".to_string(), json!("read-only"));
+        assert_eq!(
+            remove_pending_setting_on_error(&mut pending, Some("settings.set:agent.policy")),
+            Some("agent.policy".to_string())
+        );
+        assert!(pending.is_empty());
+
+        // Sem value no ACK (compatibilidade), usa o pendente e persiste o deny.
+        pending.insert("agent.policy".to_string(), json!("read-only"));
+        let mut approvals = vec![test_approval("c", RiskClass::Destructive)];
+        let mut dialog = Some("c".to_string());
+        let (applied, denied) = apply_settings_ack(
+            &mut pending,
+            "agent.policy",
+            None,
+            &mut approvals,
+            &mut dialog,
+        );
+        assert_eq!(applied, Some(json!("read-only")));
+        assert_eq!(denied, vec!["c".to_string()]);
+        assert!(approvals.is_empty());
+        assert!(dialog.is_none());
+    }
+
+    #[test]
+    fn offline_containers_recovery_requests_only_system_status_without_loop() {
+        let commands = offline_containers_recovery_commands();
+        assert_eq!(commands.len(), 1);
+        assert_eq!(commands[0].resource(), ResourceKind::System);
+        assert!(!commands
+            .iter()
+            .any(|command| command.resource() == ResourceKind::Containers));
+        // Enquanto SystemStatus está em voo, novas respostas de Containers não
+        // duplicam requests nem reenviam ContainersList.
+        let mut inflight = HashSet::new();
+        assert!(reserve_inflight(&mut inflight, &commands[0]));
+        for command in offline_containers_recovery_commands() {
+            assert!(!reserve_inflight(&mut inflight, &command));
+        }
+        assert!(!inflight.contains(&ResourceKind::Containers));
+        // Quando o ACK de System chega, recovery_commands(false) revalida listas.
+        let after_system = recovery_commands(false);
+        assert!(after_system
+            .iter()
+            .any(|command| command.resource() == ResourceKind::Containers));
+    }
+
+    #[test]
+    fn approvals_error_preserves_state_and_stale_snapshot_ignores_decided() {
+        use podstack_core::policy::RiskClass;
+        let mut approvals = vec![test_approval("b", RiskClass::Destructive)];
+        let mut dialog = Some("b".to_string());
+        let mut decided = HashSet::new();
+
+        // Erro transitório em AgentsLoad (None) mantém lista e modal.
+        apply_agent_approvals(&mut approvals, &mut dialog, &decided, None);
+        assert_eq!(approvals.len(), 1);
+        assert_eq!(approvals[0].id, "b");
+        assert_eq!(dialog.as_deref(), Some("b"));
+
+        // Snapshot atrasado com A (já decidida) não ressuscita A nem troca o modal.
+        decided.insert("a".to_string());
+        apply_agent_approvals(
+            &mut approvals,
+            &mut dialog,
+            &decided,
+            Some(vec![
+                test_approval("a", RiskClass::Destructive),
+                test_approval("b", RiskClass::Destructive),
+            ]),
+        );
+        assert_eq!(
+            approvals.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
+            vec!["b"]
+        );
+        assert_eq!(dialog.as_deref(), Some("b"));
+
+        // Depois de B decidida, snapshot antigo não reabre o modal destrutivo.
+        decided.insert("b".to_string());
+        apply_approvals_snapshot(
+            &mut approvals,
+            &mut dialog,
+            &decided,
+            vec![
+                test_approval("a", RiskClass::Destructive),
+                test_approval("b", RiskClass::Destructive),
+            ],
+        );
+        assert!(approvals.is_empty());
+        assert!(dialog.is_none());
     }
 
     #[test]

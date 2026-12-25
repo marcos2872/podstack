@@ -90,10 +90,11 @@ aplicados no `AppModel` com `cx.notify()`.
   vez, sem duplicar na tela Agentes) e ao reconectar/abrir, para abrir o
   diálogo/cartão de aprovação e atualizar badge/sidebar/status em qualquer tela.
   `Home` também consulta `system.status` no poll. Ao perceber retorno do daemon
-  (`Containers` com status `Offline`), a UI não fica em `Unknown`: pede
-  `system.status` e revalida todas as listas/settings/agentes/auditoria
-  (`recovery_commands`), limpando listas/aprovações stale no estado offline;
-  o `System` Ack define `Online` com versão/política reais e limpa o erro.
+  (`Containers` com status ainda `Offline`), a UI pede apenas `system.status`
+  (não reenvia `ContainersList`, evitando loop com engine lento); o `System` Ack
+  define `Online` e então revalida todas as listas/settings/agentes/auditoria
+  (`recovery_commands`), limpando listas/aprovações stale no estado offline e
+  limpando o erro.
 - **Métodos usados**: `system.status`, `containers.list|inspect|start|stop|
   restart|pause|unpause|remove|create|logs.subscribe|stats.subscribe|
   files.list`, `images.list|pull|remove|prune`, `volumes.list|create|remove|
@@ -123,7 +124,13 @@ aplicados no `AppModel` com `cx.notify()`.
   usuário está digitando/busca ativa usam cartões persistentes no canto
   inferior direito (máx. 2 + "Mais N em Agentes"), sem roubar foco. Decisão
   não é otimista: remove o pedido só após `ApprovalDecided`; erro mantém o
-  pedido. Timeout envia `deny` uma única vez por pedido; o daemon também expira.
+  pedido. Erro transitório em `agent.approvals.list` preserva a lista e o modal
+  já carregados (não emite snapshot vazio); IDs decididos ficam num set local
+  que filtra snapshots atrasados para não ressuscitar pedidos nem reabrir o
+  modal. ACK de `settings.set` usa o valor exato confirmado pelo daemon (não o
+  pendente mais recente) para decidir negar aprovações quando `agent.policy`
+  confirma `read-only`; `ActionError` de `settings.set` descarta o pendente.
+  Timeout envia `deny` uma única vez por pedido; o daemon também expira.
 - **Terminal externo (D5)**: `OpenTerminal` executa `xdg-terminal-exec` se
   disponível, senão `$TERMINAL` (com `-e`/`--` conforme emulador), senão
   `xterm -e`; para containers roda `podstack container exec -it <id>` (binário
@@ -220,8 +227,10 @@ aplicados no `AppModel` com `cx.notify()`.
   validação inline com erro no campo + banner "Verifique o formulário" e foco
   no primeiro campo inválido.
   O campo Comando do formulário Novo container usa split shell-like puro
-  (`shell_split`: aspas simples/duplas e escapes, sem invocar shell); aspas ou
-  escape sem fechamento viram erro inline no campo (`CommandInvalid`).
+  (`shell_split`: aspas simples/duplas e escapes, sem invocar shell; em aspas
+  duplas `\` só escapa `"`, `\`, `$`, `` ` `` e newline, preservando `\` nos
+  demais casos); aspas ou escape sem fechamento viram erro inline no campo
+  (`CommandInvalid`).
 - Confirmação destrutiva: título com verbo+objeto, corpo com consequência,
   Cancelar à esquerda (foco inicial), botão destrutivo `danger.fill` com
   verbo+contagem; frase apenas para `LIBERAR TUDO`/`remover tudo`.
