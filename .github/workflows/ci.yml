@@ -15,149 +15,59 @@ concurrency:
 
 jobs:
   ci:
-    name: ci
-    runs-on: ubuntu-latest
-    container: fedora:44
+    name: Rust + GPUI
+    runs-on: ubuntu-24.04
+    env:
+      CARGO_BUILD_JOBS: "2"
+      CARGO_PROFILE_DEV_DEBUG: "0"
 
     steps:
-      - name: Instalar git (necessário para o checkout)
-        run: dnf install -y git
-
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Site (gerador)
-        run: python3 scripts/web_build.py --check
-
-      - name: Dependências
-        run: |
-          dnf install -y cmake ninja-build gcc-c++ gcovr clang-tools-extra \
-            appstream openssl-devel dbus-daemon \
-            qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtwayland-devel \
-            qt6-qt5compat-devel kf6-kstatusnotifieritem-devel \
-            qtermwidget-devel libarchive-devel libcurl-devel sqlite-devel \
-            libxcrypt-devel openssh-clients
-
-      - name: Configurar (coverage)
-        run: cmake --preset coverage
-
-      - name: Compilar
-        run: cmake --build --preset coverage
-
-      - name: AppStream (validação)
-        run: appstreamcli validate --no-net packaging/dev.podstack.PodStack.metainfo.xml
-
-      - name: clang-format (linhas alteradas)
-        run: |
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          scripts/check-format.sh origin/main
-
-      - name: clang-tidy (fontes alterados)
-        run: scripts/check-tidy.sh origin/main
-
-      - name: Fronteiras dos módulos QML
-        run: scripts/check-qml-boundaries.sh
-
-      - name: Contrato da doc RPC
-        run: scripts/check-api-doc.py
-
-      # Informativo por enquanto: o design system ainda tem avisos de
-      # "unqualified access" herdados do QML antigo. Vira bloqueante quando
-      # a migração terminar.
-      - name: qmllint (design system e telas)
-        continue-on-error: true
-        run: |
-          qmllint --version
-          qmllint $(find src/gui -name '*.qml')
-
-      # Runtime: carrega todas as páginas e falha em warning de QML. Cobre o
-      # que o qmllint não vê (context property `backend`).
-      - name: Smoke de QML
-        run: scripts/qml-smoke.sh build/coverage/podstack-gui
-
-      - name: Testes
-        run: dbus-run-session -- ctest --preset coverage --output-on-failure
-
-      # O .gcda do podstackd é sobrescrito pelo último teste que o inicia.
-      # Rodar o rpc por último preserva a cobertura mais ampla do Daemon.
-      - name: Testes (rpc para cobertura do daemon)
-        run: dbus-run-session -- ctest --preset coverage -R rpc --output-on-failure
-
-      - name: Cobertura (relatório)
-        run: |
-          set -o pipefail
-          mkdir -p coverage
-          gcovr -r . --filter 'src/' --gcov-ignore-parse-errors \
-            --merge-mode-functions=separate \
-            --xml coverage.xml \
-            --html-details coverage/index.html \
-            --txt-metric line --print-summary | tee coverage-summary.txt
-          cat coverage-summary.txt >> "$GITHUB_STEP_SUMMARY"
-
-      # Gate bloqueante na meta de 80% sobre src/.
-      - name: Cobertura (gate bloqueante)
-        run: |
-          set -o pipefail
-          gcovr -r . --filter 'src/' --gcov-ignore-parse-errors \
-            --merge-mode-functions=separate --fail-under-line 80 \
-            --txt-metric line --print-summary | tee coverage-gate.txt
-          cat coverage-gate.txt >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload cobertura
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: coverage
-          path: |
-            coverage.xml
-            coverage/
-            coverage-summary.txt
-            coverage-gate.txt
-          if-no-files-found: warn
-
-  ubuntu-24-04:
-    name: Ubuntu 24.04 (Qt 6.4)
-    runs-on: ubuntu-latest
-    container: ubuntu:24.04
-
-    steps:
-      - name: Instalar git (necessário para o checkout)
-        run: |
-          apt-get update
-          DEBIAN_FRONTEND=noninteractive apt-get install -y git ca-certificates
-
       - uses: actions/checkout@v4
 
-      - name: Dependências
+      - name: Toolchain (stable + rustfmt/clippy)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Dependências de sistema (GPUI/Wayland/X11/xkbcommon/Vulkan/fontconfig)
         run: |
-          apt-get update
-          DEBIAN_FRONTEND=noninteractive apt-get install -y \
-            cmake ninja-build g++ pkg-config \
-            qt6-base-dev qt6-declarative-dev qt6-wayland-dev qt6-5compat-dev \
-            qt6-svg-dev qt6-tools-dev qt6-tools-dev-tools \
-            libarchive-dev libcurl4-openssl-dev libcrypt-dev libsqlite3-dev libssl-dev \
-            qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-layouts \
-            qml6-module-qtquick-templates qml6-module-qtquick-window \
-            qml6-module-qtqml qml6-module-qtqml-models \
-            qml6-module-qtqml-workerscript qml6-module-qtquick-dialogs \
-            qml6-module-qt5compat-graphicaleffects \
-            libqt6sql6-sqlite qt6-wayland dbus-daemon
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libwayland-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libxcb1-dev \
+            libxcb-xkb-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libx11-dev \
+            libfontconfig1-dev \
+            libfreetype-dev \
+            libvulkan-dev \
+            libasound2-dev
 
-      - name: Configurar (Qt 6.4 + qtermwidget vendorizado)
-        run: |
-          cmake -S . -B build/ubuntu -G Ninja \
-            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-            -DCMAKE_INSTALL_PREFIX=/usr \
-            -DPODSTACK_USE_VENDORED_QTERMWIDGET=ON
+      - name: Formatação
+        run: cargo fmt --all -- --check
 
-      - name: Compilar
-        run: cmake --build build/ubuntu -j"$(nproc)"
+      - name: Check (non-GUI)
+        run: cargo check --workspace --exclude podstack-gui --all-targets
 
-      - name: Instalar dados de runtime para os testes
-        run: cmake --install build/ubuntu --prefix /usr --component Runtime
+      - name: Testes (non-GUI)
+        run: cargo test --workspace --exclude podstack-gui -- --test-threads=2
 
-      - name: Testes
-        env:
-          QT_QPA_PLATFORM: offscreen
-        run: dbus-run-session -- ctest --test-dir build/ubuntu --output-on-failure
+      - name: Clippy (non-GUI)
+        run: cargo clippy --workspace --exclude podstack-gui --all-targets -- -D warnings
+
+      - name: Check (GUI)
+        run: cargo check -p podstack-gui --all-targets
+
+      - name: Testes unitários (GUI)
+        run: cargo test -p podstack-gui --lib
+
+      - name: Clippy (GUI)
+        run: cargo clippy -p podstack-gui --all-targets -- -D warnings

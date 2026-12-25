@@ -1,319 +1,145 @@
-# AGENTS.md — PodStack
+# AGENTS.md — PodStack (Rust + GPUI)
 
-> Instruções para agentes de IA e desenvolvedores que vão **iniciar, retomar ou contribuir** no PodStack. Leia este arquivo antes de qualquer alteração.
-
----
-
-## 1. O que é o projeto
-
-**PodStack** é uma alternativa Linux ao OrbStack: um app desktop em **Qt 6/QML + C++20** para gerenciar containers, imagens, volumes, redes, Compose, máquinas Linux (QEMU/KVM), Kubernetes e domínios locais sobre o **Podman Engine nativo**.
-
-Arquitetura: `podstack-gui` + `podstack` (CLI) ↔ **JSON-RPC sobre Unix socket** ↔ `podstackd` (daemon de usuário) ↔ **Libpod REST** (`podman.socket`); QEMU/KVM para machines; Caddy para HTTPS; k3s para Kubernetes.
-
-**Licença:** GPL-3.0-or-later (ver [`LICENSE`](LICENSE) e [`NOTICE`](NOTICE)).
-
-**Status atual:** containers, imagens, volumes, redes, pods, Compose, builds, machines QEMU/KVM (ciclo de vida, SSH/arquivos, virtiofs, export/import, clone/rename/default, CPU/memória/disco, port forwarding, SSH agent, modo isolado, console serial e snapshots), Kubernetes (k3s em VM dedicada), proxy `*.localhost` (HTTP), bandeja SNI, settings, updates assinados, onboarding/setup e logging de debug estão implementados. Domínios `*.podstack.local` e HTTPS automático estão **planejados** (helper pronto, RPC de domínios pendente — ver `docs/engineering/api-rpc.md` §4.9). **27 testes** CTest, cobertura **~80%** com gate bloqueante de **80%**. Histórico em [`CHANGELOG.md`](CHANGELOG.md).
+> Leia este arquivo antes de alterar o repositório. Ele descreve o PodStack atual e as regras para agentes e desenvolvedores.
 
 ---
 
-## 2. Antes de agir
+## 1. O que é
 
-A documentação de engenharia descreve o contrato atual; os ADRs registram o porquê das decisões. Para a área que você vai mexer, leia o documento correspondente:
+**PodStack** é o app desktop Linux em **Rust + GPUI** para gerenciar containers (Podman/Libpod), imagens, volumes, redes, pods, Compose e builds, além de máquinas virtuais Linux (QEMU/KVM), com uma camada agêntica completa: CLI agent-first, servidor **MCP stdio** e skill instalável no cliente do agente.
+
+Arquitetura: `podstack-gui` e o binário `podstack` (CLI/MCP/agent) conversam por **JSON-RPC NDJSON sobre Unix socket** com `podstackd`; o daemon fala com o `podman.socket` via **Libpod REST** (sem TCP) e controla VMs com QEMU/KVM (QMP, `qemu-img`, SSH, cloud-init).
+
+**Status:** V1 implementado — engine, machines, daemon, CLI (162 comandos), MCP (69 tools), skill/agent installer, GUI GPUI (Wayland/X11) e validação hermenêutica/visual com fakes e harness. Fora do escopo (D3): helper root/polkit, Kubernetes, domínios/HTTPS/CA, instalação de pacotes e updates assinados. Sem RPM/DEB neste recorte; terminal externo (D5). Podman/QEMU reais, runtime X11/llvmpipe/IME/leitor de tela e operações longas seguem validação manual (ver `docs/port/15-validation.md` e `docs/port/16-visual-validation.md`).
+
+**Licença:** GPL-3.0-or-later (`LICENSE`/`NOTICE`).
+
+---
+
+## 2. Estrutura e documentação
+
+```
+crates/
+  podstack-protocol/  contrato JSON-RPC NDJSON, erros PODSTACK_*, framing, RpcService/RpcClient
+  podstack-core/      paths XDG, redaction, auditoria hash-chain, política, settings, operações, catálogo
+  podstack-podman/    engine Podman/Libpod (containers, imagens, volumes, redes, pods, Compose, builds)
+  podstack-machines/  VMs QEMU/KVM (cloud-init, QMP, SSH/SCP, portas, snapshots, clone, export/import, virtiofs, isolado)
+  podstack-daemon/    binário podstackd: control.sock/agent.sock, política/aprovação/auditoria, operações
+  podstack-cli/       CLI agent-first: catálogo, parser, flags globais, envelopes JSON/JSONL, exit codes
+  podstack-mcp/       servidor MCP stdio: 69 tools, validação de schema, tool → argv da CLI
+  podstack-agent/     agent install/uninstall/status/doctor/print-config (5 clientes)
+  podstack/           binário único: CLI, `mcp serve`, `agent ...`
+  podstack-gui/       app GPUI 0.3 (Wayland/X11), fora de default-members
+docs/
+  README.md           índice curto da documentação
+  port/               estudo, decisões D1–D19b, contrato implementado, validação, audits/ e reviews/
+assets/               marca aprovada (cápsula/camadas), ícones SVG, fontes Inter, PNGs/favicons
+Makefile              alvos de desenvolvimento com limites de hardware
+Cargo.toml/Cargo.lock workspace (Cargo.lock é versionado)
+```
+
+Documentos de referência (edite o existente; não crie documentos paralelos):
 
 | Área | Documento |
 |---|---|
-| Componentes, fluxos, concorrência | [`docs/engineering/architecture.md`](docs/engineering/architecture.md) |
-| Contrato JSON-RPC | [`docs/engineering/api-rpc.md`](docs/engineering/api-rpc.md) |
-| Telas, componentes, atalhos | [`docs/engineering/ui-map.md`](docs/engineering/ui-map.md) |
-| Settings | [`docs/engineering/settings.md`](docs/engineering/settings.md) |
-| Segurança e helper | [`docs/engineering/security.md`](docs/engineering/security.md) |
-| Persistência | [`docs/engineering/data-model.md`](docs/engineering/data-model.md) |
-| CLI e paridade | [`docs/engineering/cli-parity.md`](docs/engineering/cli-parity.md) |
-| Empacotamento | [`docs/engineering/packaging.md`](docs/engineering/packaging.md) |
-| Marca | [`docs/engineering/branding.md`](docs/engineering/branding.md) |
-| Site público | [`docs/engineering/web.md`](docs/engineering/web.md) |
+| Índice do porte, decisões D1–D19b | `docs/port/README.md` |
+| Workspace, crates e interfaces congeladas | `docs/port/09-workspace.md` |
+| Design system, tokens, telas e acessibilidade | `docs/port/05-design-system.md` |
+| Engine (contrato RPC, erros, limitações) | `docs/port/10-engine.md` |
+| Máquinas QEMU/KVM (contrato RPC, jobs, limitações) | `docs/port/11-machines.md` |
+| CLI (gramática, flags, saída, exit codes, contextos) | `docs/port/12-cli.md` |
+| Camada agêntica (MCP, política, aprovação, auditoria, skill) | `docs/port/08-agentic-mcp-skill.md` e `docs/port/13-agentic.md` |
+| GUI GPUI (módulos, tema, backend, telas, i18n) | `docs/port/14-gui.md` |
+| Validação funcional/visual e auditorias | `docs/port/15-validation.md`, `docs/port/16-visual-validation.md`, `docs/port/audits/`, `docs/port/reviews/` |
 
-ADRs por área:
-
-- Containers/Podman: [`docs/adr/0002-libpod-libcurl.md`](docs/adr/0002-libpod-libcurl.md)
-- Machines: [`docs/adr/0003-machines-qemu-kvm.md`](docs/adr/0003-machines-qemu-kvm.md)
-- Domínios/HTTPS: [`docs/adr/0004-domains-localhost-helper.md`](docs/adr/0004-domains-localhost-helper.md)
-- Compose: [`docs/adr/0007-compose-provider.md`](docs/adr/0007-compose-provider.md)
-- Empacotamento: [`docs/adr/0006-rpm-first.md`](docs/adr/0006-rpm-first.md)
+Os documentos `docs/port/01`–`08` e parte dos relatórios/validações são estudo histórico e podem citar o app legado; não os reescreva para “limpar” o histórico.
 
 ---
 
-## 3. Regras inegociáveis
+## 3. Build, testes e verificação
 
-1. **Contrato documentado.** Mudança de comportamento, RPC, settings, CLI ou UI atualiza o documento de engenharia correspondente **no mesmo PR**. Sem requisito claro, abra/consulte a issue antes de implementar.
-2. **Clean-room.** Proibido copiar código, assets, ícones, sons, textos longos ou layout pixel-a-pixel do OrbStack. Use apenas comportamento documentado publicamente. "OrbStack" é marca registrada; o produto é **PodStack**.
-3. **Podman é o engine.** Não reimplemente runtime, rede ou storage. Containers rodam nativos; VM só para machines e K8s.
-4. **Rootless por padrão.** Rootful é opt-in explícito, com aviso. Nada de setuid no app.
-5. **Menor privilégio.** Helper só com API declarativa allowlisted; socket `0600` + `SO_PEERCRED`; nunca TCP.
-6. **Sem segredos em log.** Redaction obrigatória; nunca logar tokens, senhas, chaves ou `Authorization`.
-7. **Nada de trabalho pesado na UI.** Streams/jobs em worker threads; UI nunca bloqueia > 16 ms.
-8. **Toda mudança de comportamento atualiza a doc afetada** (architecture/api-rpc/settings/ui-map/cli-parity/ADR).
-9. **Toda mudança termina com evidência** de teste/lint.
-10. **Sem escopo extra.** Não refatore, renomeie ou "melhore" o que a mudança não pediu.
-
----
-
-## 4. Estrutura do repositório
-
-```
-.
-├── README.md                 # visão geral e índice
-├── AGENTS.md                 # este arquivo
-├── LICENSE                   # GPL-3.0-or-later
-├── NOTICE                    # aviso de copyright/licença
-├── CHANGELOG.md              # histórico de versões
-├── assets/                   # marca aprovada (cápsula + camadas)
-│   ├── podstack-logo.svg
-│   ├── podstack-capsule.svg
-│   ├── podstack-layers.svg
-│   ├── podstack-capsule-small.svg
-│   ├── podstack-icon.svg
-│   ├── podstack_logo_concepts.svg
-│   ├── favicon.ico
-│   ├── favicon-32.png
-│   ├── og-image.svg
-│   ├── og-image.png
-│   ├── png/
-│   └── logo.md
-├── docs/                     # engenharia, ADRs e documentação de usuário
-│   ├── README.md             # índice e convenções
-│   ├── engineering/          # referência técnica
-│   │   ├── architecture.md
-│   │   ├── data-model.md
-│   │   ├── api-rpc.md
-│   │   ├── ui-map.md
-│   │   ├── security.md
-│   │   ├── settings.md
-│   │   ├── cli-parity.md
-│   │   ├── packaging.md
-│   │   ├── web.md
-│   │   └── branding.md
-│   ├── adr/
-│   └── user/
-├── CMakeLists.txt
-├── CMakePresets.json
-├── src/                      # core, podman, daemon, cli, gui
-│   ├── core/
-│   ├── podman/
-│   ├── daemon/
-│   ├── cli/
-│   └── gui/
-├── tests/
-├── packaging/
-├── scripts/
-└── .github/workflows/
-```
-
----
-
-## 5. Fluxo de trabalho
-
-1. **Contexto**: leia a issue (ou abra uma) e o documento de engenharia/ADR da área.
-2. **Planeje** em voz alta (ou com `planner`): arquivos, abordagem, testes, riscos.
-3. **Branch**: trabalhe fora de `main` (ela é protegida); um assunto por branch.
-4. **Implemente** o menor incremento que resolve o problema.
-5. **Teste**: unitário + integração quando aplicável; rode `clang-format`/`clang-tidy`/`qmllint`.
-6. **Atualize a doc** se o comportamento/contrato mudou.
-7. **Registre evidência**: comando, resultado, cobertura, screenshot/log.
-8. **PR** descreve o problema, a solução, os testes executados e os riscos.
-
-**Nunca:**
-
-- Começar pelo polimento visual antes do comportamento.
-- Adicionar dependência sem justificar e documentar em `docs/engineering/packaging.md`.
-- Alterar contrato RPC sem versionar e atualizar `api-rpc.md`.
-- Alterar settings sem atualizar `settings.md` e os defaults.
-
----
-
-## 6. Build e testes
-
-Ambiente de referência: **Fedora 43/44** (Podman ≥ 5.8, Qt ≥ 6.10) e **Ubuntu 24.04+**
-(Podman ≥ 4.9, Qt ≥ 6.4; o DEB usa o qtermwidget 2.0.0 vendorizado), `/dev/kvm` para machines.
+Ambiente de referência: Linux com glibc, Rust/Cargo stable, Podman rootless com `podman.socket`; QEMU/OVMF/SSH/virtiofsd opcionais para machines. Máquinas de dev com **4 cores / ~11 GiB**: todo build deve ser econômico.
 
 ```bash
-# dependências
-sudo dnf install cmake ninja-build gcc-c++ \
-  qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtwayland-devel \
-  qt6-qt5compat-devel kf6-kstatusnotifieritem-devel \
-  qtermwidget-devel libarchive-devel libcurl-devel libxcrypt-devel sqlite-devel \
-  openssl-devel docker-compose openssh-clients
+export CARGO_BUILD_JOBS=2 CARGO_PROFILE_DEV_DEBUG=0
+export CARGO_TARGET_DIR="$PWD/target"
 
-# build
-cmake --preset dev
-cmake --build --preset dev
-
-# testes
-ctest --preset dev
-
-# daemon + GUI (incremental; use PODSTACK_SKIP_BUILD=1 para não recompilar)
-./scripts/dev.sh
-PODSTACK_SKIP_BUILD=1 ./scripts/dev.sh
+make help                 # alvos e variáveis
+make build-core           # podstackd + podstack (sem GUI)
+make build                # inclui podstack-gui (pesado)
+make run                  # sobe/reusa podstackd e abre a GUI
+make cli ARGS='system status --json'
+make test                 # cargo test --workspace --exclude podstack-gui -- --test-threads=2
+make test-gui             # cargo test -p podstack-gui --lib
+make check                # cargo fmt --all -- --check + check + clippy (non-GUI)
+make check-gui            # cargo check -p podstack-gui
+make clean                # cargo clean (respeita CARGO_TARGET_DIR)
 ```
 
-`PODSTACK_CONTROL_SOCKET` permite usar um socket de dev isolado do daemon do sistema.
+Comandos diretos equivalentes (use `timeout` em operações longas):
 
-**Verificação mínima por mudança:**
+```bash
+cargo fmt --all -- --check
+cargo check --workspace --exclude podstack-gui --all-targets
+cargo test --workspace --exclude podstack-gui -- --test-threads=2
+cargo clippy --workspace --exclude podstack-gui --all-targets -- -D warnings
+cargo check -p podstack-gui --all-targets
+cargo test -p podstack-gui --lib
+cargo clippy -p podstack-gui --all-targets -- -D warnings
+```
 
-- Build sem warnings novos.
-- `clang-format --dry-run --Werror` e `clang-tidy`.
-- Testes relevantes passando (unit + integração).
-- `qmllint` para QML.
-- `scripts/qml-smoke.sh` (carrega todas as páginas em offscreen e falha em warning de QML) quando mexer em QML.
-- Evidência anexada no relatório final.
-
----
-
-## 7. Convenções de código
-
-### C++
-
-- **C++20**, sem extensões proprietárias.
-- Todo arquivo fonte começa com `// SPDX-License-Identifier: GPL-3.0-or-later`.
-- RAII sempre; `std::unique_ptr`/`QObject` parent ownership; nada de `new` solto.
-- `Q_OBJECT` apenas onde necessário; sinais/slots tipados.
-- Erros: `PodstackError` com código estável; nada de exceções atravessando limites do Qt.
-- Threads: `QThreadPool`/`std::jthread`; nunca tocar QObject de outra thread sem `QueuedConnection`.
-- Logs: `qCDebug/qCInfo/qCWarning/qCError` com categoria (`podstack.podman`, `podstack.rpc`, ...).
-- Sem `using namespace` em headers; sem macros novas sem justificativa.
-
-### QML
-
-- QML só apresentação; lógica em C++ (models/controllers).
-- Componentes pequenos e reutilizáveis; tokens via `Theme.qml`.
-- `qmllint` limpo; sem `console.log` em produção.
-- Acessibilidade: `Accessible.name`/`description` em controles.
-- Strings com `qsTr()`; nada hardcoded.
-
-### CMake
-
-- Targets por módulo (`podstack_core`, `podstack_podman`, `podstack_daemon`, `podstack_gui`, `podstack_cli`).
-- `qt_add_qml_module` para QML; `QT_QML_GENERATE_QMLLS_INI` quando disponível.
-- Sem paths absolutos; `GNUInstallDirs`.
-
-### Nomenclatura
-
-- Classes `PascalCase`; métodos `camelCase`; membros `m_`; constantes `kPascalCase`.
-- Arquivos `.h`/`.cpp` com o mesmo nome da classe.
+Regras de build:
+- **Nunca** rode `cargo build --workspace` nem compile a GUI sem necessidade; `podstack-gui` fica fora de `default-members` e é membro separado.
+- Não commite `target/`, `target-mcp/`, `.env*` nem segredos.
+- Testes devem ser herméticos: use `tempfile` e isole `HOME`/`XDG_*`/`PODSTACK_*`; **nunca** toque `~/.config/podstack/contexts.json`/`config.json` reais (use `PODSTACK_CONTEXT_FILE` ou `XDG_CONFIG_HOME`/`XDG_STATE_HOME` temporários).
+- Verificação mínima por mudança: fmt + check + testes relevantes + clippy `-D warnings` (non-GUI e, se tocar GUI, GUI), sem warnings novos; smoke e2e quando tocar daemon/CLI/MCP/agent; evidência (comando + resultado) no relatório/PR.
 
 ---
 
-## 8. Convenções de documentação
+## 4. Convenções Rust
 
-- Decisão arquitetural → ADR em `docs/adr/` (contexto, decisão, alternativas, consequências).
-- Novo método RPC → `docs/engineering/api-rpc.md` + versão da API se incompatível.
-- Nova chave de setting → `docs/engineering/settings.md` (tipo/default/validação/restart) + schema.
-- Comando/flags de CLI → `docs/engineering/cli-parity.md` e `docs/user/cli.md`.
-- Tela/componente QML → `docs/engineering/ui-map.md`.
-- Mudança de marca → `docs/engineering/branding.md`.
-- Mudança no site → `docs/engineering/web.md` + `scripts/web_build.py --check`.
-
-**Não crie documentos paralelos**; edite o existente.
-
----
-
-## 9. Segurança
-
-- Socket do daemon: `$XDG_RUNTIME_DIR/podstack/control.sock`, dir `0700`, socket `0600`, `SO_PEERCRED`.
-- Helper: systemd system + polkit; métodos allowlisted (`BindPorts`, `InstallDnsZone`, `TrustCa`, ...); **nunca** `Exec`/shell.
-- Containers não recebem sockets do PodStack/Podman.
-- Paths de arquivo: canonicalizar, rejeitar `..`/symlink escape.
-- Segredos: `0600`/keyring; nunca em argv/log/config.
-- Updates: assinatura verificada antes de aplicar.
-- Antes de operação privilegiada: explicar o porquê e pedir consentimento.
-
-Detalhes em [`docs/engineering/security.md`](docs/engineering/security.md).
+- **SPDX:** todo arquivo `.rs` começa com `// SPDX-License-Identifier: GPL-3.0-or-later`.
+- Rust 2021, sem `unsafe` novo sem justificativa; RAII e `Result`; sem `unwrap()`/`expect()` em I/O, rede, daemon ou caminhos de produção (testes podem usar).
+- **Erros estáveis:** use `PODSTACK_*` (`podstack_protocol`/`podstack_core`) com `code`, `message`, `data.{detail,remediation,retryable,traceId}`; não vaze panic nem mensagem crua do engine. Exit codes do CLI em `docs/port/12-cli.md`.
+- **Segredos e redaction:** nunca logar/retornar tokens, senhas, `Authorization`, PEM ou userinfo de URL; use `podstack_core::redact_*` nas saídas/logs. Token de agente só em arquivo `0600` (`token_dir` `0700`), nunca inline em config/argv/log.
+- **Sockets e RPC:** `control.sock` e `agent.sock` em dir `0700`, arquivo `0600`, `SO_PEERCRED` mesmo UID, sem TCP. O `agent.sock` exige `agent.hello` com token válido; aplica política → aprovação → auditoria. O `control.sock` é humano e não aplica política de agente.
+- **Política e auditoria:** autoridade no daemon/core (`policy::evaluate`); classe 4 e métodos fora do catálogo são sempre negados no `agent.sock`; `agent.allowedLocalPaths` valida caminhos canônicos (rejeita `..`/symlink escape) em mounts/arquivos/exports/Compose/contextos; toda chamada autenticada gera auditoria JSONL `0600` hash-chain redigida (sem saída bruta). Retenção `agent.audit.retentionDays` (7–90).
+- **Settings:** `config.json` `0600` com validação de tipo/faixa/enum no core; defaults e schema são a fonte de verdade. Não adicione chave sem schema, default e doc.
+- **UI GPUI:** a UI só apresenta; regra de negócio fica no daemon/backend/core. Nada de trabalho pesado na thread da UI (RPC em ator/tokio próprio; a UI nunca bloqueia). Tokens de design (cores, spacing, raios, tipografia, durações) **só** em `crates/podstack-gui/src/theme/` — nenhum hex literal/px mágico fora de `theme/`.
+- **i18n:** `rust-i18n` com `locales/pt-BR.json` como fonte e `locales/en-US.json` com paridade de chaves; strings visíveis via `t!`, sem literais hardcoded em telas; nunca `to_uppercase()` em texto traduzido.
+- **Acessibilidade e teclado:** `role`/`aria_*`/AccessKit, foco visível, alvos mínimos, `Esc`/`Enter` coerentes, confirmação destrutiva com foco inicial seguro; atalhos globais não roubam campos de texto.
+- **Testes:** cubra lógica arriscada (parser, redaction, política/aprovação/auditoria, validações de path/porta, rollback, truncamento UTF-8, schemas MCP, tokens/permissões) com testes herméticos; testes de GUI são puros (`--lib`, sem abrir janela).
+- **Nomenclatura:** tipos `PascalCase`; funções/variáveis `snake_case`; constantes `SCREAMING_SNAKE_CASE`; módulos/arquivos descritivos. Siga o estilo do crate vizinho.
+- **Contrato e documentação:** mudança de RPC, settings, CLI, MCP/skill, política, auditoria ou GUI atualiza o documento correspondente em `docs/port/` no mesmo PR; interfaces congeladas (`09-workspace.md`) só mudam com coordenação e atualização de todos os consumidores/testes.
 
 ---
 
-## 10. Marca e assets
+## 5. Regras inegociáveis
 
-- **Direção aprovada:** **cápsula** (símbolo principal) + **camadas** (símbolo secundário). O **monograma P não foi aprovado** — não usar.
-- Usar os arquivos em [`assets/`](assets) e as regras em [`docs/engineering/branding.md`](docs/engineering/branding.md):
-  - `podstack-capsule.svg` — símbolo principal
-  - `podstack-layers.svg` — símbolo secundário
-  - `podstack-capsule-small.svg` — 16–24 px (favicon)
-  - `podstack-capsule-tray.svg` — 16–64 px (bandeja)
-  - `podstack-icon.svg` — ícone do app
-  - `podstack-logo.svg` — lockup (cápsula + wordmark)
-  - `png/podstack-icon-*.png` — ícones 16–512 para `hicolor`
-  - `png/tray/*` — bandeja 16/22/24/32/48/64
-  - `favicon.ico` / `favicon-32.png` — favicon
-  - `og-image.png` — Open Graph 1200×630
-- Paleta: índigo `#3730A3`, acento `#6366F1`, ciano `#22D3EE`.
-- **Proibido** usar esferas/órbitas, baleia do Docker, roxo do Podman, monograma P ou qualquer asset do OrbStack.
-- Alterações de marca exigem aprovação de Produto + Design e atualização de `docs/engineering/branding.md`.
+1. **Clean-room.** Proibido copiar código, assets, ícones, textos longos ou layout do OrbStack/Docker Desktop/Podman; marca aprovada = cápsula (principal) + camadas (secundário) em `assets/`. Monograma P, esferas/órbitas, baleia e roxo do Podman são proibidos.
+2. **Podman é o engine.** Não reimplemente runtime/rede/storage; containers falam com o Libpod REST via `podman.socket`. Docker é apenas detecção/coexistência (D2).
+3. **Rootless por padrão.** Rootful é opt-in explícito (`agent.allowRootful` default `false`); app 100% sem privilégio, sem helper/polkit (D8).
+4. **Menor privilégio e consentimento.** Ações destrutivas/alto risco exigem aprovação no app (mesmo em `trusted`); sem GUI = nega; aprovação vinculada a `(client, capability, hash(args))`; não há tool para apagar auditoria.
+5. **Sem segredos em log.** Redaction obrigatória; tokens em `0600`; nunca imprimir/retornar segredo em erro, saída ou auditoria.
+6. **Escopo.** Não refatore/renomeie/melhore o que a mudança não pediu; sem dependência nova sem justificativa e atualização da doc.
+7. **Licença.** GPL-3.0-or-later; dependências/assets precisam ser compatíveis (ver `NOTICE`).
 
 ---
 
-## 11. Git e commits
+## 6. Git, commits e PR
 
-- **Conventional Commits** em português: `feat:`, `fix:`, `docs:`, `refactor:`, `test:`, `build:`, `chore:`.
-- Um commit por mudança lógica; mensagem explica o **porquê**.
-- Nunca commitar `.env`, segredos, chaves ou o DMG analisado.
-- Nunca `git push --force` em branch compartilhada.
-- `main` é protegida: tudo entra por PR com CI verde.
-- PR descreve problema, solução, testes executados e riscos.
+- **Conventional Commits em português:** `feat:`, `fix:`, `docs:`, `refactor:`, `test:`, `build:`, `chore:`. Um commit por mudança lógica; a mensagem explica o **porquê**.
+- Trabalhe fora de `main` (protegida), um assunto por branch/PR. Nunca `git push --force` em branch compartilhada.
+- Nunca commite `.env*`, segredos, chaves, `target/`, `target-mcp/` ou artefatos locais.
+- O PR descreve problema, solução, testes executados (com evidência) e riscos/limitações.
 
 ---
 
-## 12. Decisões ratificadas
+## 7. Definição de pronto (DoD)
 
-| ID | Decisão | Onde |
-|---|---|---|
-| Q1 | Licença **GPL-3.0-or-later**; terminal **QTermWidget** (GPL-2.0-or-later, compatível) | [`ADR-0005`](docs/adr/0005-terminal-backend.md) |
-| Q2 | k3s em VM dedicada; kind fora do v1 | [`ADR-0003`](docs/adr/0003-machines-qemu-kvm.md), [architecture](docs/engineering/architecture.md) |
-| Q3 | Flatpak não no v1; reavaliar sob demanda | [`packaging.md`](docs/engineering/packaging.md) |
-| Q4 | rootful suportado como opt-in explícito | [`security.md`](docs/engineering/security.md), [`settings.md`](docs/engineering/settings.md) |
-| Q5 | `*.podstack.local` via helper; `*.localhost` é o padrão | [`ADR-0004`](docs/adr/0004-domains-localhost-helper.md) |
-| Q6 | telemetria opt-in por categoria, off por padrão | [`settings.md`](docs/engineering/settings.md) |
-| Q7 | pt-BR e en-US, extensível depois | [`ui-map.md`](docs/engineering/ui-map.md) |
-| Q8 | Docker e Podman coexistem; remoção do Docker é opt-in | [`ADR-0008`](docs/adr/0008-docker-coexistence-setup.md) |
-| Q9 | onboarding/setup em 7 etapas, não destrutivo, via helper allowlisted | [`ADR-0008`](docs/adr/0008-docker-coexistence-setup.md), [`ui-map.md`](docs/engineering/ui-map.md) |
-| Q10 | Pods do Podman no grupo Engine; Kubernetes só para k3s | [`ui-map.md`](docs/engineering/ui-map.md) |
-
-**Decisões acima ratificadas em 2026-11-08.** Novas decisões: registre um ADR e peça confirmação.
-
----
-
-## 13. Definição de pronto (DoD)
-
-Uma mudança só está concluída quando:
-
-- [ ] O problema/requisito da issue está resolvido e verificado.
-- [ ] Código compila sem warnings novos; formatação/lint aplicados.
-- [ ] Teste automatizado cobre o comportamento (ou justificativa explícita).
-- [ ] Documentação afetada atualizada.
-- [ ] Nenhum segredo em log; permissões corretas.
+- [ ] Requisito resolvido e verificado no fluxo afetado.
+- [ ] `cargo fmt --all -- --check`, `cargo check`, testes relevantes e `clippy -- -D warnings` verdes (non-GUI e, se GUI, GUI).
+- [ ] Teste automatizado cobre o comportamento novo/arriscado (ou justificativa explícita).
+- [ ] Documento afetado em `docs/port/` atualizado quando o contrato/comportamento mudou.
+- [ ] Nenhum segredo em log/config/saída; permissões `0600`/`0700` preservadas; testes não tocam HOME/XDG reais.
 - [ ] Evidência (comando + resultado) registrada no PR.
-
----
-
-## 14. Índice completo da documentação
-
-**Índice:** [`docs/README.md`](docs/README.md)
-
-**Engenharia:** [`architecture.md`](docs/engineering/architecture.md) · [`data-model.md`](docs/engineering/data-model.md) · [`api-rpc.md`](docs/engineering/api-rpc.md) · [`ui-map.md`](docs/engineering/ui-map.md) · [`branding.md`](docs/engineering/branding.md) · [`cli-parity.md`](docs/engineering/cli-parity.md) · [`settings.md`](docs/engineering/settings.md) · [`security.md`](docs/engineering/security.md) · [`packaging.md`](docs/engineering/packaging.md) · [`web.md`](docs/engineering/web.md)
-
-**Usuário:** [`user/README.md`](docs/user/README.md) · [`install.md`](docs/user/install.md) · [`quickstart.md`](docs/user/quickstart.md) · [`cli.md`](docs/user/cli.md) · [`troubleshooting.md`](docs/user/troubleshooting.md)
-
-**ADRs:** [`0001`](docs/adr/0001-daemon-json-rpc.md) · [`0002`](docs/adr/0002-libpod-libcurl.md) · [`0003`](docs/adr/0003-machines-qemu-kvm.md) · [`0004`](docs/adr/0004-domains-localhost-helper.md) · [`0005`](docs/adr/0005-terminal-backend.md) · [`0006`](docs/adr/0006-rpm-first.md) · [`0007`](docs/adr/0007-compose-provider.md) · [`0008`](docs/adr/0008-docker-coexistence-setup.md) · [`0009`](docs/adr/0009-tray-sni-lifecycle.md) · [`0010`](docs/adr/0010-deb-ubuntu-qtermwidget-vendorizado.md) · [`0012`](docs/adr/0012-update-logging.md)
-
-**Assets:** [`podstack-logo.svg`](assets/podstack-logo.svg) · [`podstack-capsule.svg`](assets/podstack-capsule.svg) · [`podstack-layers.svg`](assets/podstack-layers.svg) · [`podstack-capsule-small.svg`](assets/podstack-capsule-small.svg) · [`podstack-icon.svg`](assets/podstack-icon.svg) · [`png/`](assets/png) · [`favicon.ico`](assets/favicon.ico) · [`og-image.png`](assets/og-image.png) · [`conceitos`](assets/podstack_logo_concepts.svg) · [`racional`](assets/logo.md)
-
----
-
-## 15. Primeiro comando
-
-Se você é um agente começando agora:
-
-1. Leia a issue (ou os documentos de engenharia da área) e este arquivo.
-2. Verifique se o ambiente tem as dependências da §6; se não, peça confirmação antes de instalar.
-3. Rode `cmake --preset dev && cmake --build --preset dev && ctest --preset dev` para confirmar a base verde.
-4. Implemente **apenas** o escopo pedido, com teste e evidência.
-5. Atualize a doc afetada e abra o PR.

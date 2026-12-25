@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "podstack-machines"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Máquinas virtuais QEMU/KVM do PodStack (QMP, cloud-init, SSH, snapshots, export/import)"
+
+[dependencies]
+podstack-core = { workspace = true }
+podstack-protocol = { workspace = true }
+chrono = { workspace = true }
+libc = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

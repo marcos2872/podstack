@@ -1,0 +1,60 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[workspace]
+resolver = "2"
+members = [
+    "crates/podstack-protocol",
+    "crates/podstack-core",
+    "crates/podstack-podman",
+    "crates/podstack-machines",
+    "crates/podstack-daemon",
+    "crates/podstack-cli",
+    "crates/podstack-mcp",
+    "crates/podstack-agent",
+    "crates/podstack",
+    "crates/podstack-gui",
+]
+# A GUI (gpui/gpui-component) é pesada e compila separadamente; não entra no
+# conjunto padrão para não estourar máquinas com pouca RAM/CPU.
+default-members = [
+    "crates/podstack-protocol",
+    "crates/podstack-core",
+    "crates/podstack-podman",
+    "crates/podstack-machines",
+    "crates/podstack-daemon",
+    "crates/podstack-cli",
+    "crates/podstack-mcp",
+    "crates/podstack-agent",
+    "crates/podstack",
+]
+
+[workspace.package]
+version = "0.1.8"
+edition = "2021"
+license = "GPL-3.0-or-later"
+authors = ["Marcos Souza Brito"]
+repository = "https://github.com/marcos2872/podstack"
+
+[workspace.dependencies]
+anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
+clap = { version = "4", features = ["derive"] }
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "time", "fs", "signal", "io-std"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+
+podstack-protocol = { path = "crates/podstack-protocol" }
+podstack-core = { path = "crates/podstack-core" }
+podstack-podman = { path = "crates/podstack-podman" }
+podstack-machines = { path = "crates/podstack-machines" }
+podstack-cli = { path = "crates/podstack-cli" }
+podstack-mcp = { path = "crates/podstack-mcp" }
+podstack-agent = { path = "crates/podstack-agent" }
+
+[profile.dev]
+debug = 0

@@ -1,22 +1,6 @@
-# Build
-/build/
-build-*/
-cmake-build-*/
-CMakeFiles/
-CMakeCache.txt
-compile_commands.json
-*.o
-*.a
-*.so
-*.so.*
-*.moc
-moc_*.cpp
-qrc_*.cpp
-ui_*.h
-*.qmlc
-*.jsc
-.qmlcache/
-.qmlls.ini
+# Rust
+/target/
+/target-mcp/
 
 # IDE / OS
 .idea/
@@ -25,21 +9,17 @@ ui_*.h
 *~
 .DS_Store
 
-# Local
+# Local / segredos
 opencode.jsonc
 .env
 .env.*
 
-# Coverage
+# Skill vendorizada sem licença (ver .agents/skills/SOURCES.md): uso local, sem
+# redistribuição no repositório público.
+.agents/skills/web-design-guidelines/
+
+# Cobertura
 /coverage/
 /coverage.xml
 /coverage-summary.txt
 /coverage-gate.txt
-
-# SELinux build artifacts
-packaging/selinux/*.pp
-packaging/selinux/tmp/
-
-# Skill vendorizada sem licença (ver .agents/skills/SOURCES.md): uso local, sem
-# redistribuição no repositório público.
-.agents/skills/web-design-guidelines/
