@@ -472,7 +472,11 @@ fn json_value_matches(value: &Value, needle: &str) -> bool {
 
 /// Aplica `filter` textual, `offset` e `limit` (0 = ilimitado, teto 1000)
 /// sobre itens JSON de listagens, devolvendo `(itens_da_página, total_filtrado)`.
-pub fn apply_list_params(mut items: Vec<Value>, params: &Value) -> (Vec<Value>, usize) {
+/// Valores negativos de `limit`/`offset` são rejeitados.
+pub fn apply_list_params(
+    mut items: Vec<Value>,
+    params: &Value,
+) -> HandlerResult<(Vec<Value>, usize)> {
     let filter = param_str(params, &["filter"])
         .unwrap_or_default()
         .trim()
@@ -481,8 +485,16 @@ pub fn apply_list_params(mut items: Vec<Value>, params: &Value) -> (Vec<Value>, 
         items.retain(|item| json_value_matches(item, &filter));
     }
     let total = items.len();
-    let limit = param_i64(params, &["limit"]).unwrap_or(0).max(0) as usize;
-    let offset = param_i64(params, &["offset"]).unwrap_or(0).max(0) as usize;
+    let limit_raw = param_i64(params, &["limit"]).unwrap_or(0);
+    let offset_raw = param_i64(params, &["offset"]).unwrap_or(0);
+    if limit_raw < 0 {
+        return Err(invalid_params("limit deve ser um inteiro >= 0."));
+    }
+    if offset_raw < 0 {
+        return Err(invalid_params("offset deve ser um inteiro >= 0."));
+    }
+    let limit = limit_raw as usize;
+    let offset = offset_raw as usize;
     let page = items
         .into_iter()
         .skip(offset)
@@ -492,7 +504,7 @@ pub fn apply_list_params(mut items: Vec<Value>, params: &Value) -> (Vec<Value>, 
             limit.min(1000)
         })
         .collect();
-    (page, total)
+    Ok((page, total))
 }
 
 #[cfg(test)]
@@ -507,12 +519,18 @@ mod list_param_tests {
             json!({"id": "b", "name": "db"}),
             json!({"id": "c", "name": "web-2"}),
         ];
-        let (page, total) = apply_list_params(items.clone(), &json!({"filter": "WEB", "limit": 1}));
+        let (page, total) =
+            apply_list_params(items.clone(), &json!({"filter": "WEB", "limit": 1})).unwrap();
         assert_eq!(total, 2);
         assert_eq!(page.len(), 1);
         assert_eq!(page[0]["id"], json!("a"));
-        let (page2, total2) = apply_list_params(items, &json!({"offset": 1, "limit": 1}));
+        let (page2, total2) =
+            apply_list_params(items.clone(), &json!({"offset": 1, "limit": 1})).unwrap();
         assert_eq!(total2, 3);
         assert_eq!(page2[0]["id"], json!("b"));
+        let err = apply_list_params(items.clone(), &json!({"limit": -1})).unwrap_err();
+        assert_eq!(err.error_code(), "PODSTACK_INVALID_PARAMS");
+        let err = apply_list_params(items, &json!({"offset": -5})).unwrap_err();
+        assert_eq!(err.error_code(), "PODSTACK_INVALID_PARAMS");
     }
 }

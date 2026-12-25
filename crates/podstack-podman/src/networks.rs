@@ -74,7 +74,7 @@ pub async fn list(inner: &Arc<Inner>, params: &Value) -> HandlerResult<Value> {
             "labels": labels,
         }));
     }
-    let (items, total) = apply_list_params(items, params);
+    let (items, total) = apply_list_params(items, params)?;
     Ok(json!({"items": items, "total": total}))
 }
 

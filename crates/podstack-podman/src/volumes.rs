@@ -108,7 +108,7 @@ pub async fn list(inner: &Arc<Inner>, params: &Value) -> HandlerResult<Value> {
         .iter()
         .map(|volume| volume_json(volume, usage.as_ref()))
         .collect();
-    let (items, total) = apply_list_params(items, params);
+    let (items, total) = apply_list_params(items, params)?;
     Ok(json!({"items": items, "total": total}))
 }
 

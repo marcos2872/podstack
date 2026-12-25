@@ -582,18 +582,6 @@ fn process_build_line(
     if line_text.is_empty() {
         return;
     }
-    if let Some((index, name)) = parse_step(&line_text) {
-        steps.push(BuildStepRecord {
-            id: format!("{build_id}-step-{index}"),
-            build_id: build_id.to_string(),
-            index,
-            name,
-            status: "running".into(),
-            started_at: started_at.to_string(),
-            finished_at: String::new(),
-            log_path: log_path.to_string(),
-        });
-    }
     if lines.len() >= max_lines {
         *dropped += 1;
         *truncated = true;
@@ -615,6 +603,24 @@ fn process_build_line(
         *dropped += 1;
         *truncated = true;
         return;
+    }
+    // Cap também os steps (parse antes do push e deduplica por índice) para
+    // builds com muitos `STEP` não crescerem além do teto de linhas.
+    if steps.len() < max_lines {
+        if let Some((index, name)) = parse_step(&line_text) {
+            if !steps.iter().any(|step| step.index == index) {
+                steps.push(BuildStepRecord {
+                    id: format!("{build_id}-step-{index}"),
+                    build_id: build_id.to_string(),
+                    index,
+                    name,
+                    status: "running".into(),
+                    started_at: started_at.to_string(),
+                    finished_at: String::new(),
+                    log_path: log_path.to_string(),
+                });
+            }
+        }
     }
     *used_bytes = used_bytes.saturating_add(line_cost + event_cost);
     lines.push(line_text);
@@ -840,5 +846,40 @@ mod prune_tests {
         let guard = inner.builds.lock().unwrap();
         assert!(guard.get("done").is_none());
         assert!(guard.get("running").is_some());
+    }
+
+    #[test]
+    fn build_steps_are_capped_before_parsing_beyond_max_lines() {
+        let mut lines = Vec::new();
+        let mut events = Vec::new();
+        let mut dropped = 0u64;
+        let mut truncated = false;
+        let mut image_id = String::new();
+        let mut error_message = String::new();
+        let mut steps = Vec::new();
+        let mut used_bytes = 0usize;
+        for i in 0..10_000 {
+            let raw = format!("{{\"stream\":\"STEP {}/1: x\n\"}}", i + 1);
+            process_build_line(
+                raw.as_bytes(),
+                &mut lines,
+                &mut events,
+                &mut dropped,
+                &mut truncated,
+                &mut image_id,
+                &mut error_message,
+                &mut steps,
+                "b1",
+                "/tmp/b1.log",
+                5,
+                "2026-01-01T00:00:00Z",
+                &mut used_bytes,
+            );
+        }
+        assert!(truncated);
+        assert!(dropped > 0);
+        assert!(lines.len() <= 5, "lines={}", lines.len());
+        assert!(events.len() <= 5, "events={}", events.len());
+        assert!(steps.len() <= 5, "steps={}", steps.len());
     }
 }

@@ -16,6 +16,9 @@ pub const MAX_FOLLOW_SECONDS: f64 = 10.0;
 /// Teto de bytes coletados por stream/resposta, deixando margem para o frame
 /// NDJSON de 8 MiB (overhead de JSON/escape e campos auxiliares).
 pub const MAX_COLLECTED_BYTES: usize = 4 * 1024 * 1024;
+/// Teto total de bytes lidos de um stream por chamada (inclui linhas
+/// descartadas), evitando CPU/IO ilimitados em produtores abusivos.
+const MAX_STREAM_READ_BYTES: usize = MAX_COLLECTED_BYTES + 2 * 1024 * 1024;
 
 /// Linha de log já demultiplexada.
 #[derive(Debug, Clone)]
@@ -108,6 +111,7 @@ struct Demux {
     buffer: Vec<u8>,
     multipart: Option<bool>,
     stream_buffers: [Vec<u8>; 2],
+    stream_discard: [bool; 2],
 }
 
 impl Demux {
@@ -116,13 +120,14 @@ impl Demux {
             buffer: Vec::new(),
             multipart: None,
             stream_buffers: [Vec::new(), Vec::new()],
+            stream_discard: [false, false],
         }
     }
 
     fn process_payload(
         &mut self,
         stream_index: usize,
-        payload: &[u8],
+        mut payload: &[u8],
         sink: &mut LineSink,
         timestamps: bool,
     ) {
@@ -131,11 +136,35 @@ impl Demux {
         } else {
             "stderr"
         };
+        if self.stream_discard[stream_index] {
+            match payload.iter().position(|byte| *byte == b'\n') {
+                Some(position) => {
+                    self.stream_discard[stream_index] = false;
+                    payload = &payload[position + 1..];
+                    if payload.is_empty() {
+                        return;
+                    }
+                }
+                None => return,
+            }
+        }
         let buffer = &mut self.stream_buffers[stream_index];
         buffer.extend_from_slice(payload);
-        while let Some(position) = buffer.iter().position(|byte| *byte == b'\n') {
-            let line: Vec<u8> = buffer.drain(..=position).collect();
-            sink.push(stream, &line[..line.len() - 1], timestamps);
+        loop {
+            if let Some(position) = buffer.iter().position(|byte| *byte == b'\n') {
+                let line: Vec<u8> = buffer.drain(..=position).collect();
+                sink.push(stream, &line[..line.len() - 1], timestamps);
+            } else {
+                if buffer.len() > MAX_LINE_BYTES {
+                    // Linha sem newline maior que o teto: descarta até o
+                    // próximo newline sem crescer `stream_buffers`.
+                    buffer.clear();
+                    self.stream_discard[stream_index] = true;
+                    sink.dropped += 1;
+                    sink.truncated = true;
+                }
+                break;
+            }
         }
     }
 
@@ -201,7 +230,11 @@ impl Demux {
 
     fn flush(&mut self, sink: &mut LineSink, timestamps: bool) {
         for (index, stream) in ["stdout", "stderr"].iter().enumerate() {
-            if !self.stream_buffers[index].is_empty() {
+            if self.stream_discard[index] {
+                self.stream_buffers[index].clear();
+                self.stream_discard[index] = false;
+                sink.truncated = true;
+            } else if !self.stream_buffers[index].is_empty() {
                 let raw = std::mem::take(&mut self.stream_buffers[index]);
                 sink.push(stream, &raw, timestamps);
             }
@@ -326,6 +359,7 @@ async fn read_log_stream(
         max_total_bytes: MAX_COLLECTED_BYTES,
     };
     let mut demux = Demux::new();
+    let mut read_bytes = 0usize;
     let deadline = Instant::now() + Duration::from_secs_f64(window.max(0.0));
     loop {
         let wait = if follow {
@@ -350,7 +384,14 @@ async fn read_log_stream(
                     None,
                 ));
             }
-            Ok(Ok(Some(chunk))) => demux.feed(&chunk, &mut sink, timestamps),
+            Ok(Ok(Some(chunk))) => {
+                read_bytes = read_bytes.saturating_add(chunk.len());
+                if read_bytes > MAX_STREAM_READ_BYTES {
+                    sink.truncated = true;
+                    break;
+                }
+                demux.feed(&chunk, &mut sink, timestamps);
+            }
             Ok(Ok(None)) => break,
             Ok(Err(err)) => {
                 return Err(crate::util::internal_error(
@@ -619,5 +660,24 @@ mod tests {
         let line = &s.lines[0].line;
         assert_eq!(line.chars().count(), 5);
         assert!(std::str::from_utf8(line.as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn giant_unterminated_line_is_bounded_and_recovered_on_newline() {
+        let mut demux = Demux::new();
+        let mut s = sink(10, MAX_LINE_BYTES, MAX_COLLECTED_BYTES);
+        let giant = vec![b'a'; MAX_LINE_BYTES + 64 * 1024];
+        demux.feed(&giant, &mut s, false);
+        assert!(
+            demux.stream_buffers[0].len() <= MAX_LINE_BYTES,
+            "buffer cresceu: {}",
+            demux.stream_buffers[0].len()
+        );
+        assert!(s.truncated);
+        assert_eq!(s.dropped, 1);
+        // Nova linha após o newline é coletada normalmente.
+        demux.feed(b"\nlinha-valida\n", &mut s, false);
+        assert!(s.lines.iter().any(|line| line.line == "linha-valida"));
+        assert!(s.used_bytes <= MAX_COLLECTED_BYTES);
     }
 }
