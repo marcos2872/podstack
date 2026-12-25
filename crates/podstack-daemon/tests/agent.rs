@@ -599,6 +599,41 @@ async fn audit_query_export_verify_tamper_and_operations_rpc() {
         .await
         .expect_err("symlink não pode sobrescrever auditoria");
     assert_err_code(&symlinked, "PODSTACK_INVALID_PARAMS");
+
+    // Caminho inválido não cria diretórios (traversal/symlink no pai).
+    let side = tempfile::tempdir().expect("temp export side");
+    let traversal_missing = side
+        .path()
+        .join("work/missing/../../outside/dir/export.json");
+    let err = control
+        .call(
+            "audit.export",
+            json!({"format": "json", "path": traversal_missing.to_string_lossy()}),
+        )
+        .await
+        .expect_err("traversal com diretório inexistente deve falhar");
+    assert_err_code(&err, "PODSTACK_INVALID_PARAMS");
+    assert!(
+        !side.path().join("outside").exists(),
+        "diretório criado antes de validar traversal"
+    );
+    let outside_dir = side.path().join("outside-real");
+    std::fs::create_dir_all(&outside_dir).unwrap();
+    let link_dir = side.path().join("link-parent");
+    std::os::unix::fs::symlink(&outside_dir, &link_dir).unwrap();
+    let via_link = link_dir.join("newsub/export.json");
+    let err = control
+        .call(
+            "audit.export",
+            json!({"format": "json", "path": via_link.to_string_lossy()}),
+        )
+        .await
+        .expect_err("symlink no pai deve falhar");
+    assert_err_code(&err, "PODSTACK_INVALID_PARAMS");
+    assert!(
+        !outside_dir.join("newsub").exists(),
+        "diretório criado através de symlink rejeitado"
+    );
     let still_valid = control
         .call("audit.verify", json!({}))
         .await
@@ -657,8 +692,16 @@ async fn audit_query_export_verify_tamper_and_operations_rpc() {
         .expect_err("missing op");
     assert_err_code(&missing, "PODSTACK_NOT_FOUND");
 
-    // agente lê operações (classe 0) mas cancelar exige aprovação/tempo esgotado
+    // agente lê operações (classe 0) mas não cria operações e cancelar exige aprovação
     let mut agent = running.agent_client().await;
+    let create_denied = agent
+        .call(
+            "operations.create",
+            json!({"capability": "images.pull", "state": "running"}),
+        )
+        .await
+        .expect_err("agent não pode criar operações");
+    assert_err_code(&create_denied, "PODSTACK_PERMISSION_DENIED");
     let op_read = agent
         .call("operations.get", json!({"operationId": id}))
         .await
@@ -702,6 +745,30 @@ async fn allowed_local_paths_enforced_on_agent_socket() {
         .as_ref()
         .and_then(|d| d.get("remediation"))
         .is_some());
+    // aliases do engine também passam pelo guard (mounts[].src, local_path, source)
+    for (method, params) in [
+        (
+            "containers.create",
+            json!({
+                "image": "nginx:alpine",
+                "mounts": [{"src": allowed_value, "target": "/data"}]
+            }),
+        ),
+        (
+            "containers.files.download",
+            json!({"id": "c", "path": "/x", "local_path": format!("{allowed_value}/out.txt")}),
+        ),
+        (
+            "containers.files.upload",
+            json!({"id": "c", "path": "/x", "source": format!("{allowed_value}/in.txt")}),
+        ),
+    ] {
+        let err = agent
+            .call(method, params)
+            .await
+            .expect_err("alias com allowlist vazia deve negar");
+        assert_err_code(&err, "PODSTACK_PERMISSION_DENIED");
+    }
     empty.stop().await;
 
     // raiz permitida: dentro passa do guard; fora/.. /symlink escapando negam
@@ -771,6 +838,31 @@ async fn allowed_local_paths_enforced_on_agent_socket() {
         .await
         .expect_err("symlink escape");
     assert_err_code(&denied_symlink, "PODSTACK_PERMISSION_DENIED");
+
+    // aliases com raiz preenchida também são validados
+    for (method, params) in [
+        (
+            "containers.create",
+            json!({
+                "image": "nginx:alpine",
+                "mounts": [{"src": outside_value, "target": "/data"}]
+            }),
+        ),
+        (
+            "containers.files.download",
+            json!({"id": "c", "path": "/x", "local_path": outside.join("out.txt")}),
+        ),
+        (
+            "containers.files.upload",
+            json!({"id": "c", "path": "/x", "source": outside.join("secret.txt")}),
+        ),
+    ] {
+        let err = agent
+            .call(method, params)
+            .await
+            .expect_err("alias fora da raiz deve negar");
+        assert_err_code(&err, "PODSTACK_PERMISSION_DENIED");
+    }
     running.stop().await;
 }
 
@@ -799,6 +891,30 @@ fn validate_local_paths_covers_file_compose_build_and_machine_fields() {
         (
             "containers.files.upload",
             json!({"id": "c", "path": "/x", "sourcePath": file}),
+        ),
+        (
+            "containers.files.upload",
+            json!({"id": "c", "path": "/x", "source_path": file}),
+        ),
+        (
+            "containers.files.upload",
+            json!({"id": "c", "path": "/x", "source": file}),
+        ),
+        (
+            "containers.files.download",
+            json!({"id": "c", "path": "/x", "localPath": file}),
+        ),
+        (
+            "containers.files.download",
+            json!({"id": "c", "path": "/x", "local_path": file}),
+        ),
+        (
+            "containers.create",
+            json!({"image": "nginx:alpine", "mounts": [{"src": root}]}),
+        ),
+        (
+            "containers.create",
+            json!({"image": "nginx:alpine", "mounts": [{"source": root}]}),
         ),
         ("compose.up", json!({"projectPath": root})),
         ("builds.start", json!({"contextPath": root, "tag": "x"})),
@@ -835,6 +951,18 @@ fn validate_local_paths_covers_file_compose_build_and_machine_fields() {
         (
             "machines.create",
             json!({"name": "m", "distro": "ubuntu", "userDataPath": file}),
+        ),
+        (
+            "containers.create",
+            json!({"image": "nginx:alpine", "mounts": [{"src": root}]}),
+        ),
+        (
+            "containers.files.download",
+            json!({"id": "c", "path": "/x", "local_path": root.join("out.txt")}),
+        ),
+        (
+            "containers.files.upload",
+            json!({"id": "c", "path": "/x", "source": file}),
         ),
     ] {
         assert!(
@@ -901,6 +1029,13 @@ async fn connections_list_revoke_and_revoke_all_are_real() {
         "token deveria ter sido removido"
     );
 
+    // Sessão já autenticada na mesma conexão deixa de funcionar imediatamente.
+    let session_denied = agent
+        .call("containers.list", json!({"all": true}))
+        .await
+        .expect_err("sessão ativa revogada deve negar");
+    assert_err_code(&session_denied, "PODSTACK_PERMISSION_DENIED");
+
     // Token revogado não autentica mais.
     let mut raw = podstack_protocol::RpcClient::connect(&running.agent)
         .await
@@ -929,6 +1064,41 @@ async fn connections_list_revoke_and_revoke_all_are_real() {
         .await
         .expect("list vazia");
     assert_eq!(empty["total"], json!(0));
+}
+
+#[tokio::test]
+async fn revoke_denies_pending_approval_and_invalidates_session() {
+    let running = start(
+        |_, settings| {
+            settings.set("agent.policy", json!("ask")).unwrap();
+        },
+        Some(Duration::from_secs(5)),
+    )
+    .await;
+    let mut control = running.control().await;
+    let agent = running.agent_client().await;
+    let pending_task = tokio::spawn(async move {
+        let mut agent = agent;
+        agent.call("containers.remove", json!({"id": "api"})).await
+    });
+    let pending = wait_for_pending(&mut control).await;
+    assert_eq!(pending["capability"], json!("containers.remove"));
+    let revoked = control
+        .call("agent.connections.revoke", json!({"id": "claude-code"}))
+        .await
+        .expect("revoke");
+    assert_eq!(revoked["approvalsDenied"], json!(1));
+    let err = pending_task
+        .await
+        .expect("join pending")
+        .expect_err("aprovação revogada deve negar");
+    assert_eq!(err.error_code(), "PODSTACK_CONSENT_REQUIRED");
+    let list = control
+        .call("agent.approvals.list", json!({}))
+        .await
+        .expect("approvals.list");
+    assert_eq!(list["total"], json!(0));
+    running.stop().await;
 }
 
 #[tokio::test]
@@ -1099,4 +1269,50 @@ async fn agent_socket_denies_connections_admin_methods() {
         .await
         .expect_err("negado");
     assert_eq!(denied.error_code(), "PODSTACK_PERMISSION_DENIED");
+}
+
+#[tokio::test]
+async fn agent_policy_uses_active_engine_mode_until_restart() {
+    // Daemon inicia rootless; mudar settings em runtime não muda a política.
+    let running = start(|_, _| {}, Some(Duration::from_millis(80))).await;
+    let mut control = running.control().await;
+    let set = control
+        .call(
+            "settings.set",
+            json!({"key": "engine.mode", "value": "rootful"}),
+        )
+        .await
+        .expect("settings.set engine.mode");
+    assert_eq!(set["restartRequired"], json!(true));
+    let mut agent = running.agent_client().await;
+    let result = agent.call("containers.start", json!({"id": "api"})).await;
+    assert_allowed_result(
+        result,
+        "containers.start deve seguir política rootless até restart",
+    );
+    running.stop().await;
+
+    // Daemon inicia rootful; voltar settings para rootless não libera mutações.
+    let running = start(
+        |_, settings| {
+            settings.set("engine.mode", json!("rootful")).unwrap();
+        },
+        Some(Duration::from_millis(80)),
+    )
+    .await;
+    let mut control = running.control().await;
+    control
+        .call(
+            "settings.set",
+            json!({"key": "engine.mode", "value": "rootless"}),
+        )
+        .await
+        .expect("settings.set rootless");
+    let mut agent = running.agent_client().await;
+    let denied = agent
+        .call("containers.start", json!({"id": "api"}))
+        .await
+        .expect_err("rootful ativo continua negando mutações");
+    assert_err_code(&denied, "PODSTACK_PERMISSION_DENIED");
+    running.stop().await;
 }

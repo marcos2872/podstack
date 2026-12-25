@@ -99,7 +99,8 @@ impl Daemon {
     /// Monta o daemon com `BuiltinService`, `EngineService`, `MachinesService`,
     /// `AgentAdminService` e `OperationsService`.
     pub fn new(config: DaemonConfig) -> Self {
-        let runtime = runtime_handle(AgentRuntime::from_env());
+        let runtime =
+            runtime_handle(AgentRuntime::from_env().with_engine_mode(config.engine_mode.clone()));
         let mut capabilities: Vec<String> = crate::builtin::METHODS
             .iter()
             .chain(podstack_podman::METHODS.iter())
@@ -136,7 +137,8 @@ impl Daemon {
     /// Monta o daemon com um [`ServiceSet`] explícito (testes/extensões),
     /// acrescentando os serviços administrativos, de operações e settings.
     pub fn with_services(config: DaemonConfig, mut services: ServiceSet) -> Self {
-        let runtime = runtime_handle(AgentRuntime::from_env());
+        let runtime =
+            runtime_handle(AgentRuntime::from_env().with_engine_mode(config.engine_mode.clone()));
         services.register(Arc::new(AgentAdminService::new(Arc::clone(&runtime))));
         services.register(Arc::new(OperationsService::new(Arc::clone(&runtime))));
         services.register(Arc::new(SettingsService::new(Arc::clone(&runtime))));
@@ -149,6 +151,7 @@ impl Daemon {
 
     /// Substitui o runtime de agente (paths/tokens/auditoria em testes).
     pub fn with_agent_runtime(self, runtime: AgentRuntime) -> Self {
+        let runtime = runtime.with_engine_mode_if_unset(self.config.engine_mode.clone());
         if let Ok(mut guard) = self.runtime.write() {
             *guard = Arc::new(runtime);
         }
@@ -374,6 +377,7 @@ async fn handle_agent_request(
         let canonical = runtime
             .authenticate(token)
             .ok_or_else(|| RpcError::permission_denied("token de cliente inválido"))?;
+        let token_fingerprint = AgentRuntime::token_fingerprint(token);
         let name = params
             .get("client")
             .and_then(Value::as_str)
@@ -391,6 +395,7 @@ async fn handle_agent_request(
             name,
             version,
             pid,
+            token_fingerprint,
         };
         *session = Some(identity.clone());
         runtime.append_audit(json!({
@@ -439,6 +444,14 @@ async fn handle_agent_request(
             json!({"remediation": "instale o cliente com `podstack agent install --client <id>`"}),
         ));
     };
+    if !runtime.token_matches(&identity.id, &identity.token_fingerprint) {
+        *session = None;
+        return Err(RpcError::with_data(
+            podstack_protocol::codes::PODSTACK_PERMISSION_DENIED,
+            "sessão de agente revogada; refaça agent.hello com um token válido",
+            json!({"remediation": "reinstale o cliente com `podstack agent install --client <id>`"}),
+        ));
+    }
 
     let started = Instant::now();
     let trace_id = CallContext::from_request(request).trace_id;
@@ -692,6 +705,27 @@ async fn handle_agent_request(
         }
     }
 
+    if !runtime.token_matches(&identity.id, &identity.token_fingerprint) {
+        *session = None;
+        let duration_ms = started.elapsed().as_millis() as u64;
+        audit(
+            &runtime,
+            method,
+            capability_id,
+            tool,
+            risk,
+            "denied-policy",
+            approval_id.as_deref(),
+            json!({"status": "error", "code": "PODSTACK_PERMISSION_DENIED"}),
+            duration_ms,
+        );
+        return Err(RpcError::with_data(
+            podstack_protocol::codes::PODSTACK_PERMISSION_DENIED,
+            "sessão de agente revogada; refaça agent.hello com um token válido",
+            json!({"remediation": "reinstale o cliente com `podstack agent install --client <id>`"}),
+        ));
+    }
+
     let ctx = CallContext::from_request(request);
     let call_timeout = runtime.call_timeout();
     let result = match tokio::time::timeout(
@@ -812,7 +846,8 @@ fn maybe_track_operation(
             let store_state = runtime
                 .ops_peek(&operation_id)
                 .and_then(|op| op.get("state").and_then(Value::as_str).map(str::to_owned));
-            if store_state.as_deref() == Some("cancelled") && !cancel_sent {
+            let cancel_requested = store_state.as_deref() == Some("cancelled");
+            if cancel_requested && !cancel_sent {
                 cancel_sent = true;
                 let _ = services
                     .dispatch("machines.cancel", json!({"jobId": job_id}), &ctx)
@@ -841,18 +876,7 @@ fn maybe_track_operation(
                 "percent": job.get("progress").cloned().unwrap_or(Value::Null),
             });
             if matches!(status, "queued" | "running") {
-                let currently_cancelled = runtime
-                    .ops_peek(&operation_id)
-                    .and_then(|op| op.get("state").and_then(Value::as_str).map(str::to_owned))
-                    .as_deref()
-                    == Some("cancelled");
-                if currently_cancelled {
-                    if !cancel_sent {
-                        cancel_sent = true;
-                        let _ = services
-                            .dispatch("machines.cancel", json!({"jobId": job_id}), &ctx)
-                            .await;
-                    }
+                if cancel_requested {
                     tokio::time::sleep(Duration::from_millis(50)).await;
                     continue;
                 }

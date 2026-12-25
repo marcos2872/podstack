@@ -34,6 +34,9 @@ pub struct ClientIdentity {
     pub name: String,
     pub version: String,
     pub pid: Option<u64>,
+    /// SHA-256 do token usado no `agent.hello`; revalidado a cada chamada
+    /// para invalidar sessões quando o token/cliente é revogado ou rotacionado.
+    pub token_fingerprint: String,
 }
 
 struct PendingApproval {
@@ -91,6 +94,8 @@ pub struct AgentRuntime {
     idempotency: Mutex<HashMap<String, (Instant, Value)>>,
     approval_timeout_override: Option<Duration>,
     call_timeout_override: Option<Duration>,
+    /// Modo ativo do engine no daemon (aplicado no startup); `None` usa settings.
+    engine_mode: Option<String>,
 }
 
 impl std::fmt::Debug for AgentRuntime {
@@ -268,6 +273,7 @@ impl AgentRuntime {
             idempotency: Mutex::new(HashMap::new()),
             approval_timeout_override: None,
             call_timeout_override: None,
+            engine_mode: None,
         };
         runtime.run_audit_cleanup();
         runtime
@@ -282,6 +288,23 @@ impl AgentRuntime {
     /// Sobrescreve o timeout de chamada de agente (testes/dev; default vem de settings).
     pub fn with_call_timeout(mut self, timeout: Duration) -> Self {
         self.call_timeout_override = Some(timeout);
+        self
+    }
+
+    /// Fixa o modo do engine efetivamente ativo no daemon (aplicado no restart).
+    pub fn with_engine_mode(mut self, mode: impl Into<String>) -> Self {
+        self.engine_mode = Some(match mode.into().as_str() {
+            "rootful" => "rootful".to_string(),
+            _ => "rootless".to_string(),
+        });
+        self
+    }
+
+    /// Fixa o modo do engine apenas se ainda não houver um explícito.
+    pub fn with_engine_mode_if_unset(mut self, mode: impl Into<String>) -> Self {
+        if self.engine_mode.is_none() {
+            self = self.with_engine_mode(mode);
+        }
         self
     }
 
@@ -323,11 +346,17 @@ impl AgentRuntime {
             exec_enabled: settings.bool_value("agent.exec.enabled").unwrap_or(true),
             files_enabled: settings.bool_value("agent.files.enabled").unwrap_or(true),
             allow_rootful: settings.bool_value("agent.allowRootful").unwrap_or(false),
-            rootful: settings
-                .get("engine.mode")
-                .and_then(Value::as_str)
-                .map(|m| m == "rootful")
-                .unwrap_or(false),
+            rootful: self
+                .engine_mode
+                .as_deref()
+                .map(|mode| mode == "rootful")
+                .unwrap_or_else(|| {
+                    settings
+                        .get("engine.mode")
+                        .and_then(Value::as_str)
+                        .map(|m| m == "rootful")
+                        .unwrap_or(false)
+                }),
             allow_tools,
             deny_tools,
         }
@@ -488,6 +517,37 @@ impl AgentRuntime {
                 json!({"client": client, "tokenPresent": present, "mode": mode})
             })
             .collect()
+    }
+
+    fn fingerprint_token(token: &str) -> String {
+        hex_encode(&Sha256::digest(token.trim().as_bytes()))
+    }
+
+    /// Impressão digital do token usada para revalidar sessões ativas.
+    pub fn token_fingerprint(token: &str) -> String {
+        Self::fingerprint_token(token)
+    }
+
+    /// Confere se o token atual do cliente ainda corresponde à sessão.
+    pub fn token_matches(&self, client_id: &str, fingerprint: &str) -> bool {
+        if client_id.is_empty()
+            || client_id.starts_with('.')
+            || !client_id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        {
+            return false;
+        }
+        let path = self.paths.token_dir.join(format!("{client_id}.token"));
+        let Ok(stored) = fs::read_to_string(&path) else {
+            return false;
+        };
+        let stored = stored.trim();
+        if stored.is_empty() {
+            return false;
+        }
+        let current = Self::fingerprint_token(stored);
+        constant_time_eq(current.as_bytes(), fingerprint.as_bytes())
     }
 
     /// Autentica um token cru. Devolve o id canônico do cliente (arquivo).
@@ -985,11 +1045,9 @@ pub fn classify_method(method: &str) -> Option<(RiskClass, &'static str, &'stati
         return Some((cap.risk, cap.id, cap.tool));
     }
     match method {
-        "system.hello"
-        | "system.capabilities"
-        | "operations.create"
-        | "agent.status"
-        | "agent.policy.get" => Some((RiskClass::Read, "internal", "internal")),
+        "system.hello" | "system.capabilities" | "agent.status" | "agent.policy.get" => {
+            Some((RiskClass::Read, "internal", "internal"))
+        }
         _ => None,
     }
 }
@@ -1007,6 +1065,7 @@ pub fn is_agent_admin_method(method: &str) -> bool {
             | "audit.export"
             | "audit.verify"
             | "agent.hello"
+            | "operations.create"
     )
 }
 
@@ -1041,11 +1100,13 @@ pub fn validate_local_paths(
         "containers.create" | "machines.create" => {
             if let Some(mounts) = params.get("mounts").and_then(Value::as_array) {
                 for (idx, mount) in mounts.iter().enumerate() {
-                    push(
-                        &format!("mounts[{idx}].source"),
-                        mount.get("source"),
-                        Use::Read,
-                    );
+                    for alias in ["source", "src"] {
+                        push(
+                            &format!("mounts[{idx}].{alias}"),
+                            mount.get(alias),
+                            Use::Read,
+                        );
+                    }
                 }
             }
             if method == "machines.create" {
@@ -1053,14 +1114,20 @@ pub fn validate_local_paths(
             }
         }
         "containers.files.download" | "machines.files.download" => {
-            push("destination", get("destination"), Use::Write);
-            push("localPath", get("localPath"), Use::Write);
+            for alias in ["destination", "localPath", "local_path"] {
+                push(alias, get(alias), Use::Write);
+            }
         }
         "containers.files.upload" | "machines.files.upload" => {
-            push("sourcePath", get("sourcePath"), Use::Read);
-            push("source_path", get("source_path"), Use::Read);
-            push("source", get("source"), Use::Read);
-            push("localPath", get("localPath"), Use::Read);
+            for alias in [
+                "sourcePath",
+                "source_path",
+                "source",
+                "localPath",
+                "local_path",
+            ] {
+                push(alias, get(alias), Use::Read);
+            }
         }
         "containers.export" | "images.export" | "volumes.export" | "machines.export" => {
             push("path", get("path"), Use::Write);
