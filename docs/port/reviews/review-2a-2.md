@@ -89,3 +89,15 @@ Not checked: I did not compile or run tests, nor exercise a live daemon/Podman/a
 | 5 | FIXED | Idempotência atômica com reserva pending/fingerprint por método+cliente+chave e espera de concorrentes (mesma solução de 2a-1 #3); teste concorrente confirma execução única. |
 | 6 | FIXED | `operation_timeout` cobre `system.logs` e `machines.console` conforme `followSeconds`/`follow` (caps 60 s/30 s + 10 s de margem) e devolve `None` para leituras sem follow; testes de janela/cap. |
 | 10 | FIXED | Cache de auditoria usa `VecDeque` com append in-place (`Arc::make_mut`) sem clonar o histórico a cada append e limite `MAX_AUDIT_CACHE_ENTRIES` (10 000 mais recentes); teste com muitos appends e histórico acima do cap. |
+
+## Resolution — Review 2 (2c-2)
+
+| Item | Status | Rationale |
+|---|---|---|
+| 2 | FIXED | `3a952e0` — `prune_state` só remove operações terminais; ativas (`Queued`/`Running`/`WaitingApproval`) permanecem mesmo acima de `MAX_OPERATIONS`; teste com `MAX_OPERATIONS + 7` ativas. |
+| 3 | FIXED | `f87e1c2` + ajuste 2c-2 — `stream_buffers` descarta linha sem `\n` acima de `MAX_LINE_BYTES` (conta `dropped`/`truncated`), varredura usa offset incremental e drain único (sem O(n²)), `feed` não clona/drena payload por frame e `read_log_stream` impõe teto total de bytes lidos; testes de linha gigante e milhares de frames. |
+| 4 | FIXED | `f87e1c2` — caps de linhas/bytes aplicados antes de `parse_step`/`steps.push`; `steps` limitado e deduplicado por índice; teste com 10 000 linhas `STEP` e `maxLines: 5`. |
+| 7 | FIXED | `c09537c` — `write_response_bounded` serializa uma vez com writer limitado (`serialize_bounded`, aborta sem materializar payload acima do teto), reutiliza os bytes em `write_frame_bytes` e devolve `PODSTACK_RESPONSE_TOO_LARGE` compacto; audit de agente omite a serialização só para medir `bytes`; testes de limite exato/ultrapassado e respostas gigantes. |
+| 8 | FIXED | `c09537c` — follow de `system.logs` usa o offset real consumido, revalida inode e cauda/prefixo (truncate/regrow relê do zero), avança sobre linha gigante sem newline marcando `truncated` e descarta até o próximo newline; testes de regrow e linha gigante. |
+| 9 | FIXED | `3a952e0` — TTL persistido limitado a 30 dias e soma com `checked_add_signed` (overflow/`None` = não expirada); teste com `ttl_seconds = u64::MAX` na abertura do store. |
+| 11 | FIXED | `f87e1c2` — `limit`/`offset` negativos em `apply_list_params` retornam `PODSTACK_INVALID_PARAMS` (documentado em `api-rpc.md`); testes de valores negativos. |
