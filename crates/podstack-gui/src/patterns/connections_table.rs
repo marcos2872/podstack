@@ -6,6 +6,7 @@ use crate::backend::view_models::ConnectionVm;
 use crate::components::badge::{badge, BadgeKind};
 use crate::components::button::{button, ButtonSize, ButtonVariant};
 use crate::components::empty_state::empty_state;
+use crate::components::focus_ring_visible_inner;
 use crate::format::format_relative_age;
 use crate::patterns::ClickCb;
 use crate::theme::tokens::{self, UI_FONT};
@@ -28,22 +29,33 @@ pub fn connections_header(theme: &Theme) -> Div {
         .text_size(px(tokens::LABEL.size))
         .font_weight(tokens::LABEL.weight)
         .font_family(UI_FONT)
+        .whitespace_nowrap()
         .child(
             div()
                 .flex_1()
                 .min_w(px(140.0))
                 .child(t!("CLIENTE").to_string()),
         )
-        .child(div().w(px(72.0)).child(t!("SESSÃO").to_string()))
-        .child(div().w(px(88.0)).child(t!("DESDE").to_string()))
+        .child(
+            div()
+                .flex_none()
+                .w(px(72.0))
+                .child(t!("SESSÃO").to_string()),
+        )
+        .child(div().flex_none().w(px(88.0)).child(t!("DESDE").to_string()))
         .child(
             div()
                 .flex_1()
                 .min_w(px(120.0))
                 .child(t!("ÚLTIMA AÇÃO").to_string()),
         )
-        .child(div().w(px(90.0)).child(t!("ESCOPO").to_string()))
-        .child(div().w(px(88.0)))
+        .child(
+            div()
+                .flex_none()
+                .w(px(90.0))
+                .child(t!("ESCOPO").to_string()),
+        )
+        .child(div().flex_none().w(px(88.0)))
 }
 
 pub fn scope_badge(theme: &Theme, conn: &ConnectionVm) -> Div {
@@ -65,6 +77,7 @@ pub fn connection_row(
 ) -> gpui::Stateful<Div> {
     let p = theme.palette;
     let hover = p.bg_hover;
+    let focus = p.focus_ring;
     let since = format_relative_age(conn.since, now, crate::i18n::is_pt_br());
     let last = match conn.last_activity_at {
         Some(at) => format_relative_age(Some(at), now, crate::i18n::is_pt_br()),
@@ -84,7 +97,8 @@ pub fn connection_row(
         .flex()
         .items_center()
         .gap(px(tokens::space::LG))
-        .h(px(theme.row_h().as_f32()))
+        .min_h(theme.row_h())
+        .py(px(tokens::space::XS))
         .px(px(tokens::space::LG))
         .border_b_1()
         .border_color(p.border_subtle)
@@ -96,7 +110,9 @@ pub fn connection_row(
         .text_size(px(tokens::BODY.size))
         .font_family(UI_FONT)
         .cursor_pointer()
-        .hover(move |s| s.bg(hover))
+        .focusable()
+        .focus_visible(focus_ring_visible_inner(focus))
+        .when(!selected, move |el| el.hover(move |s| s.bg(hover)))
         .on_click(move |ev, window, cx| on_select(ev, window, cx))
         .child(
             div()
@@ -115,6 +131,7 @@ pub fn connection_row(
         )
         .child(
             div()
+                .flex_none()
                 .w(px(72.0))
                 .text_color(p.text_secondary)
                 .text_size(px(tokens::MONO_SM.size))
@@ -123,7 +140,9 @@ pub fn connection_row(
         )
         .child(
             div()
+                .flex_none()
                 .w(px(88.0))
+                .whitespace_nowrap()
                 .text_color(p.text_secondary)
                 .text_size(px(tokens::SMALL.size))
                 .child(since),
@@ -133,18 +152,31 @@ pub fn connection_row(
                 .flex_1()
                 .min_w(px(120.0))
                 .flex()
-                .flex_col()
-                .child(div().truncate().child(conn.last_action.clone()))
+                .items_center()
+                .gap(px(tokens::space::SM))
                 .child(
                     div()
-                        .text_color(p.text_muted)
+                        .min_w(px(0.0))
+                        .truncate()
+                        .child(conn.last_action.clone()),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .whitespace_nowrap()
+                        .text_color(p.text_secondary)
                         .text_size(px(tokens::SMALL.size))
                         .child(last),
                 ),
         )
-        .child(div().w(px(90.0)).child(scope_badge(theme, conn)))
         .child(
-            div().w(px(88.0)).child(
+            div()
+                .flex_none()
+                .w(px(90.0))
+                .child(scope_badge(theme, conn)),
+        )
+        .child(
+            div().flex_none().w(px(88.0)).child(
                 button(
                     theme,
                     SharedString::from(format!("conn-revoke-{}", conn.id)),

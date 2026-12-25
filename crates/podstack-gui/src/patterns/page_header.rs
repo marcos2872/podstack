@@ -14,7 +14,11 @@ pub fn page_header(
 ) -> Div {
     let p = theme.palette;
     let subtitle = subtitle.into();
-    let mut right = div().flex().items_center().gap(px(tokens::space::MD));
+    let mut right = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(tokens::space::MD));
     for action in actions {
         right = right.child(action);
     }
@@ -33,6 +37,7 @@ pub fn page_header(
             div()
                 .flex()
                 .flex_col()
+                .flex_1()
                 .gap(px(tokens::space::TWO_XS))
                 .min_w(px(0.0))
                 .child(
@@ -69,7 +74,11 @@ pub fn detail_header(
 ) -> Div {
     let p = theme.palette;
     let subtitle = subtitle.into();
-    let mut right = div().flex().items_center().gap(px(tokens::space::MD));
+    let mut right = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(tokens::space::MD));
     for action in actions {
         right = right.child(action);
     }
@@ -95,6 +104,7 @@ pub fn detail_header(
                     div()
                         .flex()
                         .flex_col()
+                        .flex_1()
                         .gap(px(tokens::space::TWO_XS))
                         .min_w(px(0.0))
                         .child(

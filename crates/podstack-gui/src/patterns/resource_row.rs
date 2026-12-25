@@ -2,10 +2,11 @@
 //! `ResourceRow` (§4.4): linha 36/30, hover, seleção e foco internos.
 
 use crate::components::status::{status_dot, StatusTone};
+use crate::components::{focus_ring_shadow_inner, focus_ring_visible_inner};
 use crate::theme::tokens::{self, size, UI_FONT};
 use crate::theme::Theme;
 use gpui::prelude::*;
-use gpui::{div, px, Div, ElementId, SharedString, Stateful};
+use gpui::{div, px, AnyElement, Div, ElementId, SharedString, Stateful};
 
 pub fn container_tone(state: crate::backend::view_models::ContainerState) -> StatusTone {
     use crate::backend::view_models::ContainerState as S;
@@ -39,10 +40,12 @@ pub fn row_frame(
 ) -> Stateful<Div> {
     let p = theme.palette;
     let hover_bg = p.bg_hover;
+    let focus = p.focus_ring;
     let base = div()
         .id(id)
         .role(gpui::Role::ListItem)
         .aria_selected(selected)
+        .group("resource-row")
         .flex()
         .items_center()
         .gap(px(tokens::space::LG))
@@ -58,16 +61,42 @@ pub fn row_frame(
         })
         .text_color(p.text_primary)
         .text_size(px(tokens::BODY.size))
-        .font_family(UI_FONT);
+        .font_family(UI_FONT)
+        .focusable()
+        .focus_visible(focus_ring_visible_inner(focus));
     let base = if focused {
-        base.border_1().border_color(p.focus_ring)
+        base.shadow(focus_ring_shadow_inner(focus))
+            .aria_active_descendant()
     } else {
         base
     };
     if interactive {
-        base.cursor_pointer().hover(move |s| s.bg(hover_bg))
+        // Hover nunca sobrescreve a seleção: linha selecionada permanece com
+        // bg.selection; apenas linhas normais ganham bg.hover.
+        base.cursor_pointer()
+            .when(!selected, move |el| el.hover(move |s| s.bg(hover_bg)))
     } else {
         base
+    }
+}
+
+/// Coluna de ações da linha com a mesma largura do cabeçalho; ações aparecem
+/// em hover/foco/seleção (reveladas pelo chamador), sem overflow.
+pub fn actions_cell(children: Vec<AnyElement>, revealed: bool) -> Div {
+    let mut el = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_end()
+        .gap(px(tokens::space::XS))
+        .w(px(crate::patterns::resource_list::ACTIONS_WIDTH));
+    for child in children {
+        el = el.child(child);
+    }
+    if revealed {
+        el
+    } else {
+        el.opacity(0.0)
     }
 }
 
@@ -106,6 +135,7 @@ pub fn col_cell(theme: &Theme, width: f32, mono: bool) -> Div {
             tokens::SMALL.size
         }))
         .line_height(px(tokens::SMALL.line))
+        .whitespace_nowrap()
         .font_family(if mono { tokens::MONO_FONT } else { UI_FONT })
         .truncate()
 }

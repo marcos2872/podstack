@@ -7,6 +7,7 @@ use crate::theme::tokens::{self, size, MONO_FONT, UI_FONT};
 use crate::theme::Theme;
 use gpui::prelude::*;
 use gpui::{div, px, AnyElement, Div, IntoElement, SharedString};
+use rust_i18n::t;
 
 /// Filtra linhas pela busca (case-insensitive) e devolve as visíveis.
 pub fn filter_log_lines<'a>(lines: &'a [LogLine], query: &str) -> Vec<&'a LogLine> {
@@ -32,6 +33,8 @@ pub fn log_body(
     let filtered = filter_log_lines(lines, query);
     let mut body = div()
         .id("log-viewer-body")
+        .role(gpui::Role::Log)
+        .aria_label(t!("Logs").to_string())
         .flex()
         .flex_col()
         .flex_1()
@@ -39,6 +42,8 @@ pub fn log_body(
         .w_full()
         .p(px(tokens::space::LG))
         .overflow_y_scroll()
+        .scrollbar_width(px(4.0))
+        .when(!wrap, |el| el.overflow_x_scroll())
         .bg(theme.code_bg())
         .text_size(px(tokens::MONO.size))
         .line_height(px(tokens::MONO.line))
@@ -46,10 +51,10 @@ pub fn log_body(
     if filtered.is_empty() {
         body = body.child(
             div()
-                .text_color(p.text_muted)
+                .text_color(p.text_secondary)
                 .font_family(UI_FONT)
                 .text_size(px(tokens::SMALL.size))
-                .child("Nenhuma saída ainda."),
+                .child(t!("Nenhuma saída ainda.").to_string()),
         );
     } else {
         for line in filtered {
@@ -62,6 +67,7 @@ pub fn log_body(
                 .items_start()
                 .gap(px(tokens::space::MD))
                 .w_full()
+                .min_w(px(0.0))
                 .text_color(color);
             if show_timestamps {
                 row = row.child(
@@ -91,13 +97,17 @@ pub fn log_body(
 /// [Seguir] [Buscar] [Wrap] [Timestamps] [Exportar] [Limpar] e ações.
 pub fn log_toolbar(theme: &Theme) -> Div {
     let p = theme.palette;
+    // Em 360 px os controles podem quebrar para uma segunda linha em vez de
+    // cortar "Timestamps"/espremer a busca; controles usam `flex_none`.
     div()
         .flex()
+        .flex_wrap()
         .items_center()
         .gap(px(tokens::space::MD))
-        .h(px(32.0))
+        .min_h(px(32.0))
         .flex_none()
         .px(px(tokens::space::LG))
+        .py(px(tokens::space::XS))
         .border_b_1()
         .border_color(p.border_subtle)
         .bg(p.bg_surface)

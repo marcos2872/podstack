@@ -6,6 +6,7 @@ use crate::app::AppModel;
 use crate::components::badge::{badge, BadgeKind};
 use crate::components::button::{dialog_button, ButtonVariant};
 use crate::components::dialog::{dialog_body, dialog_card, dialog_footer, dialog_header, scrim};
+use crate::components::focus_ring_visible;
 use crate::format::{format_countdown, format_decimal};
 use crate::patterns::app_shell::divider_v;
 use crate::theme::tokens::{self, radius, UI_FONT};
@@ -15,14 +16,24 @@ use gpui::{div, px, relative, AnyElement, Context, IntoElement, MouseButton, Win
 use podstack_core::policy::ApprovalDecision;
 use rust_i18n::t;
 
-fn time_bar(theme: &Theme, ratio: f32, warning: bool) -> gpui::Div {
+fn time_bar(theme: &Theme, ratio: f32, warning: bool) -> gpui::Stateful<gpui::Div> {
     let p = theme.palette;
-    div().w_full().h(px(2.0)).bg(p.bg_active).child(
-        div()
-            .h_full()
-            .w(relative(ratio.clamp(0.0, 1.0)))
-            .bg(if warning { p.danger_fg } else { p.warning_fg }),
-    )
+    let ratio = ratio.clamp(0.0, 1.0);
+    div()
+        .id("approval-time-bar")
+        .role(gpui::Role::ProgressIndicator)
+        .aria_label(t!("Tempo restante").to_string())
+        .aria_min_numeric_value(0.0)
+        .aria_max_numeric_value(1.0)
+        .aria_numeric_value(ratio as f64)
+        .w_full()
+        .h(px(2.0))
+        .bg(p.bg_active)
+        .child(div().h_full().w(relative(ratio)).bg(if warning {
+            p.danger_fg
+        } else {
+            p.warning_fg
+        }))
 }
 
 impl AppModel {
@@ -88,13 +99,41 @@ impl AppModel {
         }));
 
         let card_id = "approval-dialog";
+        let countdown_text = format_countdown(remaining);
+        let expiry = t!("expira em %{time}", time = countdown_text);
+        let position = if self.approvals.len() > 1 {
+            let pos = self
+                .approvals
+                .iter()
+                .position(|a| a.id == approval.id)
+                .map(|i| i + 1)
+                .unwrap_or(1);
+            Some(t!(
+                "%{position} de %{total}",
+                position = pos,
+                total = self.approvals.len()
+            ))
+        } else {
+            None
+        };
+        let header_focus = p.focus_ring;
         let header = dialog_header(theme, t!("Permissão de agente").to_string()).child(
             div()
                 .flex()
                 .items_center()
                 .gap(px(tokens::space::MD))
+                .when_some(position, |el, pos| {
+                    el.child(
+                        div()
+                            .text_color(p.text_secondary)
+                            .text_size(px(tokens::MONO_SM.size))
+                            .font_family(tokens::MONO_FONT)
+                            .child(pos),
+                    )
+                })
                 .child(
                     div()
+                        .whitespace_nowrap()
                         .text_color(if warning {
                             p.danger_text
                         } else {
@@ -102,17 +141,7 @@ impl AppModel {
                         })
                         .text_size(px(tokens::MONO_SM.size))
                         .font_family(tokens::MONO_FONT)
-                        .child(format_countdown(remaining)),
-                )
-                .child(
-                    div()
-                        .text_color(p.text_secondary)
-                        .text_size(px(tokens::MONO_SM.size))
-                        .font_family(tokens::MONO_FONT)
-                        .child(format!(
-                            "{}",
-                            t!("expira em %{time}", time = format_countdown(remaining))
-                        )),
+                        .child(expiry.clone()),
                 )
                 .child(
                     div()
@@ -125,6 +154,9 @@ impl AppModel {
                         .size(px(tokens::size::TARGET_MIN))
                         .rounded(px(radius::SM))
                         .cursor_pointer()
+                        .focusable()
+                        .tab_stop(true)
+                        .focus_visible(focus_ring_visible(header_focus))
                         .hover(move |s| s.bg(p.bg_hover))
                         .on_click(cx.listener(|this, _, _, cx| {
                             if let Some(id) = this.approval_dialog_id.clone() {
@@ -140,6 +172,7 @@ impl AppModel {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap(px(tokens::space::MD))
                     .child(badge(theme, approval.agent_identity(), BadgeKind::Accent))
@@ -151,15 +184,19 @@ impl AppModel {
                         } else {
                             BadgeKind::Warning
                         },
-                    ))
-                    .child(
-                        div()
-                            .text_color(p.text_primary)
-                            .text_size(px(tokens::TITLE_CARD.size))
-                            .font_weight(tokens::TITLE_CARD.weight)
-                            .font_family(UI_FONT)
-                            .child(title),
-                    ),
+                    )),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .min_w(px(0.0))
+                    .whitespace_normal()
+                    .text_color(p.text_primary)
+                    .text_size(px(tokens::TITLE_CARD.size))
+                    .line_height(px(tokens::TITLE_CARD.line))
+                    .font_weight(tokens::TITLE_CARD.weight)
+                    .font_family(UI_FONT)
+                    .child(title.clone()),
             )
             .child(
                 div()
@@ -220,6 +257,8 @@ impl AppModel {
                     )
                     .child(
                         div()
+                            .min_w(px(0.0))
+                            .whitespace_normal()
                             .text_color(p.text_secondary)
                             .text_size(px(tokens::MONO_SM.size))
                             .line_height(px(tokens::MONO_SM.line))
@@ -241,7 +280,7 @@ impl AppModel {
                     .id(card_id)
                     .role(gpui::Role::AlertDialog)
                     .aria_label(title_text(&approval))
-                    .aria_description(consequence.clone())
+                    .aria_description(format!("{consequence} — {expiry}"))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(header)
                     .child(body)

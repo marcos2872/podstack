@@ -2,11 +2,13 @@
 //! `FileBrowser` (§4.16): lista de 32 px com ícone, nome, tamanho e data.
 
 use crate::backend::view_models::FileEntryVm;
+use crate::components::tooltip::with_tooltip;
 use crate::format::{format_bytes, format_log_time};
 use crate::theme::tokens::{self, radius, size, UI_FONT};
 use crate::theme::Theme;
 use gpui::prelude::*;
 use gpui::{div, px, AnyElement, Div, IntoElement};
+use rust_i18n::t;
 
 pub fn path_bar(theme: &Theme, path: &str) -> Div {
     let p = theme.palette;
@@ -54,11 +56,21 @@ pub fn file_list(theme: &Theme, entries: &[FileEntryVm], filter: &str) -> AnyEle
                 .text_color(p.text_secondary)
                 .text_size(px(tokens::SMALL.size))
                 .font_family(UI_FONT)
-                .child("Pasta vazia"),
+                .child(t!("Pasta vazia").to_string()),
         );
     } else {
-        for entry in visible {
+        for (idx, entry) in visible.into_iter().enumerate() {
             let glyph = if entry.is_dir { "▸" } else { "·" };
+            let name_tooltip = entry.name.clone();
+            let name_cell = with_tooltip(
+                div()
+                    .id(("file-name", idx))
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .truncate()
+                    .child(entry.name.clone()),
+                name_tooltip,
+            );
             body = body.child(
                 div()
                     .flex()
@@ -82,13 +94,7 @@ pub fn file_list(theme: &Theme, entries: &[FileEntryVm], filter: &str) -> AnyEle
                             })
                             .child(glyph),
                     )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .truncate()
-                            .child(entry.name.clone()),
-                    )
+                    .child(name_cell)
                     .when_some(entry.size_bytes, |el, bytes| {
                         el.child(
                             div()

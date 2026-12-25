@@ -7,6 +7,7 @@ use crate::theme::tokens::{self, radius, UI_FONT};
 use crate::theme::Theme;
 use gpui::prelude::*;
 use gpui::{div, px, AnyElement, IntoElement};
+use rust_i18n::t;
 
 pub fn port_forward_table<F>(
     theme: &Theme,
@@ -40,8 +41,20 @@ where
             .text_size(px(tokens::SMALL.size))
             .font_family(UI_FONT)
             .text_color(p.text_secondary)
-            .child(div().w(px(64.0)).child("SSH"))
-            .child(div().flex_1().child(ssh_target.to_string()))
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(92.0))
+                    .whitespace_nowrap()
+                    .child("SSH"),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .truncate()
+                    .child(ssh_target.to_string()),
+            )
             .child(badge(theme, "fixo", BadgeKind::Neutral)),
     );
     if ports.is_empty() {
@@ -51,7 +64,7 @@ where
                 .text_color(p.text_secondary)
                 .text_size(px(tokens::SMALL.size))
                 .font_family(UI_FONT)
-                .child("Nenhuma porta encaminhada além do SSH."),
+                .child(t!("Nenhuma porta encaminhada além do SSH.").to_string()),
         );
     }
     for port in ports {
@@ -69,7 +82,9 @@ where
             .text_color(p.text_primary)
             .child(
                 div()
-                    .w(px(64.0))
+                    .flex_none()
+                    .w(px(92.0))
+                    .whitespace_nowrap()
                     .child(format!("{} → {}", port.host_port, port.guest_port)),
             )
             .child(div().flex_none().w(px(48.0)).child(badge(

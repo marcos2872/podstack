@@ -30,24 +30,46 @@ pub fn table_header(theme: &Theme, cells: Vec<AnyElement>) -> Div {
     row
 }
 
+/// Largura reservada da coluna de ações (heading e linhas devem usar o mesmo
+/// valor; 3×28 + 2×4 = 92 cabe com folga em 96 px).
+pub const ACTIONS_WIDTH: f32 = 96.0;
+
+/// Cabeçalho só alinha à direita quando a coluna é numérica.
+pub fn header_aligns_right(numeric: bool) -> bool {
+    numeric
+}
+
+/// A coluna de ações comporta três alvos mínimos de 28 px + dois gaps de 4.
+pub fn actions_width_fits(count: usize) -> bool {
+    let required = count as f32 * 28.0 + count.saturating_sub(1) as f32 * 4.0;
+    required <= ACTIONS_WIDTH
+}
+
 pub fn header_cell(theme: &Theme, label: &str, flex: bool, width: f32, numeric: bool) -> Div {
+    // Texto/ID/Subnet ficam à esquerda; apenas colunas numéricas alinham à
+    // direita (com mono/tabular), batendo com as células da linha.
     let mut cell = div()
         .flex_none()
         .text_color(theme.palette.text_muted)
         .text_size(px(tokens::LABEL.size))
         .font_weight(tokens::LABEL.weight)
         .font_family(UI_FONT)
-        .text_right()
+        .whitespace_nowrap()
         .child(label.to_string());
     if flex {
         cell = cell.flex_1().min_w(px(width));
     } else {
         cell = cell.w(px(width));
     }
-    if numeric {
+    if header_aligns_right(numeric) {
         cell = cell.text_right().font_family(tokens::MONO_FONT);
     }
     cell
+}
+
+/// Célula vazia do cabeçalho alinhada à coluna de ações da linha.
+pub fn actions_header_cell() -> Div {
+    div().w(px(ACTIONS_WIDTH)).flex_none()
 }
 
 /// Lista virtualizada com altura fixa por linha.
@@ -91,4 +113,22 @@ pub fn result_count(theme: &Theme, visible: usize, total: usize, noun: &str) -> 
 
 pub fn _shared_string(text: &str) -> SharedString {
     SharedString::from(text.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn textual_headers_are_left_aligned() {
+        assert!(!header_aligns_right(false));
+        assert!(header_aligns_right(true));
+    }
+
+    #[test]
+    fn actions_column_fits_three_targets() {
+        assert!(actions_width_fits(3));
+        assert!(!actions_width_fits(4));
+        assert_eq!(ACTIONS_WIDTH, 96.0);
+    }
 }
