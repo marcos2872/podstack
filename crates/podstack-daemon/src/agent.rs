@@ -1374,6 +1374,12 @@ pub fn validate_local_paths(
         | "compose.stop"
         | "compose.start"
         | "compose.logs.subscribe" => {
+            let project_root = ["projectPath", "projectDir", "project_dir", "path", "dir"]
+                .iter()
+                .find_map(|key| match get(key) {
+                    Some(Value::String(raw)) if !raw.trim().is_empty() => Some(raw.clone()),
+                    _ => None,
+                });
             for key in [
                 "projectPath",
                 "projectDir",
@@ -1382,7 +1388,26 @@ pub fn validate_local_paths(
                 "dir",
                 "file",
             ] {
-                push(key, get(key), Use::Read);
+                let Some(Value::String(raw)) = get(key) else {
+                    continue;
+                };
+                if key == "file" && !std::path::Path::new(raw).is_absolute() {
+                    let Some(root) = project_root.as_deref() else {
+                        return Err(RpcError::with_data(
+                            codes::PODSTACK_INVALID_PARAMS,
+                            "O arquivo Compose relativo exige projectPath no mesmo pedido.",
+                            json!({"field": "file"}),
+                        ));
+                    };
+                    let joined = std::path::Path::new(root).join(raw);
+                    fields.push((
+                        key.to_string(),
+                        joined.to_string_lossy().into_owned(),
+                        Use::Read,
+                    ));
+                } else {
+                    fields.push((key.to_string(), raw.clone(), Use::Read));
+                }
             }
         }
         "builds.start" => {

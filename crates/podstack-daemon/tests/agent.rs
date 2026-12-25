@@ -1028,6 +1028,33 @@ fn validate_local_paths_covers_file_compose_build_and_machine_fields() {
     )
     .unwrap_err();
     assert_eq!(err.error_code(), "PODSTACK_INVALID_PARAMS");
+
+    // compose.up: file relativo resolve contra projectPath dentro da raiz.
+    let project = root.join("proj");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("compose.override.yaml"), b"services: {}\n").unwrap();
+    validate_local_paths(
+        &settings,
+        "compose.up",
+        &json!({"projectPath": project, "file": "compose.override.yaml"}),
+    )
+    .expect("file relativo dentro do projeto permitido");
+    // escape por '..' é rejeitado
+    let err = validate_local_paths(
+        &settings,
+        "compose.up",
+        &json!({"projectPath": project, "file": "../outside.yaml"}),
+    )
+    .unwrap_err();
+    assert_eq!(err.error_code(), "PODSTACK_PERMISSION_DENIED");
+    // file relativo sem projectPath: erro claro de params
+    let err = validate_local_paths(
+        &settings,
+        "compose.up",
+        &json!({"file": "compose.override.yaml"}),
+    )
+    .unwrap_err();
+    assert_eq!(err.error_code(), "PODSTACK_INVALID_PARAMS");
 }
 
 #[tokio::test]

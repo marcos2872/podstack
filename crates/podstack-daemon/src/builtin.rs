@@ -349,6 +349,16 @@ fn parse_since(raw: &str) -> Option<chrono::DateTime<chrono::Utc>> {
 
 const MAX_LOG_LINE_BYTES: usize = 256 * 1024;
 const MAX_LOG_SCAN_BYTES: u64 = 8 * 1024 * 1024;
+/// Teto total do texto dos logs já escapado para JSON (deixa margem para o
+/// frame NDJSON de 8 MiB e evita respostas/relatórios sem limite).
+const MAX_LOG_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+
+/// Bytes que uma linha ocupa serializada como string JSON (aspas/escapes).
+fn json_string_bytes(text: &str) -> usize {
+    serde_json::to_vec(text)
+        .map(|bytes| bytes.len())
+        .unwrap_or(text.len())
+}
 
 enum BoundedLine {
     Line(Vec<u8>),
@@ -567,8 +577,12 @@ fn read_logs(paths: &Paths, params: &Value, default_tail: usize) -> (Vec<String>
     files.sort();
     let mut lines: VecDeque<String> = VecDeque::with_capacity(tail.min(1024));
     let mut truncated = false;
+    let mut used_bytes = 0usize;
 
-    let parse_and_push = |raw_text: &str, lines: &mut VecDeque<String>, truncated: &mut bool| {
+    let parse_and_push = |raw_text: &str,
+                          lines: &mut VecDeque<String>,
+                          truncated: &mut bool,
+                          used_bytes: &mut usize| {
         let raw_line = raw_text.trim();
         if raw_line.is_empty() {
             return;
@@ -578,10 +592,25 @@ fn read_logs(paths: &Paths, params: &Value, default_tail: usize) -> (Vec<String>
         else {
             return;
         };
+        let cost = json_string_bytes(&message);
         if lines.len() >= tail {
-            lines.pop_front();
+            if let Some(old) = lines.pop_front() {
+                *used_bytes = used_bytes.saturating_sub(json_string_bytes(&old));
+            }
             *truncated = true;
         }
+        while used_bytes.saturating_add(cost) > MAX_LOG_RESPONSE_BYTES {
+            let Some(old) = lines.pop_front() else {
+                break;
+            };
+            *used_bytes = used_bytes.saturating_sub(json_string_bytes(&old));
+            *truncated = true;
+        }
+        if used_bytes.saturating_add(cost) > MAX_LOG_RESPONSE_BYTES {
+            *truncated = true;
+            return;
+        }
+        *used_bytes += cost;
         lines.push_back(message);
     };
 
@@ -632,7 +661,7 @@ fn read_logs(paths: &Paths, params: &Value, default_tail: usize) -> (Vec<String>
                     let Ok(raw_text) = String::from_utf8(bytes) else {
                         continue;
                     };
-                    parse_and_push(&raw_text, &mut lines, &mut truncated);
+                    parse_and_push(&raw_text, &mut lines, &mut truncated, &mut used_bytes);
                 }
                 Err(_) => break,
             }
@@ -799,7 +828,7 @@ fn read_logs(paths: &Paths, params: &Value, default_tail: usize) -> (Vec<String>
                         continue;
                     }
                     if let Ok(raw_text) = std::str::from_utf8(raw) {
-                        parse_and_push(raw_text, &mut lines, &mut truncated);
+                        parse_and_push(raw_text, &mut lines, &mut truncated, &mut used_bytes);
                     } else {
                         truncated = true;
                     }
@@ -1706,6 +1735,53 @@ mod tests {
             .unwrap()
             .contains(&format!("linha {}", line_count - 3)));
         assert_eq!(logs["truncated"], json!(true));
+    }
+
+    #[tokio::test]
+    async fn logs_and_report_are_bounded_below_frame_limit() {
+        use std::io::Write;
+        let (dir, service) = temp_service();
+        let logs_dir = dir.path().join("state").join("logs");
+        std::fs::create_dir_all(&logs_dir).expect("logs dir");
+        let log_path = logs_dir.join("huge.log");
+        let file = std::fs::File::create(&log_path).expect("log file");
+        let mut writer = std::io::BufWriter::new(file);
+        let line = "\"".repeat(64 * 1024);
+        for _ in 0..100 {
+            writeln!(writer, "{line}").expect("write log");
+        }
+        writer.flush().expect("flush log");
+        assert!(std::fs::metadata(&log_path).unwrap().len() > 6 * 1024 * 1024);
+        assert!(
+            std::fs::metadata(&log_path).unwrap().len() < MAX_LOG_SCAN_BYTES,
+            "fixture deve caber no scan para exercitar o cap total"
+        );
+
+        let logs = call_method(&service, "system.logs", json!({"tail": 500})).await;
+        assert_eq!(logs["truncated"], json!(true));
+        let lines = logs["lines"].as_array().expect("lines");
+        assert!(!lines.is_empty());
+        let serialized = serde_json::to_vec(&logs).expect("serialize logs");
+        assert!(
+            serialized.len() <= podstack_protocol::MAX_FRAME_BYTES,
+            "resposta system.logs excedeu frame: {} bytes",
+            serialized.len()
+        );
+
+        let report = call_method(&service, "system.report", json!({"includeLogs": true})).await;
+        let report_path = report["path"].as_str().expect("report path");
+        let contents = std::fs::read(report_path).expect("read report");
+        assert!(
+            contents.len() <= podstack_protocol::MAX_FRAME_BYTES,
+            "report com logs excedeu frame: {} bytes",
+            contents.len()
+        );
+        let parsed: Value = serde_json::from_slice(&contents).expect("report json");
+        assert_eq!(parsed["logs"]["truncated"], json!(true));
+        assert!(!parsed["logs"]["lines"]
+            .as_array()
+            .expect("report lines")
+            .is_empty());
     }
 
     #[tokio::test]
