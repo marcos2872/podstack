@@ -239,7 +239,8 @@ impl AppModel {
                     .text_size(px(tokens::SMALL.size))
                     .line_height(px(tokens::SMALL.line))
                     .font_family(UI_FONT)
-                    .child("⚠")
+                    .font_weight(tokens::BODY_MEDIUM.weight)
+                    .child("!")
                     .child(consequence.clone()),
             )
             .child(

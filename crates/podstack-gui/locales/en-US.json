@@ -696,5 +696,11 @@
   "remover uma imagem": "remove an image",
   "remover uma rede": "remove a network",
   "restaurar um snapshot": "restore a snapshot",
-  "transferir um arquivo": "transfer a file"
+  "transferir um arquivo": "transfer a file",
+  "LOCAL → DESTINO": "HOST → GUEST",
+  "PROTOCOLO": "PROTOCOL",
+  "REDE": "NETWORK",
+  "RÓTULO": "LABEL",
+  "fixo": "fixed",
+  "Portas encaminhadas": "Forwarded ports"
 }

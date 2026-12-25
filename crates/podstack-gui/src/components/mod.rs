@@ -9,6 +9,7 @@ pub mod button;
 pub mod checkbox;
 pub mod dialog;
 pub mod empty_state;
+pub mod fade;
 pub mod icon_button;
 pub mod input;
 pub mod key_value;

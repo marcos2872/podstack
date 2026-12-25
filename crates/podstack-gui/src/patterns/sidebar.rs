@@ -6,6 +6,7 @@ use crate::app::{engine_summary, AppModel, Route};
 use crate::components::badge::{badge, badge_max_count, BadgeKind};
 use crate::components::focus_ring_visible_inner;
 use crate::components::tooltip::with_tooltip;
+use crate::patterns::app_shell::status_bar_state;
 use crate::theme::tokens::{self, radius, size, UI_FONT};
 use crate::theme::Theme;
 use gpui::prelude::*;
@@ -24,6 +25,8 @@ impl AppModel {
         let width = if rail { size::RAIL } else { size::SIDEBAR };
         let active = self.route.nav_index();
         let pending = self.approvals.len();
+        let offline = self.daemon.is_offline();
+        let status = status_bar_state(offline, rail, false, pending, false);
         let counts = (
             self.containers.len(),
             self.images.len(),
@@ -212,7 +215,7 @@ impl AppModel {
                         )
                         .when(!rail, |el| el.child(label.clone())),
                 );
-            if !rail {
+            if !rail && status.show_counts {
                 if let Some(count) = count {
                     item = item.child(
                         div()
@@ -302,7 +305,7 @@ impl AppModel {
                     )
                     .when(!rail, |el| el.child(agents_label.clone())),
             );
-        if pending > 0 {
+        if status.show_pending {
             agents_item =
                 agents_item.child(badge(theme, badge_max_count(pending), BadgeKind::Warning));
         }
@@ -314,14 +317,9 @@ impl AppModel {
 
         // Rodapé: cápsula do engine + Configurações + recolher
         let (engine_main, engine_suffix) = engine_summary(&self.daemon);
-        let engine_text = if self.daemon.is_offline() {
-            t!("Daemon offline").to_string()
-        } else if !self.daemon.is_online() {
-            t!("Conectando ao daemon…").to_string()
-        } else {
-            format!("{engine_main}{engine_suffix}")
-        };
-        let dot_color = if self.daemon.is_offline() {
+        let engine_text = format!("{engine_main}{engine_suffix}");
+        let (engine_line1, engine_line2) = engine_capsule_lines(&engine_main, &engine_suffix);
+        let dot_color = if offline {
             p.danger_fg
         } else if self.daemon.is_online() {
             p.running
@@ -336,23 +334,38 @@ impl AppModel {
             .border_t_1()
             .border_color(p.border_subtle);
         if !rail {
+            let mut engine_col = div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w(px(0.0))
+                .text_size(px(tokens::SMALL.size))
+                .line_height(px(tokens::SMALL.line))
+                .font_family(tokens::MONO_FONT)
+                .child(
+                    div()
+                        .truncate()
+                        .text_color(p.text_secondary)
+                        .child(engine_line1),
+                );
+            if !engine_line2.is_empty() {
+                engine_col = engine_col.child(
+                    div()
+                        .whitespace_normal()
+                        .text_color(p.text_muted)
+                        .child(engine_line2),
+                );
+            }
             let engine_row = div()
                 .id("engine-summary")
+                .role(gpui::Role::Status)
+                .aria_label(engine_text.clone())
                 .flex()
                 .items_center()
                 .gap(px(tokens::space::SM))
                 .px(px(tokens::space::XS))
                 .child(div().flex_none().size(px(8.0)).rounded_full().bg(dot_color))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .truncate()
-                        .text_size(px(tokens::SMALL.size))
-                        .font_family(tokens::MONO_FONT)
-                        .text_color(p.text_secondary)
-                        .child(engine_text.clone()),
-                );
+                .child(engine_col);
             footer = footer.child(with_tooltip(engine_row, engine_text));
         }
         let mut settings_btn = div()
@@ -447,5 +460,49 @@ impl AppModel {
         col = col.child(footer);
         let _ = window;
         col.into_any_element()
+    }
+}
+
+/// Divide o resumo do engine em duas linhas legíveis na sidebar de 224 px:
+/// ex. `("Podman 0.2.0-dev · rootless", "")` → `("Podman 0.2.0-dev", "rootless")`.
+pub fn engine_capsule_lines(engine_main: &str, engine_suffix: &str) -> (String, String) {
+    let (head, tail) = match engine_main.split_once(" · ") {
+        Some((head, tail)) => (head, Some(tail)),
+        None => (engine_main, None),
+    };
+    let second = match (tail, engine_suffix.is_empty()) {
+        (Some(tail), true) => tail.to_string(),
+        (Some(tail), false) => format!("{tail}{engine_suffix}"),
+        (None, true) => String::new(),
+        (None, false) => engine_suffix.trim_start_matches(" · ").to_string(),
+    };
+    (head.to_string(), second)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn engine_capsule_splits_version_and_mode() {
+        assert_eq!(
+            engine_capsule_lines("Podman 0.2.0-dev · rootless", ""),
+            ("Podman 0.2.0-dev".to_string(), "rootless".to_string())
+        );
+        assert_eq!(
+            engine_capsule_lines("Podman 5.8 · rootful", " · aguardando engine"),
+            (
+                "Podman 5.8".to_string(),
+                "rootful · aguardando engine".to_string()
+            )
+        );
+        assert_eq!(
+            engine_capsule_lines("Daemon offline", ""),
+            ("Daemon offline".to_string(), String::new())
+        );
+        assert_eq!(
+            engine_capsule_lines("Conectando ao daemon…", ""),
+            ("Conectando ao daemon…".to_string(), String::new())
+        );
     }
 }
