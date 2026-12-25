@@ -1234,6 +1234,12 @@ fn list_token_files(paths: &Paths) -> Vec<(String, PathBuf)> {
 /// falhas/avisos (o binário converte em exit code 1).
 pub fn doctor() -> Result<bool> {
     let report = doctor_report();
+    doctor_with_report(&report)
+}
+
+/// Imprime um relatório já computado e devolve `Ok(true)` se saudável.
+/// Evita recomputar `doctor_report()` quando o chamador já o construiu.
+pub fn doctor_with_report(report: &Value) -> Result<bool> {
     println!(
         "podstack agent doctor: versão {}",
         env!("CARGO_PKG_VERSION")

@@ -147,23 +147,28 @@ fn run_agent(args: &[String]) -> i32 {
                 podstack_agent::status()
             }
         }
-        "doctor" => match serde_json::to_string_pretty(&podstack_agent::doctor_report()) {
-            Ok(text) if json_output => {
-                println!("{text}");
-                let report: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
-                if report.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
-                    Ok(())
-                } else {
-                    Err(anyhow::anyhow!("diagnóstico encontrou problemas"))
+        "doctor" => {
+            let report = podstack_agent::doctor_report();
+            if json_output {
+                match serde_json::to_string_pretty(&report) {
+                    Ok(text) => {
+                        println!("{text}");
+                        if report.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+                            Ok(())
+                        } else {
+                            Err(anyhow::anyhow!("diagnóstico encontrou problemas"))
+                        }
+                    }
+                    Err(err) => Err(anyhow::anyhow!(err)),
+                }
+            } else {
+                match podstack_agent::doctor_with_report(&report) {
+                    Ok(true) => Ok(()),
+                    Ok(false) => Err(anyhow::anyhow!("diagnóstico encontrou problemas")),
+                    Err(err) => Err(err),
                 }
             }
-            Err(err) => Err(anyhow::anyhow!(err)),
-            _ => match podstack_agent::doctor() {
-                Ok(true) => Ok(()),
-                Ok(false) => Err(anyhow::anyhow!("diagnóstico encontrou problemas")),
-                Err(err) => Err(err),
-            },
-        },
+        }
         "print-config" | "print_config" => podstack_agent::print_config(&client),
         other => {
             eprintln!("podstack agent: subcomando desconhecido '{other}'");
