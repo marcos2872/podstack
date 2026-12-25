@@ -116,3 +116,33 @@ What this change does: It fixes the 20 findings of Audit 1: adds `settings.*`, e
 Verdict: fix 1, 2, 3 and 4 first.
 Lean: about -10 lines possible (duplicated cancel branch in `maybe_track_operation`; dead code removal in Audit 1 was otherwise effective).
 Not checked: I did not compile or run tests, did not exercise real Podman/QEMU/GUI/Wayland, and relied on `validation-log.md` for the recorded test results; review is static over the diff plus connected code/docs.
+
+
+---
+
+## Resolution — Review 1
+
+Aplicado na rodada 1c em `feat/rust-gpui-port` (sem alterar o relatório original acima).
+Todos os achados Must/Should e os Nice foram corrigidos; testes herméticos adicionados para os
+casos de regressão (falham no código anterior).
+
+| # | Status | Rationale / mudança |
+|---|---|---|
+| 1 | **FIXED** | `validate_local_paths` cobre todos os aliases aceitos pelos handlers (`mounts[].source/src`, `destination/localPath/local_path`, `sourcePath/source_path/source` etc.); `allowed_roots` + `check_allowed_host_path` continuam canonicalizando e rejeitando traversal/symlink/fora da raiz. Testes unitários e no `agent.sock` com allowlist vazia e preenchida. |
+| 2 | **FIXED** | `Store` serializa todo `persist`/`commit_index`/`remove_from_index`/`load_all` em um `Mutex` compartilhado (RMW atômico do índice); `commit_index` cobre o import. `reconcile` adquire o lock por-machine e relê o metadado atual antes de gravar, pulando `provisioning/starting/stopping/deleting/deleted`. Teste de persists concorrentes e reconcile/transição. |
+| 3 | **FIXED** | `SettingsService` tem mutex de escrita em `settings.set/reset`; `Settings::save` usa `create_new` com sufixo único (`pid+counter+nanos`), `flush`+`sync_all`, `0600` e rename atômico (cleanup do temp em erro). Testes de saves concorrentes no core e N `settings.set` paralelos no daemon. |
+| 4 | **FIXED** | `settings.reset {}` parte do mapa atual, repõe defaults das chaves conhecidas e preserva chaves extras/migradas (`schemaVersion`, `setup.*`, `network.proxy`). Doc `api-rpc.md` e `13-agentic.md` alinhadas; teste com chaves extras. |
+| 5 | **FIXED** | O cap `agent.output.maxBytes` incide sobre o resultado final de `tools/call` (`structuredContent` + `content`), para sucesso e erro; quando truncado, `content[0].text` vira `[truncated]` (sem duplicar o envelope) e o preview é redigido/UTF-8 válido. Erros de serialização viram erro estável. Testes com strings grandes/UTF-8 em sucesso e erro. |
+| 6 | **FIXED** | `audit.export` valida lexicalmente, rejeita qualquer componente symlink e calcula o alvo sem efeitos antes de `create_dir_all`/abrir; também compara com o arquivo de auditoria antes de criar diretórios. Teste garante que traversal e symlink no pai não criam nada. |
+| 7 | **FIXED** | `read_logs` roda em `spawn_blocking`, faz scan limitado a 8 MiB a partir do fim de cada arquivo, lê linha a linha com `BufRead` (sem carregar arquivo inteiro), ignora linhas > 256 KiB e mantém só as últimas `tail` linhas em memória; `truncated` cobre descarte por cap/tail. Teste com log > 8 MiB e tail pequeno. |
+| 8 | **FIXED** | `ClientIdentity` guarda a impressão digital SHA-256 do token; cada requisição de agente revalida o token atual no disco (antes de executar e novamente antes do dispatch). Revogar/rotacionar token limpa a sessão e retorna `PODSTACK_PERMISSION_DENIED`; aprovações pendentes já eram negadas por `revoke_approvals`. Teste na mesma conexão após revoke. |
+| 9 | **FIXED** | `operations.create` removido de `classify_method` e adicionado a `is_agent_admin_method` (continua só no `control.sock`); `operations.get/cancel/list` seguem disponíveis. Teste no `agent.sock` espera `PODSTACK_PERMISSION_DENIED`. |
+| 10 | **FIXED** | `set_ports` e `import` seguram `state_lock` só em seções curtas de validação/reserva/commit; stop/start da VM, SSH config sync, stop da VM substituída e rename ficam fora com o lock por-machine, com revalidação curta antes do commit. Teste de concorrência com fake QEMU lento: `ports.set` em outra VM completa rápido durante o restart, e a mesma VM retorna `CONFLICT`. |
+| 11 | **FIXED** | Guard de teste compartilhado `i18n::locale_guard()` (`Mutex` estático) usado por todos os testes que alteram/afirmam locale em `i18n.rs`, `app.rs` e módulos de views/pattern; `cargo test -p podstack-gui --lib` repetido 5x em paralelo passou. |
+| 12 | **FIXED** | Novo teste CLI `machine_create_user_data_agent_mode_enforces_allowed_roots` com `PODSTACK_CAPABILITY` + `XDG_CONFIG_HOME` temporário cobre arquivo dentro da raiz (aceito e conteúdo enviado), fora da raiz, traversal, symlink escape e arquivo ausente (sem RPC), com env serializado por `ENV_LOCK`. |
+| 13 | **FIXED** | `docs/engineering/api-rpc.md` corrigido (`system.hello` `podman:{apiVersion,socket,mode}`, erro de settings `-32603`, reset preservando extras, logs/doctor) e `docs/port/13-agentic.md` atualizado (output cap final, revoke de sessão ativa, aliases de roots, `operations.create` humano-only, rate limit/output cap implementados). |
+| 14 | **FIXED** | `doctor_checks` recebe `self.engine_socket` e mostra o socket configurado/ativo; teste com `/run/podman/podman.sock`. |
+| 15 | **FIXED** | `AgentRuntime` recebe `with_engine_mode` do `DaemonConfig` (snapshot do startup); `policy_config` usa esse modo ativo em vez de reler `engine.mode` do arquivo. Teste confirma que `settings.set engine.mode` só vale após restart (nos dois sentidos). |
+| 16 | **FIXED** | `maybe_track_operation` removeu o bloco duplicado de cancelamento; o estado `cancel_requested` é avaliado uma vez no topo do loop e impede sobrescrever a operação cancelada enquanto o job termina. Testes de operações/cancelamento seguem verdes. |
+
+Veredito da rodada: 16/16 FIXED, sem WONTFIX/NOT REPRODUCIBLE.

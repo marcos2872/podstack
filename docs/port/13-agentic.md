@@ -63,12 +63,17 @@ deslizante de 60 s); excedente retorna `PODSTACK_PERMISSION_DENIED` com
 - `agent.callTimeoutSeconds`: aplicado ao dispatch de cada chamada de agente; estouro retorna
 `PODSTACK_TIMEOUT` (`retryable:true`). `agent.approval.timeoutSeconds` continua regendo a espera
 de aprovação.
-- `agent.output.maxBytes`: aplicado no MCP; respostas acima do teto viram
-`data:{truncated:true,maxBytes,originalBytes,preview,previewBytes}` (preview redigido e UTF-8
-seguro), mantendo o restante do envelope.
+- `agent.output.maxBytes`: aplicado no MCP ao resultado final de `tools/call` (tanto sucesso
+quanto erro, incluindo `structuredContent` + `content[0].text`). Em sucesso acima do teto o
+envelope mantém os campos e vira `data:{truncated:true,maxBytes,originalBytes,preview,previewBytes}`
+(preview redigido e UTF-8 seguro); em erro o marcador preserva `code`/`retryable` e adiciona
+`truncated`/`preview`. Quando truncado, o texto em `content` vira apenas `"[truncated]"` (sem
+duplicar o envelope); respostas pequenas seguem repetindo o envelope em `content[0].text`.
 - `agent.connections.list/revoke/revokeAll`: no `control.sock`, derivados dos tokens reais e da
 auditoria; `revoke` remove `<client>.token` e nega aprovações/sessões do cliente; `revokeAll`
-remove todos os tokens e aprovações pendentes. Negados no `agent.sock`.
+remove todos os tokens e aprovações pendentes. Sessões já autenticadas revalidam o token a cada
+chamada (impressão digital SHA-256), então revogar/rotacionar o token corta a conexão ativa na
+próxima requisição. Negados no `agent.sock`.
 - `--idempotency-key`: o daemon guarda em memória (TTL 10 min, até 256 chaves) o resultado de
 mutações bem-sucedidas por `método:chave` e devolve o mesmo resultado em retries.
 
@@ -139,9 +144,16 @@ Arquivos: `crates/podstack-daemon/src/{agent,admin,server}.rs`.
   gates `agent.exec.enabled`/`agent.files.enabled`; defaults `true` por D17);
   classe 4 e fora do catálogo negam sempre. `read-only` nega 1–3; `ask`
   permite 1 e pergunta 2/3; `allowTools` restringe, `denyTools` vence; rootful
-  sem `agent.allowRootful` nega mutações. `settings.set` só aceita allowlist
-  fixa (`general.language`, `appearance.theme`, `machines.cpus/memoryBytes/
-  diskBytes/isolated/default`); `agent.*`/`engine.*`/`network.*`/etc. negados.
+  sem `agent.allowRootful` nega mutações (usando o `engine.mode` ativo do daemon
+  até restart, não o valor recém-salvo em settings). `settings.set` via agente
+  só aceita allowlist fixa (`general.language`, `appearance.theme`,
+  `machines.cpus/memoryBytes/diskBytes/isolated/default`);
+  `agent.*`/`engine.*`/`network.*`/etc. negados. Caminhos do host
+  (`mounts[].source`/`src`, `userDataPath`, files upload/download em todos os
+  aliases `sourcePath`/`source_path`/`source`/`localPath`/`local_path`/
+  `destination`, exports/imports, `context*`, projeto Compose) são validados
+  contra as raízes canônicas de `agent.allowedLocalPaths` (vazio bloqueia tudo),
+  rejeitando `..`, symlink escape e caminhos fora da raiz.
 - **Aprovação:** classe 2/3 cria `ApprovalRequest` (id `apr_…`,
   capability, `args_hash` canônico redigido, risco, alvo, resumo, `expiresAt`)
   e bloqueia a chamada até decisão via RPC humano `agent.approvals.list` /
@@ -164,9 +176,10 @@ Arquivos: `crates/podstack-daemon/src/{agent,admin,server}.rs`.
   `agent.policy.get`, `agent.approvals.list/decide`, `audit.query`
   (filtros client/tool/capability/decision/risk/since/until + paginação),
   `audit.verify` (primeiro elo inválido), `audit.export` (JSON/CSV `0600`,
-  recusa sobrescrever o audit), `operations.create/get/cancel/list`.
-  `agent.sock` nega `agent.approvals.*`/`audit.*` e `agent.hello` é só o
-  handshake.
+  valida traversal/symlink antes de criar diretórios e recusa sobrescrever o
+  audit), `operations.create/get/cancel/list`. `operations.create` é exclusivo
+  do `control.sock` (humanos); `agent.sock` nega `operations.create`, além de
+  `agent.approvals.*`/`audit.*`, e `agent.hello` é só o handshake.
 - **Operações:** `OperationStore` em `state_dir/operations.json` (`0600`) com
   `op_…`, estado (`queued|running|succeeded|failed|cancelled`), progresso,
   result/error; `operations.cancel` é idempotente em terminal.
@@ -226,7 +239,10 @@ Chaves `agent.*` adicionadas com validação: `agent.mcp.enabled=false`,
 (10–300), `agent.callTimeoutSeconds=30` (5–120),
 `agent.approval.timeoutSeconds=120` (15–300), `agent.audit.retentionDays=30`
 (7–90), `agent.allowRootful=false`, `agent.mcp.http.enabled=false`,
-`agent.mcp.httpPort=7847`. Config em `config.json` (`0600`).
+`agent.mcp.httpPort=7847`. Config em `config.json` (`0600`), escrita atômica
+(temporário exclusivo + fsync + rename) e serializada no daemon; `settings.reset`
+sem `key` repõe os defaults conhecidos preservando chaves extras/migradas
+(`schemaVersion`, `setup.*`, `network.proxy`).
 
 ## 8. Testes herméticos
 
@@ -268,10 +284,10 @@ Chaves `agent.*` adicionadas com validação: `agent.mcp.enabled=false`,
 - **Dry-run em massa:** `prune` exige `confirm:true` (prévia recomendada via
   `system_df`); campo `dryRun` por tool não foi adicionado nesta etapa (o CLI
   ainda stub não o define). Prune genérico `system.reset`/`prune all` fica fora.
-- **Rate limit/limite de 4 em voo/output cap por byte:** settings e validação
-  existem, mas o enforcement de rate limit/in-flight e o corte por
-  `agent.output.maxBytes` no MCP ficam para o agente de CLI/servidor; o corte
-  por linhas e o `followSeconds ≤ 10` já estão ativos.
+- **Rate limit/output cap por byte:** aplicados (`agent.rateLimitPerMinute` no
+  `agent.sock` por cliente e `agent.output.maxBytes` no resultado final MCP,
+  inclusive erros); o corte por linhas e o `followSeconds ≤ 10` também estão
+  ativos. Limite de chamadas em voo (4) não foi implementado neste porte.
 - **`tokens.json` com hash:** o token cru fica em `tokens/<client>.token`
   (`0600`) e o daemon autentica por comparação em tempo constante; o arquivo
   espelho de hashes SHA-256 não foi criado nesta etapa.

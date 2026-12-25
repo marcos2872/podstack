@@ -106,14 +106,14 @@ interface Subscription { subscriptionId: string }
 |---|---|---|
 | `system.disk` | `{}` | `{checkedAt, thresholdPercent, low, filesystems:[{path, kind, totalBytes, freeBytes, availableBytes, usedPercent}], errors:[]}` |
 | `system.emulation` | `{}` | `{hostArch, handlers:[{name,interpreter,enabled}], foreignEmulation}` |
-| `system.hello` | `{client, version, api}` | `{apiVersion, daemonVersion, podman:{version,api,socket,rootless}}` |
+| `system.hello` | `{client, version, api}` | `{apiVersion, daemonVersion, podman:{apiVersion, socket, mode}}` |
 | `system.status` | `{}` | `{apiVersion, daemonVersion, state, engine:{mode, socket, reachable, version, apiVersion, note?}, agent:{policy, execEnabled, filesEnabled}}` — `engine.reachable` é sondado de forma assíncrona e curta em `GET /version` (fallback `/_ping`); `engine.version`/`engine.apiVersion` vêm do Podman (ou `null`); `note` só aparece quando o socket está indisponível/timeout/resposta inválida |
-| `system.doctor` | `{deep?:bool}` | `{ok, checks:[{id,status,detail,remediation}]}` (checks reais: daemon/engine/config; `deep` inclui kvm/tokens) |
+| `system.doctor` | `{deep?:bool}` | `{ok, checks:[{id,status,detail,remediation}]}` (checks reais: daemon/engine/config; `detail` de `engine.socket` usa o socket configurado/ativo; `deep` inclui kvm/tokens) |
 | `system.report` | `{includeLogs?:bool}` | `{path, bytes, sha256}` (JSON `0600` em `<state>/reports`, settings redigidas, doctor/engine; logs de `<state>/logs` se `includeLogs`) |
 | `system.df` | `{detailed?:bool}` | `{json, detailed, sections, totalReclaimableBytes}` (implementado no `EngineService` via Libpod `/system/df`) |
 | `system.stats.subscribe` | `{intervalSeconds?}` | `{subscriptionId, intervalSeconds, ts, host, containers, samples:[{ts,host,containers}], samplesCount:1, truncated:false, dropped:0}` — **coleta única** (sem thread/notificações) |
 | `system.stats.unsubscribe` | `{subscriptionId}` | `{subscriptionId, cancelled:false}` (compatibilidade; sem assinatura persistente) |
-| `system.logs` | `{since?, level?, component?, tail?}` | `{lines:string[], truncated, count}` (lê `<state>/logs/*.{log,jsonl,txt}`, redigido; vazio se ausente) |
+| `system.logs` | `{since?, level?, component?, tail?}` | `{lines:string[], truncated, count}` (lê `<state>/logs/*.{log,jsonl,txt}` em `spawn_blocking`, tail limitado memória, scan por arquivo limitado a 8 MiB a partir do fim e linhas > 256 KiB ignoradas; redigido; vazio se ausente) |
 | `system.engineStart` | `{}` | `{started, socket, reachable, version?}` (`systemctl --user start podman.socket`; rootful → `PODSTACK_UNSUPPORTED`) |
 
 #### `system.report`
@@ -729,12 +729,17 @@ Regras:
 
 - `settings.set` sem `key`/`value` → `PODSTACK_INVALID_PARAMS`; chave desconhecida, tipo errado,
   enum inválido, fora da faixa, lista inválida ou proxy/CIDR inválido → `PODSTACK_VALIDATION`
-  (o `detail` é a chave). Falha de escrita → `PODSTACK_IO_ERROR`. Valores inválidos não são salvos.
+  (o `detail` é a chave). Falha de leitura/escrita/parse → `JSONRPC_INTERNAL_ERROR` (`-32603`,
+  `data.detail` com o erro de I/O). Valores inválidos não são salvos. Escritas de
+  `settings.set/reset` são serializadas no daemon e gravadas com temporário único + fsync +
+  rename atômico.
 - `restartRequired` é `true` quando a chave alterada tem `restartRequired=true` no schema e o valor
-  realmente mudou (`engine.mode`, portas/rede, Kubernetes, etc.). Nada é reiniciado pelo RPC.
-- `settings.reset` sem `key` preserva `schemaVersion` e todo o bloco `setup.*` (onboarding,
-  `completedAt`, `components`, política do Docker). Reset por chave permite alterar qualquer chave,
-  inclusive `setup.*`.
+  realmente mudou (`engine.mode`, portas/rede, Kubernetes, etc.). Nada é reiniciado pelo RPC; a
+  política do agente usa o `engine.mode` ativo do daemon até o próximo restart.
+- `settings.reset` sem `key` repõe os defaults das chaves conhecidas do schema e **preserva**
+  chaves extras/migradas desconhecidas (ex.: `schemaVersion`, todo o bloco `setup.*` e
+  `network.proxy`). Reset por chave só aceita chaves conhecidas do schema; extras preservados não
+  são editáveis por `settings.set/reset key`.
 - `settings.get key`/`settings.reset key` com chave desconhecida → `PODSTACK_VALIDATION`.
 
 > **Porte Rust+GPUI:** o schema implementado hoje em `crates/podstack-core/src/settings.rs` é o
