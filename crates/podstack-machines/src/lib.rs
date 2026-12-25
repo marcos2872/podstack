@@ -30,6 +30,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, Waker};
 
 /// Métodos do domínio `machines.*` (contrato 0.1.8 + `machines.exec`).
 pub const METHODS: &[&str] = &[
@@ -151,6 +152,79 @@ impl MachinesService {
 
     fn manager(&self) -> &Manager {
         &self.inner.manager
+    }
+}
+
+struct BlockingJoin<T> {
+    state: Arc<Mutex<BlockingJoinState<T>>>,
+}
+
+struct BlockingJoinState<T> {
+    result: Option<Result<T, String>>,
+    waker: Option<Waker>,
+}
+
+impl<T> Future for BlockingJoin<T> {
+    type Output = Result<T, String>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let mut state = match self.state.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Some(result) = state.result.take() {
+            return Poll::Ready(result);
+        }
+        state.waker = Some(cx.waker().clone());
+        Poll::Pending
+    }
+}
+
+/// Executa trabalho síncrono de máquina (SSH/SCP/QEMU/qemu-img) em thread
+/// dedicada, devolvendo um Future que acorda o executor Tokio ao terminar.
+fn spawn_machine_blocking<F, T>(job: F) -> BlockingJoin<T>
+where
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+{
+    let state = Arc::new(Mutex::new(BlockingJoinState {
+        result: None,
+        waker: None,
+    }));
+    let thread_state = Arc::clone(&state);
+    let spawned = std::thread::Builder::new()
+        .name("podstack-machine-op".into())
+        .spawn(move || {
+            let value = job();
+            let waker = {
+                let mut guard = match thread_state.lock() {
+                    Ok(guard) => guard,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                guard.result = Some(Ok(value));
+                guard.waker.take()
+            };
+            if let Some(waker) = waker {
+                waker.wake();
+            }
+        });
+    if let Err(err) = spawned {
+        let mut guard = match state.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.result = Some(Err(format!("falha ao criar thread de máquina: {err}")));
+    }
+    BlockingJoin { state }
+}
+
+fn json_value_matches(value: &Value, needle: &str) -> bool {
+    match value {
+        Value::String(text) => text.to_lowercase().contains(needle),
+        Value::Number(number) => number.to_string().contains(needle),
+        Value::Array(items) => items.iter().any(|item| json_value_matches(item, needle)),
+        Value::Object(map) => map.values().any(|item| json_value_matches(item, needle)),
+        _ => false,
     }
 }
 
@@ -443,8 +517,33 @@ impl MachinesService {
                 Ok(json!({ "items": items }))
             }
             "machines.list" => {
-                let items: Vec<Value> = manager.list()?.iter().map(|m| m.to_json()).collect();
-                Ok(json!({ "items": items }))
+                let filter = map
+                    .get("filter")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_lowercase();
+                let limit = map.get("limit").and_then(Value::as_i64).unwrap_or(0).max(0) as usize;
+                let offset = map
+                    .get("offset")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0)
+                    .max(0) as usize;
+                let mut items: Vec<Value> = manager.list()?.iter().map(|m| m.to_json()).collect();
+                if !filter.is_empty() {
+                    items.retain(|item| json_value_matches(item, &filter));
+                }
+                let total = items.len();
+                let items: Vec<Value> = items
+                    .into_iter()
+                    .skip(offset)
+                    .take(if limit == 0 {
+                        usize::MAX
+                    } else {
+                        limit.min(1000)
+                    })
+                    .collect();
+                Ok(json!({ "items": items, "total": total }))
             }
             "machines.get" => {
                 let id = req_str(map, "id", "Informe o identificador da machine.")?;
@@ -556,10 +655,39 @@ impl MachinesService {
             }
             "machines.console" => {
                 // Sem canal de notificações no transporte atual: leitura limitada
-                // one-shot, igual a `machines.console.read`.
+                // one-shot ou follow curto delimitado por `followSeconds`.
                 let id = req_str(map, "id", "Informe o identificador da machine.")?;
                 let tail_bytes = opt_i64(map, "tailBytes")?;
-                let (id, data) = manager.console_read(&id, tail_bytes)?;
+                let follow = opt_bool(map, "follow", false)?;
+                let follow_seconds = match map.get("followSeconds") {
+                    None | Some(Value::Null) => {
+                        if follow {
+                            10.0
+                        } else {
+                            0.0
+                        }
+                    }
+                    Some(value) => value
+                        .as_f64()
+                        .or_else(|| value.as_u64().map(|n| n as f64))
+                        .ok_or_else(|| {
+                            error::invalid_params(
+                                "O campo followSeconds deve ser numérico.",
+                                "followSeconds",
+                            )
+                        })?,
+                };
+                if !follow_seconds.is_finite() || follow_seconds < 0.0 {
+                    return Err(error::invalid_params(
+                        "followSeconds deve ser um número não negativo.",
+                        "followSeconds",
+                    ));
+                }
+                let (id, data) = if follow_seconds > 0.0 {
+                    manager.console_read_follow(&id, tail_bytes, follow_seconds)?
+                } else {
+                    manager.console_read(&id, tail_bytes)?
+                };
                 Ok(json!({ "id": id, "data": data }))
             }
             "machines.ssh" => {
@@ -915,11 +1043,18 @@ impl RpcService for MachinesService {
         params: Value,
         _ctx: &'a CallContext,
     ) -> Pin<Box<dyn Future<Output = Option<Result<Value, RpcError>>> + Send + 'a>> {
+        if !METHODS.contains(&method) {
+            return Box::pin(async { None });
+        }
+        let service = self.clone();
+        let method_owned = method.to_string();
         Box::pin(async move {
-            if !METHODS.contains(&method) {
-                return None;
+            // Operações de máquina (SSH/SCP/QEMU/qemu-img) podem bloquear por
+            // minutos; executar em thread dedicada para não travar workers Tokio.
+            match spawn_machine_blocking(move || service.dispatch(&method_owned, params)).await {
+                Ok(result) => Some(result),
+                Err(err) => Some(Err(RpcError::internal(err))),
             }
-            Some(self.dispatch(method, params))
         })
     }
 
@@ -1369,6 +1504,33 @@ while True:
             .unwrap()
             .contains("fake qemu boot"));
 
+        // Reenviar a mesma lista de portas sem ids não deve reiniciar a VM.
+        let ports_spec = json!([
+            { "hostPort": 38080, "guestPort": 80, "protocol": "tcp", "label": "web" },
+            { "hostPort": 38553, "guestPort": 53, "protocol": "udp" }
+        ]);
+        let first_ports = service
+            .dispatch(
+                "machines.ports.set",
+                json!({ "id": "dev", "ports": ports_spec }),
+            )
+            .unwrap();
+        let meta_before = service
+            .dispatch("machines.get", json!({ "id": "dev" }))
+            .unwrap();
+        let second_ports = service
+            .dispatch(
+                "machines.ports.set",
+                json!({ "id": "dev", "ports": ports_spec }),
+            )
+            .unwrap();
+        let meta_after = service
+            .dispatch("machines.get", json!({ "id": "dev" }))
+            .unwrap();
+        assert_eq!(second_ports["ports"], first_ports["ports"]);
+        assert_eq!(meta_after["updatedAt"], meta_before["updatedAt"]);
+        assert_eq!(meta_after["state"], "running");
+
         let ssh = service
             .dispatch("machines.ssh", json!({ "id": "dev" }))
             .unwrap();
@@ -1689,6 +1851,39 @@ while True:
     }
 
     #[test]
+    fn list_filters_paginates_and_reports_total() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("machines");
+        let service = MachinesService::with_data_dir(data_dir.to_string_lossy());
+        for (id, name) in [("m1", "dev"), ("m2", "web")] {
+            let meta = MachineMeta {
+                id: id.into(),
+                name: name.into(),
+                distro: "ubuntu".into(),
+                distro_version: "24.04".into(),
+                arch: "amd64".into(),
+                ssh_port: 32222,
+                ssh_user: "podstack".into(),
+                state: "stopped".into(),
+                ..Default::default()
+            };
+            fs::create_dir_all(data_dir.join(id)).unwrap();
+            service.manager().store().persist(&meta).unwrap();
+        }
+        let filtered = service
+            .dispatch("machines.list", json!({"filter": "DEV"}))
+            .unwrap();
+        assert_eq!(filtered["total"], json!(1));
+        assert_eq!(filtered["items"].as_array().unwrap().len(), 1);
+        assert_eq!(filtered["items"][0]["name"], json!("dev"));
+        let paged = service
+            .dispatch("machines.list", json!({"limit": 1, "offset": 1}))
+            .unwrap();
+        assert_eq!(paged["total"], json!(2));
+        assert_eq!(paged["items"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
     fn console_security_and_logs_tail() {
         let dir = tempfile::tempdir().unwrap();
         let data_dir = dir.path().join("machines");
@@ -1738,6 +1933,26 @@ while True:
             )
             .unwrap();
         assert_eq!(read["data"], "inha3\n");
+        // Follow limitado por followSeconds captura bytes anexados.
+        let console_path = data_dir.join("m1/console.log");
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            use std::io::Write;
+            let mut f = fs::OpenOptions::new()
+                .append(true)
+                .open(&console_path)
+                .unwrap();
+            f.write_all(b"linha4\n").unwrap();
+        });
+        let followed = svc
+            .dispatch(
+                "machines.console",
+                json!({ "id": "m1", "tailBytes": 64, "followSeconds": 0.35 }),
+            )
+            .unwrap();
+        writer.join().unwrap();
+        let text = followed["data"].as_str().unwrap();
+        assert!(text.contains("linha1") && text.contains("linha4"), "{text}");
         // Symlink deve ser rejeitado.
         fs::remove_file(data_dir.join("m1/console.log")).unwrap();
         let target = dir.path().join("evil.log");
@@ -1755,6 +1970,64 @@ while True:
             .dispatch("machines.stats", json!({ "id": "m1" }))
             .unwrap_err();
         assert_eq!(err.code, podstack_protocol::codes::PODSTACK_CONFLICT);
+    }
+
+    struct ThreadWaker(std::thread::Thread);
+
+    impl std::task::Wake for ThreadWaker {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+
+        fn wake_by_ref(self: &Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+
+    #[test]
+    fn handle_returns_pending_instead_of_blocking_caller_on_console_follow() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("machines");
+        let service = MachinesService::with_data_dir(data_dir.to_string_lossy());
+        let meta = MachineMeta {
+            id: "m1".into(),
+            name: "m1".into(),
+            distro: "ubuntu".into(),
+            distro_version: "24.04".into(),
+            arch: "amd64".into(),
+            ssh_port: 32222,
+            ssh_user: "podstack".into(),
+            state: "stopped".into(),
+            ..Default::default()
+        };
+        fs::create_dir_all(data_dir.join("m1")).unwrap();
+        service.manager().store().persist(&meta).unwrap();
+        fs::write(data_dir.join("m1/console.log"), b"boot\n").unwrap();
+        let ctx = CallContext::default();
+        let mut fut = service.handle(
+            "machines.console",
+            json!({ "id": "m1", "followSeconds": 0.25 }),
+            &ctx,
+        );
+        let waker = Arc::new(ThreadWaker(std::thread::current())).into();
+        let mut cx = Context::from_waker(&waker);
+        let started = Instant::now();
+        assert!(
+            matches!(fut.as_mut().poll(&mut cx), Poll::Pending),
+            "handle deveria devolver Pending enquanto a thread de máquina trabalha"
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(150),
+            "poll bloqueou o chamador"
+        );
+        let result = loop {
+            match fut.as_mut().poll(&mut cx) {
+                Poll::Ready(Some(Ok(value))) => break value,
+                Poll::Ready(other) => panic!("resultado inesperado: {other:?}"),
+                Poll::Pending => std::thread::sleep(std::time::Duration::from_millis(10)),
+            }
+        };
+        assert!(result["data"].as_str().unwrap().contains("boot"));
     }
 
     #[test]

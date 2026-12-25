@@ -236,13 +236,16 @@ fn normalize_mounts(input: &[MachineMount]) -> Result<Vec<MachineMount>, RpcErro
     Ok(out)
 }
 
-fn same_port(a: &MachinePort, b: &MachinePort) -> bool {
-    a.id == b.id
-        && a.host_port == b.host_port
+fn same_port_spec(a: &MachinePort, b: &MachinePort) -> bool {
+    a.host_port == b.host_port
         && a.guest_port == b.guest_port
         && norm_proto(&a.protocol) == norm_proto(&b.protocol)
         && a.expose_lan == b.expose_lan
         && a.label == b.label
+}
+
+fn same_port(a: &MachinePort, b: &MachinePort) -> bool {
+    a.id == b.id && same_port_spec(a, b)
 }
 
 fn validate_port_fields(port: &MachinePort) -> Result<(), RpcError> {
@@ -1295,7 +1298,22 @@ impl Manager {
                 let protocol = norm_proto(&input.protocol);
                 let mut id = input.id.trim().to_string();
                 if id.is_empty() {
-                    id = new_uuid_v7();
+                    // Reenvio da mesma porta sem id preserva a identidade atual,
+                    // evitando restart da VM quando a lista não mudou.
+                    let existing_match =
+                        meta.ports
+                            .iter()
+                            .filter(|port| !is_ssh_port(port))
+                            .find(|port| {
+                                port.host_port == input.host_port
+                                    && port.guest_port == input.guest_port
+                                    && norm_proto(&port.protocol) == protocol
+                                    && port.expose_lan == input.expose_lan
+                                    && port.label == input.label
+                            });
+                    id = existing_match
+                        .map(|port| port.id.clone())
+                        .unwrap_or_else(new_uuid_v7);
                 }
                 if !ids.insert(id.clone()) {
                     return Err(invalid_params("Id de porta duplicado.", id));
@@ -2472,6 +2490,69 @@ impl Manager {
         let tail = tail_bytes.unwrap_or(64 * 1024).clamp(1, 512 * 1024) as usize;
         let data = self.read_tail(&meta, tail)?;
         Ok((meta.id, String::from_utf8_lossy(&data).into_owned()))
+    }
+
+    /// Leitura do console com janela de follow limitada (sem subscribe),
+    /// acumulando bytes anexados ao arquivo até `seconds`.
+    pub fn console_read_follow(
+        &self,
+        id_or_name: &str,
+        tail_bytes: Option<i64>,
+        seconds: f64,
+    ) -> Result<(String, String), RpcError> {
+        let meta = self.load(id_or_name)?;
+        let tail = tail_bytes.unwrap_or(64 * 1024).clamp(1, 512 * 1024) as usize;
+        let max_bytes = 512 * 1024usize;
+        let mut buf = self.read_tail(&meta, tail)?;
+        if buf.len() > max_bytes {
+            let cut = buf.len() - max_bytes;
+            buf.drain(..cut);
+        }
+        let window = if seconds.is_finite() {
+            seconds.clamp(0.0, 30.0)
+        } else {
+            0.0
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs_f64(window);
+        let mut offset = self
+            .console_file(&meta)?
+            .and_then(|path| fs::metadata(path).ok())
+            .map(|meta| meta.len())
+            .unwrap_or(0);
+        while std::time::Instant::now() < deadline {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            std::thread::sleep(remaining.min(std::time::Duration::from_millis(50)));
+            let Some(path) = self.console_file(&meta)? else {
+                break;
+            };
+            let Ok(metadata) = fs::metadata(&path) else {
+                continue;
+            };
+            let len = metadata.len();
+            if len < offset {
+                offset = 0;
+            }
+            if len > offset {
+                let Ok(mut file) = fs::File::open(&path) else {
+                    continue;
+                };
+                if file.seek(SeekFrom::Start(offset)).is_err() {
+                    continue;
+                }
+                let want = (len - offset).min(max_bytes as u64) as usize;
+                let mut chunk = vec![0u8; want];
+                let read = file.read(&mut chunk).unwrap_or(0);
+                if read > 0 {
+                    buf.extend_from_slice(&chunk[..read]);
+                    offset = offset.saturating_add(read as u64);
+                    if buf.len() > max_bytes {
+                        let cut = buf.len() - max_bytes;
+                        buf.drain(..cut);
+                    }
+                }
+            }
+        }
+        Ok((meta.id, String::from_utf8_lossy(&buf).into_owned()))
     }
 
     // --- stats/files/exec --------------------------------------------------

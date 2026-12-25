@@ -386,13 +386,75 @@ pub fn seed_cached_image(
     Ok(target)
 }
 
+const LOCK_STALE_SECONDS: u64 = 6 * 3600;
+const LOCK_EMPTY_GRACE_SECONDS: u64 = 30;
+
+fn now_unix_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn pid_alive(pid: u32) -> bool {
+    if pid == 0 || pid > i32::MAX as u32 {
+        return false;
+    }
+    // SAFETY: kill(pid, 0) apenas sonda existência/permissão do processo.
+    let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
+    if rc == 0 {
+        return true;
+    }
+    std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+fn lock_is_stale(path: &Path) -> bool {
+    let Ok(metadata) = fs::metadata(path) else {
+        return false;
+    };
+    let age = metadata
+        .modified()
+        .ok()
+        .and_then(|modified| modified.elapsed().ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let Ok(contents) = fs::read_to_string(path) else {
+        // Lock ilegível: só considera obsoleto depois da carência.
+        return age > LOCK_EMPTY_GRACE_SECONDS;
+    };
+    let trimmed = contents.trim();
+    if trimmed.is_empty() {
+        return age > LOCK_EMPTY_GRACE_SECONDS;
+    }
+    let mut lines = trimmed.lines();
+    let pid_line = lines.next().unwrap_or("").trim();
+    let Ok(pid) = pid_line.parse::<u32>() else {
+        // Conteúdo inválido não vazio: lock antigo/corrompido.
+        return true;
+    };
+    if let Some(ts_line) = lines.next().and_then(|l| l.trim().parse::<u64>().ok()) {
+        let now = now_unix_secs();
+        if ts_line.saturating_add(LOCK_STALE_SECONDS) < now {
+            return true;
+        }
+    } else if age > LOCK_STALE_SECONDS {
+        return true;
+    }
+    !pid_alive(pid)
+}
+
+#[derive(Debug)]
 struct LockGuard {
     path: PathBuf,
 }
 
 impl LockGuard {
     fn acquire(path: &Path) -> Result<Self, RpcError> {
-        let deadline = Instant::now() + Duration::from_secs(30);
+        Self::acquire_with_timeout(path, Duration::from_secs(30))
+    }
+
+    fn acquire_with_timeout(path: &Path, timeout: Duration) -> Result<Self, RpcError> {
+        let deadline = Instant::now() + timeout;
         loop {
             match OpenOptions::new()
                 .create_new(true)
@@ -401,12 +463,17 @@ impl LockGuard {
                 .open(path)
             {
                 Ok(mut f) => {
-                    let _ = f.write_all(format!("{}\n", std::process::id()).as_bytes());
+                    let payload = format!("{}\n{}\n", std::process::id(), now_unix_secs());
+                    let _ = f.write_all(payload.as_bytes());
                     return Ok(Self {
                         path: path.to_path_buf(),
                     });
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    if lock_is_stale(path) {
+                        let _ = fs::remove_file(path);
+                        continue;
+                    }
                     if Instant::now() >= deadline {
                         return Err(io_error(
                             "Outro download da mesma imagem está em andamento.",
@@ -624,4 +691,55 @@ pub fn ensure(
     })?;
     write_sidecar(data_dir, image, size)?;
     Ok(target)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stale_lock_with_dead_pid_is_recovered() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = dir.path().join("image.lock");
+        fs::write(&lock, "2147483646\n1\n").unwrap();
+        let guard = LockGuard::acquire_with_timeout(&lock, Duration::from_millis(300))
+            .expect("lock obsoleto deve ser recuperado");
+        assert!(lock.exists());
+        assert!(fs::read_to_string(&lock)
+            .unwrap()
+            .starts_with(&format!("{}\n", std::process::id())));
+        drop(guard);
+        assert!(!lock.exists());
+    }
+
+    #[test]
+    fn stale_lock_malformed_and_old_is_recovered() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = dir.path().join("image.lock");
+        fs::write(&lock, "not-a-pid\n").unwrap();
+        let guard = LockGuard::acquire_with_timeout(&lock, Duration::from_millis(300)).unwrap();
+        drop(guard);
+
+        // PID vivo mas timestamp além do limite de obsolescência.
+        fs::write(&lock, format!("{}\n1\n", std::process::id())).unwrap();
+        let guard = LockGuard::acquire_with_timeout(&lock, Duration::from_millis(300)).unwrap();
+        drop(guard);
+    }
+
+    #[test]
+    fn active_lock_blocks_other_acquire_until_deadline() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = dir.path().join("image.lock");
+        fs::write(
+            &lock,
+            format!("{}\n{}\n", std::process::id(), now_unix_secs()),
+        )
+        .unwrap();
+        let err = LockGuard::acquire_with_timeout(&lock, Duration::from_millis(150)).unwrap_err();
+        assert!(err.message.contains("em andamento"), "{}", err.message);
+        assert!(lock.exists());
+        fs::remove_file(&lock).unwrap();
+        let guard = LockGuard::acquire_with_timeout(&lock, Duration::from_millis(150)).unwrap();
+        drop(guard);
+    }
 }
