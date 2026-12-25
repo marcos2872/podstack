@@ -67,12 +67,19 @@ pub fn format_bytes(bytes: u64, decimal_comma: bool) -> String {
 
 /// Percentual inteiro com sufixo (`12%`); valores fracionários viram 1 decimal.
 pub fn format_percent(value: f32) -> String {
+    format_percent_localized(value, false)
+}
+
+/// Percentual respeitando separador decimal do locale (`12,4%` pt-BR / `12.4%` en-US).
+pub fn format_percent_localized(value: f32, pt_br: bool) -> String {
     if !value.is_finite() {
         return "—".to_string();
     }
     let v = value.max(0.0);
     if (v - v.round()).abs() < 0.05 {
         format!("{:.0}%", v)
+    } else if pt_br {
+        format!("{:.1}%", v).replace('.', ",")
     } else {
         format!("{:.1}%", v)
     }
@@ -136,11 +143,24 @@ pub fn format_duration_ms(ms: u64, pt_br: bool) -> String {
     }
 }
 
-/// ID/hash no meio com elipse: 8+4 para longos, 4+4 para médios.
+/// Remove prefixos de algoritmo (`sha256:`, `sha512:`, `sha1:`, `md5:`) de IDs/Digests.
+pub fn strip_id_algorithm(id: &str) -> &str {
+    for prefix in ["sha256:", "sha512:", "sha1:", "md5:", "SHA256:", "SHA512:"] {
+        if let Some(rest) = id.strip_prefix(prefix) {
+            return rest;
+        }
+    }
+    id
+}
+
+/// ID/hash no meio com elipse: 8+4 para longos, 4+4 para médios, sem prefixo
+/// de algoritmo (`sha256:` etc.). O valor completo permanece disponível no
+/// inspetor/cópia.
 pub fn short_id(id: &str) -> String {
-    let chars: Vec<char> = id.chars().collect();
+    let clean = strip_id_algorithm(id.trim());
+    let chars: Vec<char> = clean.chars().collect();
     if chars.len() <= 10 {
-        return id.to_string();
+        return clean.to_string();
     }
     if chars.len() >= 14 {
         let head: String = chars[..8].iter().collect();
@@ -150,6 +170,17 @@ pub fn short_id(id: &str) -> String {
         let head: String = chars[..4].iter().collect();
         let tail: String = chars[chars.len() - 4..].iter().collect();
         format!("{head}…{tail}")
+    }
+}
+
+/// Encurta texto longo em fim de linha com elipse (ex.: última ação em lista).
+pub fn truncate_end(text: &str, max_chars: usize) -> String {
+    let mut chars = text.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{head}…")
+    } else {
+        text.to_string()
     }
 }
 
@@ -225,6 +256,9 @@ mod tests {
     fn percent_and_duration_formatting() {
         assert_eq!(format_percent(12.0), "12%");
         assert_eq!(format_percent(12.4), "12.4%");
+        assert_eq!(format_percent_localized(12.4, true), "12,4%");
+        assert_eq!(format_percent_localized(12.4, false), "12.4%");
+        assert_eq!(format_percent_localized(12.0, true), "12%");
         assert_eq!(format_percent(f32::NAN), "—");
         assert_eq!(format_countdown(108), "1:48");
         assert_eq!(format_countdown(-5), "0:00");
@@ -245,6 +279,12 @@ mod tests {
         assert_eq!(short_id("3f9a2c1b9e4d"), "3f9a…9e4d");
         assert_eq!(short_id("3f9a2c1b9e4d5f6a"), "3f9a2c1b…5f6a");
         assert_eq!(short_id("abcdef123456"), "abcd…3456");
+        assert_eq!(short_id("sha256:3f9a2c1b9e4d5f6a77889900"), "3f9a2c1b…9900");
+        assert_eq!(short_id("sha256:abc"), "abc");
+        assert_eq!(strip_id_algorithm("sha512:deadbeef"), "deadbeef");
+        assert_eq!(short_id("  sha256:3f9a2c1b9e4d5f6a  "), "3f9a2c1b…5f6a");
+        assert_eq!(truncate_end("list containers", 4), "list…");
+        assert_eq!(truncate_end("list", 8), "list");
     }
 
     #[test]

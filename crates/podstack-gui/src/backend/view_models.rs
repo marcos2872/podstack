@@ -7,8 +7,147 @@
 use chrono::{DateTime, TimeZone, Utc};
 use podstack_core::policy::{ApprovalRequest, PolicyMode, RiskClass};
 use podstack_core::Settings;
+use rust_i18n::t;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
+
+fn sensitive_name(key: &str) -> bool {
+    let lower = key
+        .trim_matches(|c: char| c == '"' || c == '\'' || c.is_whitespace())
+        .to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    const WORDS: &[&str] = &[
+        "password",
+        "passwd",
+        "passphrase",
+        "token",
+        "secret",
+        "api_key",
+        "apikey",
+        "authorization",
+        "credential",
+        "cookie",
+        "private_key",
+        "identityfile",
+    ];
+    WORDS.iter().any(|w| lower.contains(w)) || lower == "key" || lower.ends_with("_key")
+}
+
+/// Redaction client-side adicional: cobre chaves JSON entre aspas e
+/// prefixos (`API_TOKEN=`, `DB_PASSWORD=`) que o `redact_str` do core não vê.
+pub fn redact_ui_text(input: &str) -> String {
+    let base = podstack_core::redact_str(input);
+    redact_extra_assignments(&base)
+}
+
+fn redact_extra_assignments(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut copied_until = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let sep = bytes[i];
+        if sep != b'=' && sep != b':' {
+            i += 1;
+            continue;
+        }
+        let mut start = i;
+        while start > copied_until && (bytes[start - 1] == b' ' || bytes[start - 1] == b'\t') {
+            start -= 1;
+        }
+        let key_start = start;
+        while start > copied_until
+            && (bytes[start - 1].is_ascii_alphanumeric()
+                || matches!(bytes[start - 1], b'_' | b'-' | b'.' | b'"' | b'\''))
+        {
+            start -= 1;
+        }
+        if start >= key_start {
+            i += 1;
+            continue;
+        }
+        let key = &input[start..key_start];
+        if !sensitive_name(key) {
+            i += 1;
+            continue;
+        }
+        let mut vstart = i + 1;
+        while vstart < bytes.len() && (bytes[vstart] == b' ' || bytes[vstart] == b'\t') {
+            vstart += 1;
+        }
+        if vstart >= bytes.len() {
+            i += 1;
+            continue;
+        }
+        let key_lower = key
+            .trim_matches(|c: char| c == '"' || c == '\'' || c.is_whitespace())
+            .to_ascii_lowercase();
+        let quote = if matches!(bytes[vstart], b'"' | b'\'') {
+            Some(bytes[vstart])
+        } else {
+            None
+        };
+        let value_start = if quote.is_some() { vstart + 1 } else { vstart };
+        let mut vend = value_start;
+        if let Some(q) = quote {
+            while vend < bytes.len() && bytes[vend] != q && bytes[vend] != b'\n' {
+                vend += 1;
+            }
+        } else if key_lower.contains("authorization") {
+            while vend < bytes.len()
+                && !matches!(bytes[vend], b'\n' | b'\r' | b'"' | b'\'' | b'}' | b',')
+            {
+                vend += 1;
+            }
+        } else {
+            while vend < bytes.len()
+                && !matches!(
+                    bytes[vend],
+                    b' ' | b'\t' | b'\n' | b'\r' | b',' | b';' | b'}' | b')' | b']' | b'"' | b'\''
+                )
+            {
+                vend += 1;
+            }
+        }
+        if vend <= value_start {
+            i += 1;
+            continue;
+        }
+        out.push_str(&input[copied_until..start]);
+        out.push_str(&input[start..=i]);
+        out.push_str(podstack_core::REDACTED);
+        copied_until = vend;
+        i = vend;
+    }
+    out.push_str(&input[copied_until..]);
+    out
+}
+
+fn redact_ui_json_strings(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut out = Map::new();
+            for (k, v) in map {
+                if sensitive_name(k) {
+                    out.insert(k.clone(), Value::String(podstack_core::REDACTED.into()));
+                } else {
+                    out.insert(k.clone(), redact_ui_json_strings(v));
+                }
+            }
+            Value::Object(out)
+        }
+        Value::Array(items) => Value::Array(items.iter().map(redact_ui_json_strings).collect()),
+        Value::String(s) => Value::String(redact_ui_text(s)),
+        other => other.clone(),
+    }
+}
+
+/// Redige um JSON no cliente (core + regras extras para env/quoted keys).
+pub fn redact_ui_json(value: &Value) -> Value {
+    redact_ui_json_strings(&podstack_core::redact_json(value))
+}
 
 // ---------------------------------------------------------------------------
 // Helpers de extração JSON
@@ -460,10 +599,10 @@ impl ContainerVm {
     pub fn status_label(&self) -> String {
         match self.state {
             ContainerState::Error => match self.exit_code {
-                Some(code) if code != 0 => format!("Erro ({code})"),
-                _ => "Erro".to_string(),
+                Some(code) if code != 0 => t!("Erro (%{code})", code = code).to_string(),
+                _ => t!("Erro").to_string(),
             },
-            other => other.label_key().to_string(),
+            other => t!(other.label_key()).to_string(),
         }
     }
 }
@@ -1071,6 +1210,7 @@ pub struct StatsVm {
     pub cpu_samples: Vec<f32>,
     pub mem_samples: Vec<f32>,
     pub net_samples: Vec<f32>,
+    pub disk_samples: Vec<f32>,
     pub paused: bool,
 }
 
@@ -1169,6 +1309,12 @@ pub fn parse_stats(item: &Value) -> StatsVm {
             (stats.net_rx_bytes + stats.net_tx_bytes) as f32,
         );
     }
+    if stats.disk_read_bytes + stats.disk_write_bytes > 0 {
+        push_sample(
+            &mut stats.disk_samples,
+            (stats.disk_read_bytes + stats.disk_write_bytes) as f32,
+        );
+    }
     stats
 }
 
@@ -1182,8 +1328,21 @@ pub fn parse_stats_result(result: &Value, previous: Option<&StatsVm>) -> StatsVm
         stats.cpu_samples = prev.cpu_samples.clone();
         stats.mem_samples = prev.mem_samples.clone();
         stats.net_samples = prev.net_samples.clone();
+        stats.disk_samples = prev.disk_samples.clone();
         stats.push_cpu_sample(stats.cpu_percent);
         stats.push_mem_percent();
+        if stats.net_rx_bytes + stats.net_tx_bytes > 0 {
+            push_sample(
+                &mut stats.net_samples,
+                (stats.net_rx_bytes + stats.net_tx_bytes) as f32,
+            );
+        }
+        if stats.disk_read_bytes + stats.disk_write_bytes > 0 {
+            push_sample(
+                &mut stats.disk_samples,
+                (stats.disk_read_bytes + stats.disk_write_bytes) as f32,
+            );
+        }
     }
     stats
 }
@@ -1203,10 +1362,11 @@ pub struct LogLine {
 
 pub fn parse_log_line_text(line: &str) -> LogLine {
     let lower = line.to_ascii_lowercase();
+    let _ = lower;
     LogLine {
         stream: LogStream::Stdout,
-        text: line.to_string(),
-        timestamp: if lower.is_empty() { None } else { None },
+        text: redact_ui_text(line),
+        timestamp: None,
     }
 }
 
@@ -1216,7 +1376,7 @@ pub fn parse_logs(result: &Value) -> Vec<LogLine> {
         for line in s.lines() {
             lines.push(LogLine {
                 stream: LogStream::Stdout,
-                text: line.to_string(),
+                text: redact_ui_text(line),
                 timestamp: None,
             });
         }
@@ -1226,7 +1386,7 @@ pub fn parse_logs(result: &Value) -> Vec<LogLine> {
                 for line in s.lines() {
                     lines.push(LogLine {
                         stream: LogStream::Stdout,
-                        text: line.to_string(),
+                        text: redact_ui_text(line),
                         timestamp: None,
                     });
                 }
@@ -1236,12 +1396,14 @@ pub fn parse_logs(result: &Value) -> Vec<LogLine> {
                     match item {
                         Value::String(s) => lines.push(LogLine {
                             stream: LogStream::Stdout,
-                            text: s.clone(),
+                            text: redact_ui_text(s),
                             timestamp: None,
                         }),
                         Value::Object(_) => {
-                            let text = str_field(item, &["line", "text", "message", "msg"])
-                                .unwrap_or_default();
+                            let text = redact_ui_text(
+                                &str_field(item, &["line", "text", "message", "msg"])
+                                    .unwrap_or_default(),
+                            );
                             let stream = if str_field(item, &["stream", "source"])
                                 .map(|s| s.to_ascii_lowercase().contains("err"))
                                 .unwrap_or(false)
@@ -1269,12 +1431,13 @@ pub fn parse_logs(result: &Value) -> Vec<LogLine> {
             match item {
                 Value::String(s) => lines.push(LogLine {
                     stream: LogStream::Stdout,
-                    text: s.clone(),
+                    text: redact_ui_text(s),
                     timestamp: None,
                 }),
                 Value::Object(_) => {
-                    let text =
-                        str_field(item, &["line", "text", "message", "msg"]).unwrap_or_default();
+                    let text = redact_ui_text(
+                        &str_field(item, &["line", "text", "message", "msg"]).unwrap_or_default(),
+                    );
                     let stream = if str_field(item, &["stream", "source"])
                         .map(|s| s.to_ascii_lowercase().contains("err"))
                         .unwrap_or(false)
@@ -1297,7 +1460,7 @@ pub fn parse_logs(result: &Value) -> Vec<LogLine> {
         for line in s.lines() {
             lines.push(LogLine {
                 stream: LogStream::Stdout,
-                text: line.to_string(),
+                text: redact_ui_text(line),
                 timestamp: None,
             });
         }
@@ -1363,8 +1526,9 @@ pub fn parse_container_inspect(result: &Value) -> ContainerInspectVm {
         .and_then(|ns| value_field(ns, &["IPAddress", "ipAddress"]))
         .and_then(Value::as_str)
         .map(str::to_string);
+    let redacted = redact_ui_json(result);
     ContainerInspectVm {
-        raw_pretty: serde_json::to_string_pretty(result).unwrap_or_default(),
+        raw_pretty: serde_json::to_string_pretty(&redacted).unwrap_or_default(),
         env,
         mounts,
         network_mode: str_field(obj, &["NetworkMode", "networkMode"])
@@ -1713,10 +1877,22 @@ impl ApprovalVm {
     }
 
     pub fn title(&self) -> String {
-        format!(
-            "O agente “{}” quer {} {}",
-            self.client, self.action_label, self.target
-        )
+        if self.target.trim().is_empty() {
+            t!(
+                "O agente “%{client}” quer %{action}",
+                client = self.client,
+                action = self.action_label
+            )
+            .to_string()
+        } else {
+            t!(
+                "O agente “%{client}” quer %{action} %{target}",
+                client = self.client,
+                action = self.action_label,
+                target = self.target
+            )
+            .to_string()
+        }
     }
 
     pub fn from_request(request: &ApprovalRequest, now: DateTime<Utc>) -> Self {
@@ -1726,8 +1902,8 @@ impl ApprovalVm {
             .args
             .get("preview")
             .and_then(Value::as_str)
-            .map(str::to_string)
-            .unwrap_or_else(|| request.args.to_string());
+            .map(redact_ui_text)
+            .unwrap_or_else(|| redact_ui_json(&request.args).to_string());
         ApprovalVm {
             id: request.id.clone(),
             client: request.client.clone(),
@@ -1771,36 +1947,40 @@ pub fn parse_risk(value: Option<&Value>) -> RiskClass {
 pub fn human_action_label(capability: &str, fallback: &str) -> String {
     let cap = capability.to_ascii_lowercase();
     let label = match cap.as_str() {
-        "containers.remove" | "container.remove" | "containers.rm" => "remover um container",
-        "containers.start" | "container.start" => "iniciar um container",
-        "containers.stop" | "container.stop" => "parar um container",
-        "containers.restart" | "container.restart" => "reiniciar um container",
-        "containers.create" | "container.create" => "criar um container",
-        "containers.exec" | "container.exec" => "executar um comando no container",
-        "images.pull" | "image.pull" => "puxar uma imagem",
-        "images.remove" | "image.remove" | "images.rm" => "remover uma imagem",
-        "images.prune" | "image.prune" => "limpar imagens sem uso",
-        "volumes.remove" | "volume.remove" | "volumes.rm" => "remover um volume",
-        "volumes.prune" | "volume.prune" => "limpar volumes sem uso",
-        "networks.remove" | "network.remove" | "networks.rm" => "remover uma rede",
-        "machines.delete" | "machine.delete" => "excluir uma máquina",
-        "machines.start" | "machine.start" => "iniciar uma máquina",
-        "machines.stop" | "machine.stop" => "parar uma máquina",
-        "machines.create" | "machine.create" => "criar uma máquina",
-        "machines.exec" | "machine.exec" => "executar um comando na máquina",
-        "machines.files.upload" | "machines.files.download" => "transferir um arquivo",
-        "machines.ports.set" => "alterar portas encaminhadas",
-        "machines.snapshots.restore" => "restaurar um snapshot",
-        "machines.snapshots.remove" => "remover um snapshot",
+        "containers.remove" | "container.remove" | "containers.rm" => {
+            t!("remover um container").to_string()
+        }
+        "containers.start" | "container.start" => t!("iniciar um container").to_string(),
+        "containers.stop" | "container.stop" => t!("parar um container").to_string(),
+        "containers.restart" | "container.restart" => t!("reiniciar um container").to_string(),
+        "containers.create" | "container.create" => t!("criar um container").to_string(),
+        "containers.exec" | "container.exec" => t!("executar um comando no container").to_string(),
+        "images.pull" | "image.pull" => t!("puxar uma imagem").to_string(),
+        "images.remove" | "image.remove" | "images.rm" => t!("remover uma imagem").to_string(),
+        "images.prune" | "image.prune" => t!("limpar imagens sem uso").to_string(),
+        "volumes.remove" | "volume.remove" | "volumes.rm" => t!("remover um volume").to_string(),
+        "volumes.prune" | "volume.prune" => t!("limpar volumes sem uso").to_string(),
+        "networks.remove" | "network.remove" | "networks.rm" => t!("remover uma rede").to_string(),
+        "machines.delete" | "machine.delete" => t!("excluir uma máquina").to_string(),
+        "machines.start" | "machine.start" => t!("iniciar uma máquina").to_string(),
+        "machines.stop" | "machine.stop" => t!("parar uma máquina").to_string(),
+        "machines.create" | "machine.create" => t!("criar uma máquina").to_string(),
+        "machines.exec" | "machine.exec" => t!("executar um comando na máquina").to_string(),
+        "machines.files.upload" | "machines.files.download" => {
+            t!("transferir um arquivo").to_string()
+        }
+        "machines.ports.set" => t!("alterar portas encaminhadas").to_string(),
+        "machines.snapshots.restore" => t!("restaurar um snapshot").to_string(),
+        "machines.snapshots.remove" => t!("remover um snapshot").to_string(),
         _ => {
             if fallback.trim().is_empty() {
-                capability
+                capability.to_string()
             } else {
-                fallback
+                fallback.to_string()
             }
         }
     };
-    label.to_string()
+    label
 }
 
 pub fn parse_approvals(result: &Value, now: DateTime<Utc>) -> Vec<ApprovalVm> {
@@ -1836,11 +2016,11 @@ pub fn parse_approval(item: &Value, now: DateTime<Utc>) -> Option<ApprovalVm> {
     };
     let args_preview =
         match value_field(item, &["argsPreview", "args_preview", "args", "arguments"]) {
-            Some(Value::String(s)) => s.clone(),
-            Some(v) => v.to_string(),
+            Some(Value::String(s)) => redact_ui_text(s),
+            Some(v) => redact_ui_json(v).to_string(),
             None => "{}".to_string(),
         };
-    let command = str_field(item, &["command", "cli", "cliCommand"]);
+    let command = str_field(item, &["command", "cli", "cliCommand"]).map(|c| redact_ui_text(&c));
     let expires_at = parse_time_field(item, &["expiresAt", "expires_at", "deadline"])
         .unwrap_or_else(|| now + chrono::Duration::seconds(120));
     let created_at = parse_time_field(item, &["createdAt", "created_at", "requestedAt"]);
@@ -2036,15 +2216,15 @@ fn parse_audit_result(item: &Value) -> AuditResult {
     {
         return AuditResult::DeniedPolicy;
     }
+    if combined.contains("denied") || combined.contains("deny") || combined.contains("negad") {
+        return AuditResult::DeniedUser;
+    }
     if combined.contains("user")
         || combined.contains("você")
         || combined.contains("approved-once")
         || combined.contains("approved")
     {
         return AuditResult::AllowedUser;
-    }
-    if combined.contains("denied") || combined.contains("deny") || combined.contains("negad") {
-        return AuditResult::DeniedUser;
     }
     if combined.contains("allow")
         || combined.contains("permit")
@@ -2090,10 +2270,13 @@ pub fn parse_audit_events(result: &Value) -> Vec<AuditEventVm> {
                 .unwrap_or_else(|| "—".to_string());
             let decision = str_field(entry, &["decision", "decidedBy", "reason"])
                 .unwrap_or_else(|| result.label_key().to_string());
-            let command = str_field(entry, &["command", "cli", "cliCommand"]);
+            let command =
+                str_field(entry, &["command", "cli", "cliCommand"]).map(|c| redact_ui_text(&c));
             let args_redacted = match value_field(entry, &["args", "arguments", "params"]) {
-                Some(Value::String(s)) => s.clone(),
-                Some(v) => serde_json::to_string(v).unwrap_or_else(|_| "{}".to_string()),
+                Some(Value::String(s)) => redact_ui_text(s),
+                Some(v) => {
+                    serde_json::to_string(&redact_ui_json(v)).unwrap_or_else(|_| "{}".to_string())
+                }
                 None => "{}".to_string(),
             };
             let origin =
@@ -2548,6 +2731,8 @@ mod tests {
         assert_eq!(logs.len(), 2);
         assert_eq!(logs[1].stream, LogStream::Stderr);
         assert!(logs[1].timestamp.is_some());
+        let secrets = parse_logs(&json!({"lines": ["API_TOKEN=segredo123 ok"]}));
+        assert!(!secrets[0].text.contains("segredo123"));
 
         let files = parse_files(
             &json!({"files": [{"name": "src", "type": "dir"}, {"name": "app.log", "size": 2048}]}),
@@ -2669,7 +2854,7 @@ mod tests {
         assert_eq!(events[0].result, AuditResult::AllowedUser);
         assert!(events[0].result.is_allowed());
         assert_eq!(events[0].action_label, "remover um container");
-        assert!(events[0].args_redacted.contains("••••"));
+        assert!(events[0].args_redacted.contains("[REDACTED]"));
         assert_eq!(events[0].duration_ms, Some(412));
         assert_eq!(
             parse_audit_result(&json!({"result": "denied-timeout"})),
@@ -2679,6 +2864,41 @@ mod tests {
             parse_audit_result(&json!({"result": "error"})),
             AuditResult::Error
         );
+        // "denied" tem prioridade sobre "user" (negada por você continua negada).
+        assert_eq!(
+            parse_audit_result(&json!({"result": "denied", "decision": "user"})),
+            AuditResult::DeniedUser
+        );
+        assert_eq!(
+            parse_audit_result(&json!({"result": "allow", "decision": "user"})),
+            AuditResult::AllowedUser
+        );
+        assert_eq!(
+            parse_audit_result(&json!({"result": "denied-policy"})),
+            AuditResult::DeniedPolicy
+        );
+        // Redaction no inspect: raw_pretty não expõe segredo de Env.
+        let inspect = parse_container_inspect(&json!({
+            "Config": {"Env": ["DB_PASSWORD=super-secreto"]}
+        }));
+        assert!(inspect.env.iter().all(|e| !e.contains("super-secreto")));
+        assert!(!inspect.raw_pretty.contains("super-secreto"));
+        assert!(inspect.raw_pretty.contains("[REDACTED]"));
+        let vm = ApprovalVm::from_request(
+            &ApprovalRequest {
+                id: "a".into(),
+                client: "c".into(),
+                capability: "containers.remove".into(),
+                args_hash: "sha256:abc".into(),
+                risk: RiskClass::Destructive,
+                summary: "s".into(),
+                args: json!({"token": "segredo123"}),
+                expires_at: "2026-12-24T12:02:00Z".into(),
+            },
+            Utc::now(),
+        );
+        assert!(!vm.args_preview.contains("segredo123"));
+        assert!(vm.args_preview.contains("[REDACTED]"));
     }
 
     #[test]

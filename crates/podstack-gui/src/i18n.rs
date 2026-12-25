@@ -3,7 +3,7 @@
 //! (`pt-BR` fonte, `en-US` tradução completa).
 
 use crate::backend::backend::ErrorInfo;
-use crate::backend::view_models::{MachineState, PolicyVm};
+use crate::backend::view_models::{AuditResult, MachineState, PolicyVm};
 use crate::components::toast::ToastKind;
 use crate::validation::FieldError;
 use podstack_core::policy::RiskClass;
@@ -22,6 +22,52 @@ pub fn current_locale() -> String {
 
 pub fn is_pt_br() -> bool {
     current_locale().starts_with("pt")
+}
+
+/// Resolve locale inicial: setting persistido tem prioridade, depois `LANG`/`LC_*`.
+pub fn resolve_locale(config_locale: Option<&str>, env_lang: Option<&str>) -> String {
+    let candidate = config_locale
+        .filter(|v| {
+            v.trim().eq_ignore_ascii_case("en-US") || v.trim().eq_ignore_ascii_case("pt-BR")
+        })
+        .or(env_lang)
+        .unwrap_or("pt-BR");
+    let lower = candidate.trim().to_ascii_lowercase();
+    if lower.starts_with("en") {
+        "en-US".to_string()
+    } else {
+        "pt-BR".to_string()
+    }
+}
+
+/// Mensagem segura para UI: redige segredos e esconde códigos/erros crus do SO.
+pub fn safe_message(message: &str) -> String {
+    let redacted = crate::backend::view_models::redact_ui_text(message.trim());
+    let lower = redacted.to_ascii_lowercase();
+    if redacted.starts_with("PODSTACK_")
+        || lower.contains("os error")
+        || lower.contains("no such file")
+        || lower.contains("connection refused")
+        || lower.contains("connection reset")
+    {
+        return t!(
+            "Não foi possível falar com o serviço local. Verifique se o daemon está em execução e tente novamente."
+        )
+        .to_string();
+    }
+    redacted
+}
+
+/// Rótulo localizado do resultado de auditoria.
+pub fn audit_result_label(result: AuditResult) -> String {
+    match result {
+        AuditResult::AllowedAuto => t!("Permitida · automática").to_string(),
+        AuditResult::AllowedUser => t!("Permitida por você").to_string(),
+        AuditResult::DeniedUser => t!("Negada · você").to_string(),
+        AuditResult::DeniedTimeout => t!("Negada · tempo esgotado").to_string(),
+        AuditResult::DeniedPolicy => t!("Negada · política").to_string(),
+        AuditResult::Error => t!("Erro").to_string(),
+    }
 }
 
 /// Texto de erro de campo (validação inline).
@@ -338,6 +384,27 @@ mod tests {
         assert!(!is_pt_br());
         let en = field_error_text(&FieldError::Required);
         assert_ne!(pt, en);
+        set_locale("pt-BR");
+    }
+
+    #[test]
+    fn locale_resolution_prefers_config_then_env() {
+        assert_eq!(resolve_locale(Some("en-US"), Some("pt_BR.UTF-8")), "en-US");
+        assert_eq!(resolve_locale(Some("pt-BR"), Some("en_US.UTF-8")), "pt-BR");
+        assert_eq!(resolve_locale(None, Some("en_US.UTF-8")), "en-US");
+        assert_eq!(resolve_locale(None, Some("pt_BR.UTF-8")), "pt-BR");
+        assert_eq!(resolve_locale(None, None), "pt-BR");
+        assert_eq!(resolve_locale(Some("garbage"), Some("en_GB")), "en-US");
+    }
+
+    #[test]
+    fn safe_message_hides_os_errors_and_secrets() {
+        let _guard = LOCALE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        set_locale("pt-BR");
+        let raw = safe_message("No such file or directory (os error 2)");
+        assert!(!raw.contains("os error"));
+        let secret = safe_message("API_TOKEN=segredo123");
+        assert!(!secret.contains("segredo123"));
         set_locale("pt-BR");
     }
 

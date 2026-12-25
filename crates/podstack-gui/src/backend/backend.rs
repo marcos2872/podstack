@@ -30,8 +30,11 @@ pub enum ResourceKind {
     Networks,
     Machines,
     MachineDetail,
+    MachineSnapshots,
+    MachinePorts,
     Inspect,
     Logs,
+    MachineLogs,
     Stats,
     Files,
     Agents,
@@ -64,7 +67,7 @@ impl ErrorInfo {
                     .or_else(|| d.get("detail"))
                     .and_then(Value::as_str)
             })
-            .map(str::to_string);
+            .map(crate::backend::view_models::redact_ui_text);
         let retryable = err
             .data
             .as_ref()
@@ -78,7 +81,7 @@ impl ErrorInfo {
             method: method.to_string(),
             code: code_name(err.code).to_string(),
             rpc_code: err.code,
-            message: err.message.clone(),
+            message: crate::backend::view_models::redact_ui_text(&err.message),
             remediation,
             retryable,
         }
@@ -435,10 +438,10 @@ impl BackendCommand {
             | BackendCommand::CloneMachine { .. }
             | BackendCommand::UpdateMachine { .. } => ResourceKind::Machines,
             BackendCommand::MachineDetail { .. } => ResourceKind::MachineDetail,
-            BackendCommand::MachineLogs { .. } => ResourceKind::Logs,
-            BackendCommand::MachineSnapshots { .. } => ResourceKind::MachineDetail,
+            BackendCommand::MachineLogs { .. } => ResourceKind::MachineLogs,
+            BackendCommand::MachineSnapshots { .. } => ResourceKind::MachineSnapshots,
             BackendCommand::MachinePorts { .. } | BackendCommand::SetPorts { .. } => {
-                ResourceKind::MachineDetail
+                ResourceKind::MachinePorts
             }
             BackendCommand::MachineFiles { .. } | BackendCommand::ContainerFiles { .. } => {
                 ResourceKind::Files
@@ -448,7 +451,7 @@ impl BackendCommand {
             BackendCommand::ContainerStats { .. } => ResourceKind::Stats,
             BackendCommand::SnapshotCreate { .. }
             | BackendCommand::SnapshotRestore { .. }
-            | BackendCommand::SnapshotRemove { .. } => ResourceKind::MachineDetail,
+            | BackendCommand::SnapshotRemove { .. } => ResourceKind::MachineSnapshots,
             BackendCommand::SettingsLoad | BackendCommand::SettingsSet { .. } => {
                 ResourceKind::Settings
             }
@@ -1842,6 +1845,29 @@ mod tests {
     }
 
     #[test]
+    fn machine_subresources_have_distinct_resource_kinds() {
+        let detail = BackendCommand::MachineDetail { id: "m".into() };
+        let snaps = BackendCommand::MachineSnapshots { id: "m".into() };
+        let ports = BackendCommand::MachinePorts { id: "m".into() };
+        let logs = BackendCommand::MachineLogs { id: "m".into() };
+        assert_eq!(detail.resource(), ResourceKind::MachineDetail);
+        assert_eq!(snaps.resource(), ResourceKind::MachineSnapshots);
+        assert_eq!(ports.resource(), ResourceKind::MachinePorts);
+        assert_eq!(logs.resource(), ResourceKind::MachineLogs);
+        let all = [
+            detail.resource(),
+            snaps.resource(),
+            ports.resource(),
+            logs.resource(),
+        ];
+        for (i, a) in all.iter().enumerate() {
+            for b in all.iter().skip(i + 1) {
+                assert_ne!(a, b);
+            }
+        }
+    }
+
+    #[test]
     fn maps_rpc_errors_to_actionable_info() {
         let err = RpcError::method_not_found("containers.list");
         let info = ErrorInfo::from_rpc("containers.list", &err);
@@ -1861,5 +1887,17 @@ mod tests {
         assert_eq!(info.remediation.as_deref(), Some("ajuste a política"));
         assert!(!info.retryable);
         assert_eq!(info.code, "PODSTACK_PERMISSION_DENIED");
+        let err = RpcError::with_data(
+            codes::PODSTACK_PERMISSION_DENIED,
+            "failed API_TOKEN=segredo123",
+            json!({"remediation": "password=segredo123"}),
+        );
+        let info = ErrorInfo::from_rpc("containers.remove", &err);
+        assert!(!info.message.contains("segredo123"));
+        assert!(!info
+            .remediation
+            .as_deref()
+            .unwrap_or_default()
+            .contains("segredo123"));
     }
 }
