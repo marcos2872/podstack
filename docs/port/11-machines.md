@@ -45,7 +45,7 @@ estão implementados (não restam stubs `NOT_IMPLEMENTED`).
 
 | Método | Result | Observações |
 |---|---|---|
-| `machines.distros` | `{items: DistroImage[]}` | Catálogo estático (ubuntu 24.04, debian 12, fedora 44 em amd64 e arm64) com checksum/tamanho pinados + `cached` (arquivo + sidecar válidos) |
+| `machines.distros` | `{items: DistroImage[]}` | Catálogo estático (ubuntu 24.04, debian 12, fedora 44 em amd64 e arm64) com checksum/tamanho pinados + `cached` (arquivo + sidecar válidos; revalida mtime/tamanho e re-hasheia o checksum quando os metadados mudam) |
 | `machines.list` / `get` | `{items: Machine[]}` / `Machine` | `get` aceita ID ou nome; se `id` for um `jobId` conhecido devolve o `JobRecord` de polling |
 | `machines.create` | `{jobId, subscriptionId, operationId, status}` | Validação síncrona (nome RFC1123, CPUs 1..256, memória/disco ≥1 GiB, arch/distro, isolated × mounts/agent) e job em thread; `progress` atualiza o `JobRecord` |
 | `machines.cancel` | `{jobId, cancelled:true}` | Sinaliza o job ativo; checkpoints em download/disco/seed/start/export/import/clone; job inexistente → `PODSTACK_NOT_FOUND` |

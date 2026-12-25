@@ -78,7 +78,7 @@ type Timestamp = string;      // RFC 3339 UTC
 type ID = string;             // UUID ou ID do engine
 type State = "created"|"running"|"paused"|"stopped"|"exited"|"dead";
 
-interface Page { offset?: number; limit?: number } // default 0/100, max 1000
+interface Page { offset?: number; limit?: number } // default 0/100, max 1000; negativos = PODSTACK_INVALID_PARAMS
 
 interface ErrorData {
   code: string;               // estável, ex.: PODSTACK_CONFLICT
@@ -113,7 +113,7 @@ interface Subscription { subscriptionId: string }
 | `system.df` | `{detailed?:bool}` | `{json, detailed, sections, totalReclaimableBytes}` (implementado no `EngineService` via Libpod `/system/df`) |
 | `system.stats.subscribe` | `{intervalSeconds?}` | `{subscriptionId, intervalSeconds, ts, host, containers, samples:[{ts,host,containers}], samplesCount:1, truncated:false, dropped:0}` — **coleta única** (sem thread/notificações) |
 | `system.stats.unsubscribe` | `{subscriptionId}` | `{subscriptionId, cancelled:false}` (compatibilidade; sem assinatura persistente) |
-| `system.logs` | `{since?, level?, component?, tail?, follow?, followSeconds?}` | `{lines:string[], truncated, count}` (lê `<state>/logs/*.{log,jsonl,txt}` em `spawn_blocking`, tail limitado memória, scan por arquivo limitado a 8 MiB a partir do fim e linhas > 256 KiB ignoradas; `follow:true`/`followSeconds` acompanha anexos por até 60 s; redigido; vazio se ausente) |
+| `system.logs` | `{since?, level?, component?, tail?, follow?, followSeconds?}` | `{lines:string[], truncated, count}` (lê `<state>/logs/*.{log,jsonl,txt}` em `spawn_blocking`, tail limitado memória, scan por arquivo limitado a 8 MiB a partir do fim e linhas > 256 KiB ignoradas; `follow:true`/`followSeconds` acompanha anexos por até 60 s usando o offset real consumido, revalida inode/prefixo (truncate/regrow relê do 0) e descarta linha sem newline maior que o teto de varredura; redigido; vazio se ausente) |
 | `system.engineStart` | `{}` | `{started, socket, reachable, version?}` (`systemctl --user start podman.socket`; rootful → `PODSTACK_UNSUPPORTED`) |
 
 #### `system.report`
@@ -203,7 +203,7 @@ Regras de normalização:
 | `containers.inspect` | `{id}` | `{id, json: object}` |
 | `containers.top` | `{id}` | `{id, titles:[], processes:[][]}` |
 | `containers.changes` | `{id}` | `{id, changes:[{path,kind}]}` |
-| `containers.logs.subscribe` | `{id, tail?, follow?}` | `Subscription` |
+| `containers.logs.subscribe` | `{id, tail?, follow?}` | `Subscription` (coleta limitada: linhas ≤ 64 KiB, teto de bytes coletados e descarte/corte de linha sem newline acima do teto) |
 | `containers.logs.unsubscribe` | `{subscriptionId}` | `{}` |
 | `containers.stats.subscribe` | `{id, intervalSeconds?}` | `Subscription` |
 | `containers.stats.unsubscribe` | `{subscriptionId}` | `{}` |
@@ -319,7 +319,7 @@ seguintes.
 | `machines.clone` | `{id, name}` | `JobRef` + `Subscription` |
 | `machines.update` | `{id, cpus?, memoryBytes?, diskBytes?, forwardSshAgent?}` | `Machine` |
 | `machines.ports.list` | `{id}` | `{items: MachinePort[]}` |
-| `machines.ports.set` | `{id, ports}` | `Machine` |
+| `machines.ports.set` | `{id, ports}` | `Machine` (só persiste/apita portas novas após revalidação; falha de persistência mantém portas antigas e erro de restart é mesclado ao erro anterior) |
 | `machines.serial.list` | `{id}` | `{ports:[{path,kind,description,readable}], machine:{id,name,serialPorts}}` |
 | `machines.serial.attach` | `{id, path}` | `Machine` (reinicia se estava rodando) |
 | `machines.serial.detach` | `{id, path}` | `Machine` (reinicia se estava rodando) |
@@ -592,8 +592,9 @@ ausente), `PODSTACK_TIMEOUT`, `PODSTACK_IO_ERROR` (SSH/chave/resposta inválida)
 de resolução da machine. `PODSTACK_SSH_BINARY` sobrescreve o binário do SSH em dev/teste.
 
 `DistroImage`: `{distro, version, arch, default, url, checksum, algorithm, size, cached}`.
-`machines.distros` lê o registry pinado no binário e consulta o cache local (sem hash e sem
-download); `cached` reflete apenas arquivo + sidecar válidos.
+`machines.distros` lê o registry pinado no binário e consulta o cache local (sem download);
+`cached` exige arquivo + sidecar válidos e confere `mtimeNs`/tamanho registrados, re-hasheando
+o checksum quando os metadados mudam (cache adulterado deixa de constar como cached).
 
 Erros da área: `PODSTACK_INVALID_PARAMS` (parâmetros/ID ausente), `PODSTACK_NOT_FOUND`
 (machine/job inexistente), `PODSTACK_CONFLICT` (nome duplicado/machine em remoção),
@@ -613,7 +614,7 @@ Erros da área: `PODSTACK_INVALID_PARAMS` (parâmetros/ID ausente), `PODSTACK_NO
 | `builds.start` | `{contextPath, dockerfile?, tag, buildArgs?, platform?, platforms?:string[], trigger?}` | `{buildId, subscriptionId, logPath}` + `builds.delta {buildId, line}` + `builds.done {buildId, status, imageId, error, durationMs}` |
 | `builds.cancel` | `{id}` | `{id, subscriptionId, cancelled}` |
 | `builds.list` | `{limit?, offset?}` | `{items: Build[], total}` |
-| `builds.get` | `{id}` | `Build` (+ `steps`) |
+| `builds.get` | `{id}` | `Build` (+ `steps`; `steps` limitado/deduplicado por `maxLines`) |
 | `builds.remove` | `{id}` | `{id, removed:true}` |
 
 > O provider Compose é detectado em `docker-compose`, `podman compose` ou `docker compose`
