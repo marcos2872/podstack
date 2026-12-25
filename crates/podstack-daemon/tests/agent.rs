@@ -1572,6 +1572,81 @@ async fn audit_query_and_export_stream_full_history_while_cache_stays_bounded() 
     running.stop().await;
 }
 
+#[tokio::test]
+async fn audit_export_csv_mode_and_malformed_partial_lines() {
+    let running = start(|_, _| {}, None).await;
+    let mut control = running.control().await;
+    let entries = concat!(
+        "{\"ts\":\"2026-01-01T00:00:00.000Z\",\"seq\":1,\"client\":{\"id\":\"claude-code\",\"name\":\"Claude Code\"},\"tool\":\"podstack_containers_list\",\"capability\":\"containers.list\",\"risk\":0,\"decision\":\"auto-allow\",\"target\":\"web\",\"args\":{\"filter\":\"a,b\"},\"result\":{\"status\":\"ok\"},\"durationMs\":12,\"traceId\":\"t1\"}\n",
+        "{linha-invalida\n",
+        "{\"ts\":\"2026-01-01T00:00:01.000Z\",\"seq\":2,\"client\":{\"id\":\"codex\"},\"tool\":\"podstack_images_pull\",\"capability\":\"images.pull\",\"risk\":1,\"decision\":\"auto-allow\",\"result\":{\"status\":\"ok\"},\"durationMs\":34}\n",
+        "{\"ts\":\"2026-01-01T00:00:02.000Z\",\"seq\":3,\"tool\":\"parcial"
+    );
+    std::fs::create_dir_all(running.audit_file.parent().unwrap()).unwrap();
+    std::fs::write(&running.audit_file, entries).unwrap();
+
+    let query = control
+        .call("audit.query", json!({}))
+        .await
+        .expect("query ignora linhas inválidas/parciais");
+    assert_eq!(query["total"], json!(2), "query={query}");
+    assert_eq!(query["items"][0]["tool"], json!("podstack_containers_list"));
+    assert_eq!(query["items"][1]["tool"], json!("podstack_images_pull"));
+
+    let dir = tempfile::tempdir().expect("temp export");
+    let csv_path = dir.path().join("audit.csv");
+    let exported = control
+        .call(
+            "audit.export",
+            json!({"format": "csv", "path": csv_path.to_string_lossy()}),
+        )
+        .await
+        .expect("export csv");
+    assert_eq!(exported["format"], json!("csv"));
+    assert_eq!(exported["entries"], json!(2));
+    let mode = std::fs::metadata(&csv_path)
+        .expect("meta csv")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o600, "export CSV deve ser 0600");
+
+    let csv = std::fs::read_to_string(&csv_path).expect("ler csv");
+    let lines: Vec<&str> = csv.lines().collect();
+    assert_eq!(
+        lines[0],
+        "ts,seq,client,tool,capability,risk,decision,target,args,result,durationMs,traceId"
+    );
+    assert_eq!(lines.len(), 3, "header + 2 linhas: {csv}");
+    assert!(lines[1].contains("claude-code"));
+    assert!(lines[1].contains("podstack_containers_list"));
+    assert!(lines[1].contains("\"web\""), "csv={csv}");
+    assert!(
+        lines[1].contains("a,b") && lines[1].contains("\"\"filter\"\""),
+        "csv={csv}"
+    );
+    assert!(lines[2].contains("codex"));
+    assert!(lines[2].contains("podstack_images_pull"));
+
+    // Export JSON também ignora malformadas/parciais.
+    let json_path = dir.path().join("audit.json");
+    let exported_json = control
+        .call(
+            "audit.export",
+            json!({"format": "json", "path": json_path.to_string_lossy()}),
+        )
+        .await
+        .expect("export json");
+    assert_eq!(exported_json["entries"], json!(2));
+    let mode = std::fs::metadata(&json_path)
+        .expect("meta json")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o600, "export JSON deve ser 0600");
+    running.stop().await;
+}
+
 struct BigFrameService;
 
 impl podstack_protocol::RpcService for BigFrameService {
