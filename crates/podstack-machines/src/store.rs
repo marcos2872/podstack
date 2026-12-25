@@ -8,15 +8,24 @@ use crate::util::{atomic_write, ensure_private_dir, now_iso, valid_machine_id};
 use podstack_protocol::RpcError;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone)]
 pub struct Store {
     root: PathBuf,
+    lock: Arc<Mutex<()>>,
 }
 
 impl Store {
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        Self {
+            root: root.into(),
+            lock: Arc::new(Mutex::new(())),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.lock.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn ensure_root(&self) -> Result<(), RpcError> {
@@ -125,6 +134,11 @@ impl Store {
     /// Lista todas as machines conhecidas (índice + diretórios `meta.json`/`config.json`).
     /// Tolerante a arquivos corrompidos: entradas inválidas são ignoradas.
     pub fn load_all(&self) -> Result<Vec<MachineMeta>, RpcError> {
+        let _guard = self.lock();
+        self.load_all_inner()
+    }
+
+    fn load_all_inner(&self) -> Result<Vec<MachineMeta>, RpcError> {
         self.ensure_root()?;
         let mut ordered: Vec<MachineMeta> = Vec::new();
         let mut seen: Vec<String> = Vec::new();
@@ -210,6 +224,11 @@ impl Store {
 
     /// Grava `meta.json`/`config.json` da machine sem tocar no índice.
     pub fn write_meta_files(&self, meta: &MachineMeta) -> Result<MachineMeta, RpcError> {
+        let _guard = self.lock();
+        self.write_meta_files_inner(meta)
+    }
+
+    fn write_meta_files_inner(&self, meta: &MachineMeta) -> Result<MachineMeta, RpcError> {
         self.ensure_root()?;
         let mut copy = meta.clone();
         copy.updated_at = now_iso();
@@ -233,18 +252,37 @@ impl Store {
     }
 
     pub fn persist(&self, meta: &MachineMeta) -> Result<MachineMeta, RpcError> {
-        let copy = self.write_meta_files(meta)?;
-        let mut items = self.load_all()?;
+        let _guard = self.lock();
+        let copy = self.write_meta_files_inner(meta)?;
+        let mut items = self.load_all_inner()?;
         if let Some(existing) = items.iter_mut().find(|m| m.id == copy.id) {
             *existing = copy.clone();
         } else {
             items.push(copy.clone());
         }
-        self.write_index(&items)?;
+        self.write_index_inner(&items)?;
         Ok(copy)
     }
 
-    pub fn write_index(&self, items: &[MachineMeta]) -> Result<(), RpcError> {
+    /// Atualiza o índice de forma atômica a partir do estado mais recente:
+    /// remove `remove_id` (se houver) e insere/substitui `meta` na mesma seção
+    /// crítica, sem perder escritas concorrentes de outras machines.
+    pub fn commit_index(
+        &self,
+        remove_id: Option<&str>,
+        meta: &MachineMeta,
+    ) -> Result<(), RpcError> {
+        let _guard = self.lock();
+        let items = self.load_all_inner()?;
+        let mut next: Vec<MachineMeta> = items
+            .into_iter()
+            .filter(|m| Some(m.id.as_str()) != remove_id && m.id != meta.id)
+            .collect();
+        next.push(meta.clone());
+        self.write_index_inner(&next)
+    }
+
+    fn write_index_inner(&self, items: &[MachineMeta]) -> Result<(), RpcError> {
         let payload = serde_json::to_value(serde_json::json!({
             "version": 1,
             "machines": items,
@@ -257,11 +295,12 @@ impl Store {
     }
 
     pub fn remove_from_index(&self, id: &str) -> Result<(), RpcError> {
+        let _guard = self.lock();
         let items: Vec<MachineMeta> = self
-            .load_all()?
+            .load_all_inner()?
             .into_iter()
             .filter(|m| m.id != id)
             .collect();
-        self.write_index(&items)
+        self.write_index_inner(&items)
     }
 }

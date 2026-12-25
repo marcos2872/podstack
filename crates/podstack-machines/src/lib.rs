@@ -986,6 +986,7 @@ for i, a in enumerate(args):
                 qmp = part.split("=", 1)[1]
 serial = arg("-serial")
 console = serial[len("file:"):] if serial.startswith("file:") else None
+powerdown_flag = os.environ.get("FAKE_QEMU_POWERDOWN_FLAG")
 if console:
     with open(console, "a") as f:
         f.write("fake qemu boot " + mid + "\n")
@@ -1026,6 +1027,8 @@ def handle(conn):
             if cmd == "query-status":
                 resp = {"return": {"status": "running", "running": True}, "id": rid}
             elif cmd == "system_powerdown":
+                if powerdown_flag and os.path.exists(powerdown_flag):
+                    time.sleep(1.0)
                 f.write((json.dumps(resp) + "\n").encode()); f.flush()
                 cleanup(); os._exit(0)
             elif cmd == "quit":
@@ -2099,5 +2102,149 @@ while True:
         manager.store().persist(&meta).unwrap();
         manager.reconcile().unwrap();
         assert_eq!(manager.get(&meta.id).unwrap().state, "starting");
+    }
+
+    #[test]
+    fn store_persist_serializes_concurrent_updates() {
+        use std::sync::{Arc, Barrier};
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("machines");
+        let service = MachinesService::with_data_dir(data_dir.to_string_lossy());
+        let manager = service.manager().clone();
+        let store = manager.store().clone();
+        let meta = |id: &str| MachineMeta {
+            id: id.into(),
+            name: id.into(),
+            distro: "ubuntu".into(),
+            distro_version: "24.04".into(),
+            arch: "amd64".into(),
+            cpus: 2,
+            memory_bytes: 2 * 1024 * 1024 * 1024,
+            disk_bytes: 2 * 1024 * 1024 * 1024,
+            disk_path: data_dir
+                .join(id)
+                .join("disk.qcow2")
+                .to_string_lossy()
+                .into_owned(),
+            seed_path: data_dir
+                .join(id)
+                .join("seed.iso")
+                .to_string_lossy()
+                .into_owned(),
+            ssh_key_path: data_dir
+                .join(id)
+                .join("id_ed25519")
+                .to_string_lossy()
+                .into_owned(),
+            ssh_port: if id == "vm-a" { 32230 } else { 32231 },
+            ssh_user: "podstack".into(),
+            state: "stopped".into(),
+            ..Default::default()
+        };
+        for id in ["vm-a", "vm-b"] {
+            fs::create_dir_all(data_dir.join(id)).unwrap();
+            store.persist(&meta(id)).unwrap();
+        }
+        let threads = 2;
+        let barrier = Arc::new(Barrier::new(threads));
+        let mut handles = Vec::new();
+        for id in ["vm-a", "vm-b"] {
+            let store = store.clone();
+            let barrier = Arc::clone(&barrier);
+            let mut item = meta(id);
+            handles.push(std::thread::spawn(move || {
+                for round in 0..40 {
+                    item.error = format!("{id}-{round}");
+                    barrier.wait();
+                    store.persist(&item).expect("persist concorrente");
+                }
+            }));
+        }
+        for handle in handles {
+            handle.join().expect("join persist");
+        }
+        let items = store.load_all().expect("load_all");
+        let a = items.iter().find(|m| m.id == "vm-a").expect("vm-a");
+        let b = items.iter().find(|m| m.id == "vm-b").expect("vm-b");
+        assert_eq!(a.error, "vm-a-39");
+        assert_eq!(b.error, "vm-b-39");
+    }
+
+    #[test]
+    fn ports_restart_does_not_block_other_machine_and_serializes_same_vm() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut env = EnvGuard::new();
+        let fakes = setup_fakes(&mut env);
+        seed_image(&fakes.data_dir);
+        env.set("PODSTACK_MACHINE_POWERDOWN_TIMEOUT_MS", "3000");
+        let flag = fakes.root.path().join("slow-powerdown");
+        env.set("FAKE_QEMU_POWERDOWN_FLAG", &flag.to_string_lossy());
+        let service = MachinesService::with_data_dir(fakes.data_dir.to_string_lossy());
+        let manager = service.manager().clone();
+        let a = create_machine(&service, "vm-a", false);
+        let a_id = a["id"].as_str().unwrap().to_string();
+        let b = create_machine(&service, "vm-b", false);
+        let b_id = b["id"].as_str().unwrap().to_string();
+        service
+            .dispatch("machines.stop", json!({ "id": "vm-b" }))
+            .unwrap();
+        fs::write(&flag, b"1").unwrap();
+
+        let manager_a = manager.clone();
+        let a_id_thread = a_id.clone();
+        let handle_a = std::thread::spawn(move || {
+            manager_a.set_ports(
+                &a_id_thread,
+                &[MachinePort {
+                    id: String::new(),
+                    host_port: 38111,
+                    guest_port: 80,
+                    protocol: "tcp".into(),
+                    expose_lan: false,
+                    label: "web".into(),
+                }],
+            )
+        });
+        // Espera a VM A entrar em `stopping` (segurando o lock por-VM, não o global).
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let state = manager
+                .store()
+                .get(&a_id)
+                .map(|m| m.state)
+                .unwrap_or_default();
+            if state == "stopping" || state == "stopped" {
+                break;
+            }
+            assert!(Instant::now() < deadline, "vm-a não entrou em stopping");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // Operação em outra VM não deve esperar o stop lento de A.
+        let started = Instant::now();
+        let b_ports = manager
+            .set_ports(
+                &b_id,
+                &[MachinePort {
+                    id: String::new(),
+                    host_port: 38112,
+                    guest_port: 80,
+                    protocol: "tcp".into(),
+                    expose_lan: false,
+                    label: "web".into(),
+                }],
+            )
+            .expect("ports em vm-b");
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(450),
+            "vm-b bloqueada pelo restart de vm-a: {elapsed:?}"
+        );
+        assert!(b_ports.ports.iter().any(|p| p.host_port == 38112));
+        // Mesma VM em operação continua serializada (conflito imediato).
+        let same = manager.set_ports(&a_id, &[]).expect_err("vm-a ocupada");
+        assert_eq!(same.error_code(), "PODSTACK_CONFLICT");
+        let a_ports = handle_a.join().expect("join vm-a").expect("ports em vm-a");
+        assert_eq!(a_ports.state, "running");
+        assert!(a_ports.ports.iter().any(|p| p.host_port == 38111));
     }
 }

@@ -98,11 +98,6 @@ impl MachineLocks {
         let mut busy = self.busy.lock().unwrap_or_else(|e| e.into_inner());
         busy.remove(id);
     }
-
-    fn is_busy(&self, id: &str) -> bool {
-        let busy = self.busy.lock().unwrap_or_else(|e| e.into_inner());
-        busy.contains(id)
-    }
 }
 
 #[derive(Clone)]
@@ -273,6 +268,37 @@ fn validate_port_fields(port: &MachinePort) -> Result<(), RpcError> {
     Ok(())
 }
 
+fn ensure_ports_available(
+    existing: &[MachineMeta],
+    own_id: &str,
+    ports: &[MachinePort],
+) -> Result<(), RpcError> {
+    for input in ports {
+        let protocol = norm_proto(&input.protocol);
+        for other in existing {
+            if other.id == own_id {
+                continue;
+            }
+            let mut occupied = false;
+            if other.ssh_port == input.host_port && protocol == "tcp" {
+                occupied = true;
+            }
+            for op in &other.ports {
+                if op.host_port == input.host_port && norm_proto(&op.protocol) == protocol {
+                    occupied = true;
+                }
+            }
+            if occupied {
+                return Err(conflict_hint(
+                    "A porta do host já está em uso por outra machine.",
+                    format!("{}/{} ({})", input.host_port, protocol, other.name),
+                    "Escolha outra porta do host.",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
 impl Manager {
     pub fn new(data_dir: PathBuf) -> Self {
         let store = Store::new(&data_dir);
@@ -322,23 +348,26 @@ impl Manager {
         let machines = self.store.load_all()?;
         let running = qemu::scan_running_machines();
         let mut known_ids: HashSet<String> = HashSet::new();
-        for mut meta in machines {
-            known_ids.insert(meta.id.clone());
+        for snapshot in machines {
+            known_ids.insert(snapshot.id.clone());
+            // Adquire o lock por-machine para não disputar com start/stop/update
+            // (que podem estar entre a leitura e a gravação) e relê o estado atual.
+            let Ok(_machine_guard) = self.locks.acquire(&snapshot.id) else {
+                continue;
+            };
+            let Ok(mut meta) = self.store.get(&snapshot.id) else {
+                continue;
+            };
             // Não mexe em machine em operação nem em transição persistida
             // (ex.: `starting` durante o start antes de o QEMU aparecer).
-            if self.locks.is_busy(&meta.id)
-                || matches!(
-                    meta.state.as_str(),
-                    "provisioning" | "starting" | "stopping"
-                )
-            {
+            if matches!(
+                meta.state.as_str(),
+                "provisioning" | "starting" | "stopping" | "deleting" | "deleted"
+            ) {
                 continue;
             }
             let pid = running.get(&meta.id).copied().unwrap_or(0);
             if pid > 0 {
-                if meta.state == "deleting" || meta.state == "deleted" {
-                    continue;
-                }
                 if meta.state != "running" || meta.last_boot_at.is_empty() {
                     meta.state = "running".into();
                     meta.error.clear();
@@ -349,7 +378,7 @@ impl Manager {
                 }
                 continue;
             }
-            if matches!(meta.state.as_str(), "running" | "starting" | "stopping") {
+            if meta.state == "running" {
                 meta.state = "stopped".into();
                 meta.error.clear();
                 let _ = self.store.persist(&meta);
@@ -1162,135 +1191,127 @@ impl Manager {
         id_or_name: &str,
         ports: &[MachinePort],
     ) -> Result<MachineMeta, RpcError> {
-        let mut meta = self.load(id_or_name)?;
-        if meta.isolated {
-            for p in ports {
-                if p.expose_lan {
-                    return Err(invalid_params_hint(
-                        "A machine está em modo isolado e não pode expor portas na LAN.",
-                        format!("hostPort={}", p.host_port),
-                        "Desative exposeLan ou recrie a machine sem o modo isolado.",
-                    ));
-                }
-            }
-        }
-        if meta.is_transition() {
+        let initial = self.load(id_or_name)?;
+        if initial.is_transition() {
             return Err(conflict(
                 "A machine está em transição; tente novamente.",
-                &meta.id,
+                &initial.id,
             ));
         }
-        let _guard = self.locks.acquire(&meta.id)?;
-        let _state = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let existing = self.existing()?;
-        let ssh_port = meta
-            .ports
-            .iter()
-            .find(|p| is_ssh_port(p))
-            .cloned()
-            .unwrap_or_else(|| MachinePort {
-                id: new_uuid_v7(),
-                host_port: meta.ssh_port,
-                guest_port: 22,
-                protocol: "tcp".into(),
-                expose_lan: false,
-                label: "ssh".into(),
-            });
-        if ssh_port.host_port == 0 {
-            return Err(invalid_params(
-                "A machine não tem porta SSH para preservar.",
-                &meta.id,
-            ));
-        }
-        let mut normalized: Vec<MachinePort> = Vec::new();
-        let mut ids: HashSet<String> = HashSet::new();
-        let mut host_keys: HashSet<(String, u16)> = HashSet::new();
-        for input in ports {
-            validate_port_fields(input)?;
-            if is_ssh_port(input) {
-                if input.host_port != ssh_port.host_port {
-                    return Err(invalid_params_hint(
-                        "A porta SSH é gerenciada pelo daemon e não pode ser alterada.",
-                        format!("hostPort={}", input.host_port),
-                        format!("Use hostPort={} para a porta SSH.", ssh_port.host_port),
-                    ));
-                }
-                continue;
-            }
-            let protocol = norm_proto(&input.protocol);
-            let mut id = input.id.trim().to_string();
-            if id.is_empty() {
-                id = new_uuid_v7();
-            }
-            if !ids.insert(id.clone()) {
-                return Err(invalid_params("Id de porta duplicado.", id));
-            }
-            let key = (protocol.clone(), input.host_port);
-            if !host_keys.insert(key.clone()) {
-                return Err(invalid_params(
-                    "Porta do host duplicada no protocolo.",
-                    format!("{}/{}", input.host_port, protocol),
+        let _guard = self.locks.acquire(&initial.id)?;
+        // Seção curta: valida portas/nomes contra o índice atual sem segurar o
+        // lock global durante stop/start da VM.
+        let (mut meta, next, ssh_port) = {
+            let _state = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
+            let meta = self.store.get(&initial.id)?;
+            if meta.is_transition() {
+                return Err(conflict(
+                    "A machine está em transição; tente novamente.",
+                    &meta.id,
                 ));
             }
-            for other in &existing {
-                if other.id == meta.id {
-                    continue;
-                }
-                let mut occupied = false;
-                if other.ssh_port == input.host_port && protocol == "tcp" {
-                    occupied = true;
-                }
-                for op in &other.ports {
-                    if op.host_port == input.host_port && norm_proto(&op.protocol) == protocol {
-                        occupied = true;
+            if meta.isolated {
+                for p in ports {
+                    if p.expose_lan {
+                        return Err(invalid_params_hint(
+                            "A machine está em modo isolado e não pode expor portas na LAN.",
+                            format!("hostPort={}", p.host_port),
+                            "Desative exposeLan ou recrie a machine sem o modo isolado.",
+                        ));
                     }
                 }
-                if occupied {
-                    return Err(conflict_hint(
-                        "A porta do host já está em uso por outra machine.",
-                        format!("{}/{} ({})", input.host_port, protocol, other.name),
-                        "Escolha outra porta do host.",
+            }
+            let existing = self.existing()?;
+            let ssh_port = meta
+                .ports
+                .iter()
+                .find(|p| is_ssh_port(p))
+                .cloned()
+                .unwrap_or_else(|| MachinePort {
+                    id: new_uuid_v7(),
+                    host_port: meta.ssh_port,
+                    guest_port: 22,
+                    protocol: "tcp".into(),
+                    expose_lan: false,
+                    label: "ssh".into(),
+                });
+            if ssh_port.host_port == 0 {
+                return Err(invalid_params(
+                    "A machine não tem porta SSH para preservar.",
+                    &meta.id,
+                ));
+            }
+            let mut normalized: Vec<MachinePort> = Vec::new();
+            let mut ids: HashSet<String> = HashSet::new();
+            let mut host_keys: HashSet<(String, u16)> = HashSet::new();
+            for input in ports {
+                validate_port_fields(input)?;
+                if is_ssh_port(input) {
+                    if input.host_port != ssh_port.host_port {
+                        return Err(invalid_params_hint(
+                            "A porta SSH é gerenciada pelo daemon e não pode ser alterada.",
+                            format!("hostPort={}", input.host_port),
+                            format!("Use hostPort={} para a porta SSH.", ssh_port.host_port),
+                        ));
+                    }
+                    continue;
+                }
+                let protocol = norm_proto(&input.protocol);
+                let mut id = input.id.trim().to_string();
+                if id.is_empty() {
+                    id = new_uuid_v7();
+                }
+                if !ids.insert(id.clone()) {
+                    return Err(invalid_params("Id de porta duplicado.", id));
+                }
+                let key = (protocol.clone(), input.host_port);
+                if !host_keys.insert(key.clone()) {
+                    return Err(invalid_params(
+                        "Porta do host duplicada no protocolo.",
+                        format!("{}/{}", input.host_port, protocol),
                     ));
                 }
+                normalized.push(MachinePort {
+                    id,
+                    host_port: input.host_port,
+                    guest_port: input.guest_port,
+                    protocol,
+                    expose_lan: input.expose_lan,
+                    label: input.label.clone(),
+                });
             }
-            normalized.push(MachinePort {
-                id,
-                host_port: input.host_port,
-                guest_port: input.guest_port,
-                protocol,
-                expose_lan: input.expose_lan,
-                label: input.label.clone(),
-            });
-        }
-        // A porta SSH sintetizada também não pode colidir com portas novas.
-        if let Some(p) = normalized
-            .iter()
-            .find(|p| p.host_port == ssh_port.host_port && p.protocol == "tcp")
-        {
-            return Err(conflict_hint(
-                "Porta do host duplicada no protocolo.",
-                format!("{}/tcp", p.host_port),
-                "A porta SSH ocupa esta porta.",
-            ));
-        }
-        let mut next = Vec::with_capacity(normalized.len() + 1);
-        next.push(ssh_port.clone());
-        next.extend(normalized);
-        let mut changed = next.len() != meta.ports.len();
-        if !changed {
-            let mut remaining = meta.ports.clone();
-            for port in &next {
-                if let Some(pos) = remaining.iter().position(|p| same_port(p, port)) {
-                    remaining.remove(pos);
-                } else {
-                    changed = true;
-                    break;
+            // A porta SSH sintetizada também não pode colidir com portas novas.
+            if normalized
+                .iter()
+                .any(|p| p.host_port == ssh_port.host_port && p.protocol == "tcp")
+            {
+                return Err(conflict_hint(
+                    "Porta do host duplicada no protocolo.",
+                    format!("{}/tcp", ssh_port.host_port),
+                    "A porta SSH ocupa esta porta.",
+                ));
+            }
+            ensure_ports_available(&existing, &meta.id, &normalized)?;
+            let mut next = Vec::with_capacity(normalized.len() + 1);
+            next.push(ssh_port.clone());
+            next.extend(normalized);
+            let mut changed = next.len() != meta.ports.len();
+            if !changed {
+                let mut remaining = meta.ports.clone();
+                for port in &next {
+                    if let Some(pos) = remaining.iter().position(|p| same_port(p, port)) {
+                        remaining.remove(pos);
+                    } else {
+                        changed = true;
+                        break;
+                    }
                 }
             }
-        }
-        if !changed {
-            return Ok(meta);
-        }
+            if !changed {
+                return Ok(meta);
+            }
+            (meta, next, ssh_port)
+        };
         let dir = self.machine_dir(&meta.id)?;
         let probe = self.probe_spec(&meta, &dir);
         let was_running =
@@ -1298,11 +1319,24 @@ impl Manager {
         if was_running {
             self.stop_vm(&mut meta, false)?;
         }
-        meta.ports = next;
-        meta.ssh_port = ssh_port.host_port;
+        // Revalida colisões e persiste numa seção curta; stop/start ficam fora
+        // do lock global.
         let mut change_error: Option<RpcError> = None;
-        if let Err(e) = self.store.persist(&meta) {
-            change_error = Some(e);
+        {
+            let _state = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
+            let existing = self.existing()?;
+            match ensure_ports_available(&existing, &meta.id, &next[1..]) {
+                Ok(()) => {
+                    meta.ports = next;
+                    meta.ssh_port = ssh_port.host_port;
+                    if let Err(e) = self.store.persist(&meta) {
+                        change_error = Some(e);
+                    }
+                }
+                Err(e) => {
+                    change_error = Some(e);
+                }
+            }
         }
         let mut result = meta.clone();
         if was_running {
@@ -1310,7 +1344,11 @@ impl Manager {
             restarted.state = "starting".into();
             restarted = self.store.persist(&restarted).unwrap_or(restarted);
             match self.start_vm(&mut restarted) {
-                Ok(()) => result = restarted,
+                Ok(()) => {
+                    if change_error.is_none() {
+                        result = restarted;
+                    }
+                }
                 Err(e) => {
                     if change_error.is_none() {
                         change_error = Some(conflict_hint(
@@ -2151,25 +2189,39 @@ impl Manager {
             cleanup_dir(&staging);
             return Err(e);
         }
-        let _state = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let existing = self.existing()?;
-        let replaced = existing.iter().find(|m| m.name == final_name).cloned();
-        if replaced.is_some() && !force {
-            cleanup_dir(&staging);
-            return Err(conflict_hint(
-                "Já existe uma machine com esse nome.",
-                &final_name,
-                "Escolha outro nome ou use --force para substituir.",
-            ));
-        }
-        let ssh_port = match self.find_free_port(&existing) {
-            Ok(p) => p,
-            Err(e) => {
+        // Seção curta: escolhe porta/id e valida conflito sem segurar o lock
+        // global durante SSH sync, stop da VM antiga ou rename de diretório.
+        let (replaced, ssh_port, new_id) = {
+            let _state = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
+            let existing = self.existing()?;
+            let replaced = existing.iter().find(|m| m.name == final_name).cloned();
+            if replaced.is_some() && !force {
                 cleanup_dir(&staging);
-                return Err(e);
+                return Err(conflict_hint(
+                    "Já existe uma machine com esse nome.",
+                    &final_name,
+                    "Escolha outro nome ou use --force para substituir.",
+                ));
             }
+            let ssh_port = match self.find_free_port(&existing) {
+                Ok(p) => p,
+                Err(e) => {
+                    cleanup_dir(&staging);
+                    return Err(e);
+                }
+            };
+            (replaced, ssh_port, new_uuid_v7())
         };
-        let new_id = new_uuid_v7();
+        let replaced_guard = match replaced.as_ref() {
+            Some(old) => match self.locks.acquire(&old.id) {
+                Ok(guard) => Some(guard),
+                Err(e) => {
+                    cleanup_dir(&staging);
+                    return Err(e);
+                }
+            },
+            None => None,
+        };
         let final_dir = self.machine_dir(&new_id)?;
         if let Err(e) = fs::rename(&staging, &final_dir) {
             cleanup_dir(&staging);
@@ -2239,30 +2291,22 @@ impl Manager {
                 return Err(e);
             }
         };
-        let original_items = existing.clone();
-        let mut new_items: Vec<MachineMeta> = existing
-            .iter()
-            .filter(|m| replaced.as_ref().map(|old| old.id != m.id).unwrap_or(true))
-            .cloned()
-            .collect();
-        new_items.push(meta.clone());
         let ssh_config = SshConfig::from_env();
-        let rollback = |restore_old: Option<&MachineMeta>| {
-            cleanup_new();
-            if let Some(old) = restore_old {
+        let restore_old_ssh = |old: Option<&MachineMeta>| {
+            if let Some(old) = old {
                 let _ = ssh_config.sync(old, old.forward_ssh_agent);
             } else {
                 let _ = ssh_config.remove(&final_name);
             }
-            let _ = self.store.write_index(&original_items);
         };
         if let Err(e) = ssh_config.sync(&meta, meta.forward_ssh_agent) {
-            rollback(replaced.as_ref());
+            cleanup_new();
+            restore_old_ssh(replaced.as_ref());
             return Err(e);
         }
         let mut backup_dir: Option<PathBuf> = None;
         if let Some(old) = replaced.as_ref() {
-            let mut old_live = self.load(&old.id).unwrap_or_else(|_| old.clone());
+            let mut old_live = self.store.get(&old.id).unwrap_or_else(|_| old.clone());
             let old_dir = self.machine_dir(&old_live.id)?;
             let probe = self.probe_spec(&old_live, &old_dir);
             let was_running = old_live.state == "running"
@@ -2270,7 +2314,8 @@ impl Manager {
                 || qemu::is_running(&probe);
             if was_running {
                 if let Err(e) = self.stop_vm(&mut old_live, true) {
-                    rollback(Some(old));
+                    cleanup_new();
+                    restore_old_ssh(Some(old));
                     return Err(e);
                 }
             }
@@ -2279,7 +2324,8 @@ impl Manager {
                     .data_dir
                     .join(format!(".backup-{}-{}", old.id, fresh_id("s")));
                 if let Err(e) = fs::rename(&old_dir, &backup) {
-                    rollback(Some(old));
+                    cleanup_new();
+                    restore_old_ssh(Some(old));
                     return Err(io_error(
                         "Não foi possível preservar a machine substituída.",
                         e.to_string(),
@@ -2288,17 +2334,49 @@ impl Manager {
                 backup_dir = Some(backup);
             }
         }
-        if let Err(e) = self.store.write_index(&new_items) {
+        let commit_result = (|| -> Result<(), RpcError> {
+            let _state = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
+            let existing = self.existing()?;
+            let conflict = existing.iter().any(|m| {
+                m.id != meta.id
+                    && m.name == final_name
+                    && Some(m.id.as_str()) != replaced.as_ref().map(|old| old.id.as_str())
+            });
+            if conflict {
+                return Err(conflict_hint(
+                    "Já existe uma machine com esse nome.",
+                    &final_name,
+                    "Escolha outro nome ou use --force para substituir.",
+                ));
+            }
+            if existing.iter().any(|m| {
+                m.id != meta.id
+                    && Some(m.id.as_str()) != replaced.as_ref().map(|old| old.id.as_str())
+                    && (m.ssh_port == meta.ssh_port
+                        || m.ports.iter().any(|p| p.host_port == meta.ssh_port))
+            }) {
+                return Err(conflict_hint(
+                    "A porta SSH reservada para o import foi usada por outra machine.",
+                    format!("{}", meta.ssh_port),
+                    "Tente importar novamente.",
+                ));
+            }
+            self.store
+                .commit_index(replaced.as_ref().map(|old| old.id.as_str()), &meta)
+        })();
+        if let Err(e) = commit_result {
             if let (Some(old), Some(backup)) = (replaced.as_ref(), backup_dir.as_ref()) {
                 let old_dir = self.machine_dir(&old.id)?;
                 let _ = fs::rename(backup, &old_dir);
             }
-            rollback(replaced.as_ref());
+            cleanup_new();
+            restore_old_ssh(replaced.as_ref());
             return Err(e);
         }
         if let Some(backup) = backup_dir {
             cleanup_dir(&backup);
         }
+        drop(replaced_guard);
         progress("done", 100);
         Ok(meta)
     }
