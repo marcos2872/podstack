@@ -3,6 +3,7 @@
 
 use crate::components::status::{status_dot, StatusTone};
 use crate::components::{focus_ring_shadow_inner, focus_ring_visible_inner};
+use crate::icons::{icon, Icon};
 use crate::theme::tokens::{self, size, UI_FONT};
 use crate::theme::Theme;
 use gpui::prelude::*;
@@ -186,6 +187,7 @@ pub fn row_checkbox(theme: &Theme, checked: bool) -> Div {
         })
         .bg(if checked { p.accent_fill } else { p.bg_raised })
         .text_color(p.text_on_accent)
-        .text_size(px(tokens::SMALL.size))
-        .child(if checked { "✓" } else { "" })
+        .when(checked, |el| {
+            el.child(icon(Icon::Check, 12.0, p.text_on_accent))
+        })
 }

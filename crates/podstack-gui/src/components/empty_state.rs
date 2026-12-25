@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `EmptyState` (§4.15): ilustração derivada da cápsula/camadas + ações.
 
+use crate::icons::{icon, Icon};
 use crate::theme::tokens::{self, size};
 use crate::theme::Theme;
 use gpui::prelude::*;
@@ -20,14 +21,7 @@ pub fn empty_state(
         .gap(px(tokens::space::MD))
         .max_w(px(size::EMPTY_MAX))
         .py(px(tokens::space::XGAP))
-        .child(
-            div()
-                .text_color(p.text_muted)
-                .text_size(px(size::ILLUSTRATION))
-                .line_height(px(size::ILLUSTRATION))
-                .font_family(tokens::MONO_FONT)
-                .child("▤"),
-        )
+        .child(icon(Icon::Layers, size::ILLUSTRATION, p.text_muted))
         .child(
             div()
                 .text_color(p.text_primary)

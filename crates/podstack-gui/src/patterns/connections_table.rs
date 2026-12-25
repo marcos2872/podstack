@@ -8,6 +8,7 @@ use crate::components::button::{button, ButtonSize, ButtonVariant};
 use crate::components::empty_state::empty_state;
 use crate::components::focus_ring_visible_inner;
 use crate::format::format_relative_age;
+use crate::icons::{icon, Icon};
 use crate::patterns::ClickCb;
 use crate::theme::tokens::{self, UI_FONT};
 use crate::theme::Theme;
@@ -121,12 +122,7 @@ pub fn connection_row(
                 .flex()
                 .items_center()
                 .gap(px(tokens::space::MD))
-                .child(
-                    div()
-                        .text_color(p.accent_text)
-                        .text_size(px(tokens::size::ICON))
-                        .child("✦"),
-                )
+                .child(icon(Icon::Agents, tokens::size::ICON, p.accent_text))
                 .child(div().truncate().child(conn.client.clone())),
         )
         .child(

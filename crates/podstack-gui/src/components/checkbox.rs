@@ -2,6 +2,7 @@
 //! `Checkbox` e `Radio` (§4.7).
 
 use crate::components::focus_ring_visible;
+use crate::icons::{icon, Icon};
 use crate::theme::tokens::{self, radius, size};
 use crate::theme::Theme;
 use gpui::prelude::*;
@@ -24,12 +25,12 @@ pub fn checkbox(
     } else {
         Toggled::False
     };
-    let glyph: &'static str = if indeterminate {
-        "–"
+    let glyph: Option<Icon> = if indeterminate {
+        Some(Icon::Minus)
     } else if checked {
-        "✓"
+        Some(Icon::Check)
     } else {
-        ""
+        None
     };
     let hover = p.bg_hover;
     let focus = p.focus_ring;
@@ -76,13 +77,17 @@ pub fn checkbox(
                 } else {
                     p.bg_raised
                 })
-                .text_color(if disabled {
-                    p.text_disabled
-                } else {
-                    p.text_on_accent
-                })
-                .text_size(px(tokens::SMALL.size))
-                .child(glyph),
+                .when_some(glyph, |el, glyph| {
+                    el.child(icon(
+                        glyph,
+                        12.0,
+                        if disabled {
+                            p.text_disabled
+                        } else {
+                            p.text_on_accent
+                        },
+                    ))
+                }),
         )
         .child(
             div()

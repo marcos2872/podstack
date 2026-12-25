@@ -8,6 +8,7 @@ use crate::components::button::{dialog_button, ButtonVariant};
 use crate::components::dialog::{dialog_body, dialog_card, dialog_footer, dialog_header, scrim};
 use crate::components::focus_ring_visible;
 use crate::format::{format_countdown, format_decimal};
+use crate::icons::{icon, Icon};
 use crate::patterns::app_shell::divider_v;
 use crate::theme::tokens::{self, radius, UI_FONT};
 use crate::theme::Theme;
@@ -163,7 +164,7 @@ impl AppModel {
                                 this.decide_approval(id, ApprovalDecision::Deny, cx);
                             }
                         }))
-                        .child("×"),
+                        .child(icon(Icon::X, 14.0, p.text_secondary)),
                 ),
         );
 
@@ -240,7 +241,7 @@ impl AppModel {
                     .line_height(px(tokens::SMALL.line))
                     .font_family(UI_FONT)
                     .font_weight(tokens::BODY_MEDIUM.weight)
-                    .child("!")
+                    .child(icon(Icon::Alert, tokens::size::ICON, p.warning_text))
                     .child(consequence.clone()),
             )
             .child(

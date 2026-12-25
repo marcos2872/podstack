@@ -6,12 +6,19 @@ use crate::app::{engine_summary, AppModel, Route};
 use crate::components::badge::{badge, badge_max_count, BadgeKind};
 use crate::components::focus_ring_visible_inner;
 use crate::components::tooltip::with_tooltip;
+use crate::icons::{icon, Icon};
 use crate::patterns::app_shell::status_bar_state;
 use crate::theme::tokens::{self, radius, size, UI_FONT};
 use crate::theme::Theme;
 use gpui::prelude::*;
 use gpui::{div, px, AnyElement, Context, IntoElement, SharedString, Window};
 use rust_i18n::t;
+
+/// Itens de recursos (e Agentes) exigem daemon; offline ficam desabilitados
+/// visualmente e fora da ordem de foco/clique. Home/Settings seguem acessíveis.
+pub fn nav_item_disabled(offline: bool, route: &Route) -> bool {
+    offline && route.requires_daemon()
+}
 
 impl AppModel {
     pub fn render_sidebar(
@@ -109,59 +116,76 @@ impl AppModel {
             );
         }
 
-        let items: [(Route, &'static str, &'static str, String, Option<usize>); 6] = [
-            (Route::Home, "home", "⌂", t!("Início").to_string(), None),
+        let offline_tip = t!("Recursos indisponíveis enquanto o daemon está offline").to_string();
+        let items: [(Route, &'static str, Icon, String, Option<usize>); 6] = [
+            (
+                Route::Home,
+                "home",
+                Icon::Home,
+                t!("Início").to_string(),
+                None,
+            ),
             (
                 Route::Containers,
                 "containers",
-                "▤",
+                Icon::Containers,
                 t!("Containers").to_string(),
                 Some(counts.0),
             ),
             (
                 Route::Images,
                 "images",
-                "◈",
+                Icon::Images,
                 t!("Imagens").to_string(),
                 Some(counts.1),
             ),
             (
                 Route::Volumes,
                 "volumes",
-                "◫",
+                Icon::Volumes,
                 t!("Volumes").to_string(),
                 Some(counts.2),
             ),
             (
                 Route::Networks,
                 "networks",
-                "⇄",
+                Icon::Networks,
                 t!("Redes").to_string(),
                 Some(counts.3),
             ),
             (
                 Route::Machines,
                 "machines",
-                "▣",
+                Icon::Machines,
                 t!("Máquinas").to_string(),
                 Some(counts.4),
             ),
         ];
-        for (route, slug, glyph, label, count) in items {
-            let selected = match &route {
-                Route::Home => active == Some(1),
-                Route::Containers => active == Some(2),
-                Route::Images => active == Some(3),
-                Route::Volumes => active == Some(4),
-                Route::Networks => active == Some(5),
-                Route::Machines => active == Some(6),
-                _ => false,
+        for (route, slug, icon_kind, label, count) in items {
+            let disabled = nav_item_disabled(offline, &route);
+            let selected = !disabled
+                && match &route {
+                    Route::Home => active == Some(1),
+                    Route::Containers => active == Some(2),
+                    Route::Images => active == Some(3),
+                    Route::Volumes => active == Some(4),
+                    Route::Networks => active == Some(5),
+                    Route::Machines => active == Some(6),
+                    _ => false,
+                };
+            let icon_color = if disabled {
+                p.text_disabled
+            } else if selected {
+                p.accent_text
+            } else {
+                p.text_secondary
             };
             let mut item = div()
                 .id(SharedString::from(format!("nav-{slug}")))
                 .role(gpui::Role::Button)
                 .aria_label(label.clone())
                 .aria_selected(selected)
+                .when(disabled, |el| el.aria_description(offline_tip.clone()))
                 .flex()
                 .items_center()
                 .justify_between()
@@ -179,7 +203,9 @@ impl AppModel {
                 } else {
                     p.bg_canvas
                 })
-                .text_color(if selected {
+                .text_color(if disabled {
+                    p.text_disabled
+                } else if selected {
                     p.accent_text
                 } else {
                     p.text_secondary
@@ -190,32 +216,34 @@ impl AppModel {
                 } else {
                     tokens::BODY.weight
                 })
-                .cursor_pointer()
-                .focusable()
-                .tab_stop(true)
-                .focus_visible(focus_ring_visible_inner(focus))
-                .when(!selected, move |el| {
-                    el.hover(move |s| s.bg(p.bg_hover).text_color(p.text_primary))
-                })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.navigate(route.clone(), cx);
-                }))
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(if rail { px(0.0).as_f32() } else { 10.0 }))
+                        .gap(px(if rail { 0.0 } else { 10.0 }))
                         .child(
                             div()
                                 .w(px(size::ICON_NAV))
                                 .flex()
                                 .justify_center()
-                                .text_size(px(size::ICON_NAV))
-                                .child(glyph),
+                                .child(icon(icon_kind, size::ICON_NAV, icon_color)),
                         )
                         .when(!rail, |el| el.child(label.clone())),
                 );
-            if !rail && status.show_counts {
+            if !disabled {
+                item = item
+                    .cursor_pointer()
+                    .focusable()
+                    .tab_stop(true)
+                    .focus_visible(focus_ring_visible_inner(focus))
+                    .when(!selected, move |el| {
+                        el.hover(move |s| s.bg(p.bg_hover).text_color(p.text_primary))
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.navigate(route.clone(), cx);
+                    }));
+            }
+            if !rail && status.show_counts && !disabled {
                 if let Some(count) = count {
                     item = item.child(
                         div()
@@ -234,8 +262,13 @@ impl AppModel {
                     );
                 }
             }
-            if rail {
-                item = with_tooltip(item, label);
+            let tip = if disabled {
+                format!("{label} · {offline_tip}")
+            } else {
+                label.clone()
+            };
+            if rail || disabled {
+                item = with_tooltip(item, tip);
             }
             col = col.child(item);
         }
@@ -253,12 +286,23 @@ impl AppModel {
             );
         }
         let agents_label = t!("Agentes").to_string();
-        let agents_selected = active == Some(7);
+        let agents_disabled = offline;
+        let agents_selected = !agents_disabled && active == Some(7);
+        let agents_icon_color = if agents_disabled {
+            p.text_disabled
+        } else if agents_selected {
+            p.accent_text
+        } else {
+            p.text_secondary
+        };
         let mut agents_item = div()
             .id("nav-agents")
             .role(gpui::Role::Button)
             .aria_label(agents_label.clone())
             .aria_selected(agents_selected)
+            .when(agents_disabled, |el| {
+                el.aria_description(offline_tip.clone())
+            })
             .flex()
             .items_center()
             .justify_between()
@@ -276,20 +320,14 @@ impl AppModel {
             } else {
                 p.bg_canvas
             })
-            .text_color(if agents_selected {
+            .text_color(if agents_disabled {
+                p.text_disabled
+            } else if agents_selected {
                 p.accent_text
             } else {
                 p.text_secondary
             })
             .text_size(px(tokens::BODY_MEDIUM.size))
-            .cursor_pointer()
-            .focusable()
-            .tab_stop(true)
-            .focus_visible(focus_ring_visible_inner(focus))
-            .when(!agents_selected, move |el| {
-                el.hover(move |s| s.bg(p.bg_hover).text_color(p.text_primary))
-            })
-            .on_click(cx.listener(|this, _, _, cx| this.navigate(Route::Agents, cx)))
             .child(
                 div()
                     .flex()
@@ -300,17 +338,32 @@ impl AppModel {
                             .w(px(size::ICON_NAV))
                             .flex()
                             .justify_center()
-                            .text_size(px(size::ICON_NAV))
-                            .child("✦"),
+                            .child(icon(Icon::Agents, size::ICON_NAV, agents_icon_color)),
                     )
                     .when(!rail, |el| el.child(agents_label.clone())),
             );
-        if status.show_pending {
+        if !agents_disabled {
+            agents_item = agents_item
+                .cursor_pointer()
+                .focusable()
+                .tab_stop(true)
+                .focus_visible(focus_ring_visible_inner(focus))
+                .when(!agents_selected, move |el| {
+                    el.hover(move |s| s.bg(p.bg_hover).text_color(p.text_primary))
+                })
+                .on_click(cx.listener(|this, _, _, cx| this.navigate(Route::Agents, cx)));
+        }
+        if status.show_pending && !agents_disabled {
             agents_item =
                 agents_item.child(badge(theme, badge_max_count(pending), BadgeKind::Warning));
         }
-        if rail {
-            agents_item = with_tooltip(agents_item, agents_label);
+        let agents_tip = if agents_disabled {
+            format!("{agents_label} · {offline_tip}")
+        } else {
+            agents_label.clone()
+        };
+        if rail || agents_disabled {
+            agents_item = with_tooltip(agents_item, agents_tip);
         }
         col = col.child(agents_item);
         col = col.child(div().flex_1().min_h(px(0.0)));
@@ -407,7 +460,21 @@ impl AppModel {
                     .flex()
                     .items_center()
                     .gap(px(if rail { 0.0 } else { 10.0 }))
-                    .child("⚙")
+                    .child(
+                        div()
+                            .w(px(size::ICON_NAV))
+                            .flex()
+                            .justify_center()
+                            .child(icon(
+                                Icon::Settings,
+                                size::ICON_NAV,
+                                if self.route == Route::Settings {
+                                    p.accent_text
+                                } else {
+                                    p.text_secondary
+                                },
+                            )),
+                    )
                     .when(!rail, |el| el.child(t!("Configurações").to_string())),
             );
         if rail {
@@ -451,7 +518,15 @@ impl AppModel {
                 }
                 cx.notify();
             }))
-            .child(if rail { "»" } else { "«" })
+            .child(icon(
+                if rail {
+                    Icon::ChevronRight
+                } else {
+                    Icon::ChevronLeft
+                },
+                size::ICON,
+                p.text_secondary,
+            ))
             .when(!rail, |el| el.child(collapse_label.to_string()));
         if rail {
             collapse = with_tooltip(collapse, collapse_label.to_string());
@@ -504,5 +579,26 @@ mod tests {
             engine_capsule_lines("Conectando ao daemon…", ""),
             ("Conectando ao daemon…".to_string(), String::new())
         );
+    }
+
+    #[test]
+    fn offline_disables_resource_nav_but_keeps_home_settings() {
+        assert!(!nav_item_disabled(true, &Route::Home));
+        assert!(!nav_item_disabled(true, &Route::Settings));
+        for route in [
+            Route::Containers,
+            Route::Images,
+            Route::Volumes,
+            Route::Networks,
+            Route::Machines,
+            Route::Agents,
+        ] {
+            assert!(
+                nav_item_disabled(true, &route),
+                "{route:?} deve ficar desabilitada offline"
+            );
+            assert!(!nav_item_disabled(false, &route));
+        }
+        assert!(nav_item_disabled(true, &Route::MachineDetail("m".into())));
     }
 }
