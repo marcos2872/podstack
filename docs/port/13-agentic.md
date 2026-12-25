@@ -182,13 +182,23 @@ Arquivos: `crates/podstack-daemon/src/{agent,admin,server}.rs`.
   `agent.policy.get`, `agent.approvals.list/decide`, `audit.query`
   (filtros client/tool/capability/decision/risk/since/until + paginação),
   `audit.verify` (primeiro elo inválido), `audit.export` (JSON/CSV `0600`,
-  valida traversal/symlink antes de criar diretórios e recusa sobrescrever o
-  audit), `operations.create/get/cancel/list`. `operations.create` é exclusivo
+  aplica filtros since/actor/tool/result, valida traversal/symlink antes de criar
+  diretórios e recusa sobrescrever o audit), `operations.create/get/cancel/list`.
+  A leitura do JSONL de auditoria usa cache incremental por inode/tamanho/mtime
+  (só relê bytes anexados; rotação/truncamento invalida). `operations.create` é exclusivo
   do `control.sock` (humanos); `agent.sock` nega `operations.create`, além de
   `agent.approvals.*`/`audit.*`, e `agent.hello` é só o handshake.
 - **Operações:** `OperationStore` em `state_dir/operations.json` (`0600`) com
   `op_…`, estado (`queued|running|succeeded|failed|cancelled`), progresso,
-  result/error; `operations.cancel` é idempotente em terminal.
+  result/error; `operations.cancel` é idempotente em terminal. No restart, operações
+  não terminais viram `failed` (`PODSTACK_INTERRUPTED`); terminais expiram pelo
+  `ttl_seconds` e a lista é limitada a 500 entradas (poda no open/list/create).
+- **Idempotência:** o cache é escopado por método + cliente autenticado (ou `control`)
+  + chave; reutilizar a mesma chave com params canônicos diferentes retorna
+  `PODSTACK_CONFLICT` (`PODSTACK_IDEMPOTENCY_CONFLICT`), sem reexecutar a mutação.
+- **MCP/socket:** com `PODSTACK_AGENT_TOKEN_FILE` configurado, `podstack mcp` sempre
+  usa `PODSTACK_AGENT_SOCKET`/`agent.sock` e ignora `PODSTACK_SOCKET` (nunca desvia
+  para `control.sock` sem política/aprovação/auditoria).
 
 ## 6. `podstack agent` e skill (`crates/podstack-agent`)
 

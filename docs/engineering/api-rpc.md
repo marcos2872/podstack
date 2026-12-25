@@ -113,7 +113,7 @@ interface Subscription { subscriptionId: string }
 | `system.df` | `{detailed?:bool}` | `{json, detailed, sections, totalReclaimableBytes}` (implementado no `EngineService` via Libpod `/system/df`) |
 | `system.stats.subscribe` | `{intervalSeconds?}` | `{subscriptionId, intervalSeconds, ts, host, containers, samples:[{ts,host,containers}], samplesCount:1, truncated:false, dropped:0}` — **coleta única** (sem thread/notificações) |
 | `system.stats.unsubscribe` | `{subscriptionId}` | `{subscriptionId, cancelled:false}` (compatibilidade; sem assinatura persistente) |
-| `system.logs` | `{since?, level?, component?, tail?}` | `{lines:string[], truncated, count}` (lê `<state>/logs/*.{log,jsonl,txt}` em `spawn_blocking`, tail limitado memória, scan por arquivo limitado a 8 MiB a partir do fim e linhas > 256 KiB ignoradas; redigido; vazio se ausente) |
+| `system.logs` | `{since?, level?, component?, tail?, follow?, followSeconds?}` | `{lines:string[], truncated, count}` (lê `<state>/logs/*.{log,jsonl,txt}` em `spawn_blocking`, tail limitado memória, scan por arquivo limitado a 8 MiB a partir do fim e linhas > 256 KiB ignoradas; `follow:true`/`followSeconds` acompanha anexos por até 60 s; redigido; vazio se ausente) |
 | `system.engineStart` | `{}` | `{started, socket, reachable, version?}` (`systemctl --user start podman.socket`; rootful → `PODSTACK_UNSUPPORTED`) |
 
 #### `system.report`
@@ -255,7 +255,7 @@ Regras de normalização:
 
 | Método | Params | Result |
 |---|---|---|
-| `images.list` | `{all?}` | `{items: Image[], total}` |
+| `images.list` | `{all?, filter?, limit?, offset?}` | `{items: Image[], total}` (`filter` textual em valores; `limit` máx. 1000) |
 | `images.get` / `inspect` | `{id}` | `{id, json}` |
 | `images.pull` | `{reference, platform?}` | `{subscriptionId, reference}` + `images.pull.delta/done/error` |
 | `images.push` | `{id, destination}` | `{subscriptionId, destination}` + `images.push.delta/done/error` |
@@ -270,7 +270,7 @@ Regras de normalização:
 
 | Método | Params | Result |
 |---|---|---|
-| `volumes.list` | `{}` | `{items: Volume[], total}`; com `/system/df` indisponível, `size`/`reclaimable`/`links` vêm `null` e `usageKnown:false` |
+| `volumes.list` | `{filter?, limit?, offset?}` | `{items: Volume[], total}`; com `/system/df` indisponível, `size`/`reclaimable`/`links` vêm `null` e `usageKnown:false` |
 | `volumes.create` | `{name?, driver?, options?, labels?}` | `Volume` |
 | `volumes.remove` | `{name, force?}` | `{name, removed:true}` |
 | `volumes.prune` | `{}` | `{reclaimedBytes}`; `{dryRun:true}` prévia `{dryRun, reclaimedBytes, items, count, total, unknown}` e falha estável (não lista tudo como livre) se `/system/df` falhar |
@@ -283,7 +283,7 @@ Regras de normalização:
 
 | Método | Params | Result |
 |---|---|---|
-| `networks.list` | `{}` | `{items: Network[], total}` |
+| `networks.list` | `{filter?, limit?, offset?}` | `{items: Network[], total}` |
 | `networks.create` | `{name, driver?, subnet?, gateway?, ipv6?, labels?}` | `Network` |
 | `networks.remove` | `{name, force?}` | `{name, removed:true}` |
 | `networks.connect` | `{name, containerId, aliases?}` | `{name, containerId, ok:true}` |
@@ -305,7 +305,7 @@ seguintes.
 | Método | Params | Result |
 |---|---|---|
 | `machines.distros` | `{}` | `{items: DistroImage[]}` |
-| `machines.list` | `{}` | `{items: Machine[]}` |
+| `machines.list` | `{filter?, limit?, offset?}` | `{items: Machine[], total}` |
 | `machines.get` | `{id}` | `Machine` (aceita ID ou nome) |
 | `machines.create` | `{name, distro, version?, arch?, cpus?, memoryBytes?, diskBytes?, user?, password?, userData?, isolateNetwork?, forwardSshAgent?, mounts?, isolated?}` | `{jobId, subscriptionId}` (`JobRef` + `Subscription`) |
 | `machines.cancel` | `{jobId}` | `{jobId, cancelled:true}` |
@@ -334,7 +334,7 @@ seguintes.
 | `machines.default` | `{name?}` | `{name}` (sem `name` = get; com `name` = set) |
 | `machines.logs` | `{id, tail?}` | `{lines: string[]}` |
 | `machines.console.read` | `{id, tailBytes?}` | `{id, data}` (one-shot, UTF-8 aproximado) |
-| `machines.console` | `{id, tailBytes?}` | `{id, data}` (leitura one-shot limitada, igual a `machines.console.read`; sem subscribe) |
+| `machines.console` | `{id, tailBytes?, follow?, followSeconds?}` | `{id, data}` (leitura one-shot ou follow limitado por `followSeconds` ≤ 30 s acumulando o arquivo; sem subscribe) |
 | `machines.ssh` | `{id}` | `{host, port, user, identityFile, forwardAgent}` |
 | `machines.files.list` | `{id, path?}` | `{path, items: MachineFile[]}` |
 | `machines.files.download` | `{id, path, destination}` | `{path, destination}` |
@@ -465,7 +465,8 @@ um item com `guestPort: 22` e `protocol: "tcp"` só é aceito se repetir o `host
 SSH (e é ignorado/deduplicado). Cada porta aceita `{id?, hostPort, guestPort, protocol?,
 exposeLan?, label?}`: `hostPort`/`guestPort` em 1..65535, `protocol` `tcp` (default) ou
 `udp`, `exposeLan` default `false` (bind `127.0.0.1`; `true` usa `0.0.0.0`), `label` até 64
-caracteres sem controles e `id` gerado (UUIDv7) quando ausente. `hostPort` é único por
+caracteres sem controles e `id` gerado (UUIDv7) quando ausente (reenviar a mesma porta sem
+`id` preserva o `id` existente; lista idêntica é no-op e não reinicia a VM). `hostPort` é único por
 protocolo entre **todas** as machines (`PODSTACK_CONFLICT`), inclusive contra a SSH de cada
 uma; ids repetidos, protocolo/porta/label inválidos retornam `PODSTACK_INVALID_PARAMS`. Se a
 machine estiver rodando, ela é parada e reiniciada para aplicar os novos `hostfwd` (a linha de
@@ -524,9 +525,10 @@ UTF-8 garantido: o daemon converte cada leitura com `QString::fromUtf8` (lossy �
 inválidos viram `U+FFFD`), portanto o stream é uma visão textual aproximada. O CLI e a GUI
 não fazem reassembly de UTF-8 entre leituras.
 
-`machines.console {id, tailBytes?}` devolve `{id, data}` com a mesma leitura one-shot
-(limitada a `tailBytes`, default 64 KiB/máx 512 KiB); não há `machines.console.unsubscribe`
-nem notificações `machines.console.delta` no transporte atual.
+`machines.console {id, tailBytes?, follow?, followSeconds?}` devolve `{id, data}` com a
+mesma leitura limitada a `tailBytes` (default 64 KiB/máx 512 KiB); com `follow:true` ou
+`followSeconds>0` acompanha acréscimos do arquivo por até 30 s (mantendo os últimos 512 KiB);
+não há `machines.console.unsubscribe` nem notificações `machines.console.delta` no transporte atual.
 Erros: `PODSTACK_NOT_FOUND` (machine inexistente) e `PODSTACK_IO_ERROR` (symlink, arquivo
 não regular, fora do diretório ou ilegível). Uma machine sem `console.log` devolve `data:""`.
 
@@ -970,7 +972,7 @@ Regras:
 
 | Limite | Valor |
 |---|---|
-| Mensagem | 8 MiB |
+| Mensagem | 8 MiB (resposta maior vira erro compacto `PODSTACK_RESPONSE_TOO_LARGE` sem fechar a conexão) |
 | Conexões simultâneas | 32 |
 | Subscriptions por conexão | 64 |
 | Taxa de requisições | 1.000/s por conexão (burst 2.000) |

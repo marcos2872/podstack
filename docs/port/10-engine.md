@@ -122,7 +122,7 @@ quota 150000/period 100000), `resource_limits.memory.limit` (MB → bytes),
 | `volumes.prune` | `{}` → `{reclaimedBytes, dryRun:false}`; `{dryRun:true}` → prévia `{dryRun:true, reclaimedBytes(estimativa), items:[{name,size,reclaimable,links,inUse:false}], count, total, unknown}` (só volumes com `links == 0` e presentes no df; falha no `/system/df` retorna erro estável em vez de marcar tudo como livre). |
 | `volumes.clone` | `{source, destination}` → `{source, destination, ok:true}`; destino existente → conflito; copia o conteúdo do mountpoint no host (preserva dirs/arquivos/symlinks). |
 | `volumes.export` | `{name, path}` → `{name, path}`; tar+zstd (nível 3) do mountpoint, dirs 0755/arquivos 0644, ignora symlinks; rejeita `..` no destino. |
-| `volumes.import` | `{name, path, force?}` → `{name, path, ok:true}`; cria o volume se não existir; volume existente sem `force` → `PODSTACK_CONFLICT`; rejeita caminhos absolutos, `..`, symlinks/hardlinks. |
+| `volumes.import` | `{name, path, force?}` → `{name, path, ok:true}`; cria o volume se não existir; volume existente sem `force` → `PODSTACK_CONFLICT`; rejeita caminhos absolutos, `..`, symlinks/hardlinks e aplica tetos de 100.000 entradas / 2 GiB descompactados (`PODSTACK_INVALID_PARAMS`). |
 | `volumes.importHostPath` | `{name, sourcePath}` → `{name, sourcePath, ok:true}`; origem precisa ser diretório existente (sem `..`), copia aditivo para o volume (cria se faltar). |
 
 ### 2.4 Redes e pods
@@ -266,6 +266,9 @@ não há assinatura persistente (exceto `builds.unsubscribe`, que cancela um bui
 - Volumes clone/export/import/importHostPath acessam o mountpoint diretamente no host (rootless
   costuma funcionar; rootful pode falhar por permissão). Export/import usam tar+zstd em Rust
   (`tar` + `zstd`), com validação contra path traversal/symlink na importação.
+- Coleta de logs/pull/build limita o total serializado a 4 MiB (`MAX_COLLECTED_BYTES`), marcando
+  `dropped:true`/`truncated:true`; respostas acima do frame NDJSON de 8 MiB viram erro compacto
+  `PODSTACK_RESPONSE_TOO_LARGE` no daemon sem derrubar a conexão.
 - `images.load` e `containers.files.*` carregam o tar em memória com tetos (2 GB/512 MB/256 MiB);
   exports e downloads grandes usam stream direto para arquivo.
 - Locks Compose são por processo (não entre daemons); o provider externo herda o ambiente do daemon

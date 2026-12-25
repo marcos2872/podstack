@@ -12,7 +12,7 @@
 | `manager.rs` | Orquestração de ciclo de vida, portas, snapshots, clone, export/import, default, rename, USB/serial/áudio e reconciliação |
 | `store.rs` | Persistência em `data_dir` (`machines.json` + `<id>/meta.json` + `<id>/config.json`), permissões `0700`/`0600` e descoberta tolerante de metadados legados do app C++ (D12) |
 | `model.rs` | `MachineMeta`, `MachinePort`, `MachineMount`, `MachineUsbDevice`, `MachineSnapshot`, `DistroImage` (schema compatível com o C++) |
-| `distro.rs` | Catálogo cloud pinado (amd64 e arm64, todos com checksum SHA-256/SHA-512 e tamanho), cache em `cache/images` com sidecar, lock `.lock`, `.part`, verificação obrigatória de tamanho+checksum (rejeita pin ausente/adulterado) e download via `curl` |
+| `distro.rs` | Catálogo cloud pinado (amd64 e arm64, todos com checksum SHA-256/SHA-512 e tamanho), cache em `cache/images` com sidecar, lock `.lock` com PID/timestamp (lock órfão de PID morto/antigo é recuperado), `.part`, verificação obrigatória de tamanho+checksum (rejeita pin ausente/adulterado) e download via `curl` |
 | `cloudinit.rs` | `user-data`/`meta-data`/`network-config` e escritor ISO9660 próprio (`cidata`, Rock Ridge `SP`/`RR`/`PX`/`NM`), sem `genisoimage`/`libarchive`; senha vira hash `$6$` via `libcrypt` e nunca vai para argv/log |
 | `qemu.rs` | Builder de argv QEMU, firmware OVMF/AAVMF, spawn direto (scope systemd opcional), pidfile, validação por `/proc`, QMP de start/stop e helpers `qemu-img` |
 | `qmp.rs` | Cliente QMP JSON-lines sobre Unix socket (`qmp_capabilities`, `query-status`, `system_powerdown`, `system_reset`, `quit`, eventos ignorados) |
@@ -57,10 +57,10 @@ estão implementados (não restam stubs `NOT_IMPLEMENTED`).
 | `machines.clone` | Job | Novo ID/porta/chave/MAC (`-uuid`), disco achatado (`qemu-img convert`), novo seed com a chave nova, só porta SSH, sem mounts; origem reiniciada ao final; rollback em falha/cancelamento |
 | `machines.export` | Job | `.tar.zst` atômico (`<path>.part` 0600) com manifesto `podstack.machine/1`, disco achatado, seed e chaves; estágios `stopping/disk/archive/starting/done` |
 | `machines.import` | Job | Extração segura em staging, valida formato/limites/checksums, novo ID/porta, preserva chave SSH do pacote, `force` substitui homônima; estágios `verify/metadata/done` |
-| `machines.ports.list/set` | `{items}` / `Machine` | SSH sempre preservada; validações de protocolo/label/ID e unicidade global hostPort/protocolo; `set` reinicia se rodando; isolado recusa `exposeLan` |
+| `machines.ports.list/set` | `{items}` / `Machine` | SSH sempre preservada; reenvio sem ids preserva ids/spec e lista idêntica é no-op (sem restart); validações de protocolo/label/ID e unicidade global hostPort/protocolo; `set` reinicia se rodando e mudou; isolado recusa `exposeLan` |
 | `machines.logs` | `{lines: string[]}` | Lê só `console.log` regular/sem symlink/confinado; últimos 512 KiB, `tail` 1..2000 (default 200) |
 | `machines.console.read` | `{id, data}` | Mesmo arquivo, UTF-8 lossy, `tailBytes` default 64 KiB/máx 512 KiB |
-| `machines.console` | `{id, data}` | Leitura one-shot limitada (igual a `machines.console.read`); sem subscription/`unsubscribe` no transporte atual |
+| `machines.console` | `{id, data}` | Leitura one-shot limitada (igual a `machines.console.read`) ou follow limitado por `followSeconds` ≤ 30 s; sem subscription/`unsubscribe` no transporte atual |
 | `machines.ssh` | `{host, port, user, identityFile, forwardAgent}` | Repara chave `0600`, garante bloco SSH, nunca devolve conteúdo da chave |
 | `machines.exec` | `{exitCode, stdout, stderr, truncated}` | `argv` sem shell local, cada argumento escapado para o shell remoto, `user?`, `workDir?`, `timeoutSeconds` 1..120 (default 30), cap 1 MiB por stream |
 | `machines.files.list/download/upload` | shapes do contrato | `ssh`/`scp` com `IdentitiesOnly=yes`, `StrictHostKeyChecking=accept-new`, `BatchMode=yes`, `UserKnownHostsFile` próprio; timeouts 15 s / 600 s |
@@ -92,8 +92,10 @@ Como o `RpcService`/daemon atuais não expõem um canal de notificações, os jo
 ```
 
 `machines.cancel` só aceita jobs ainda ativos (`PODSTACK_NOT_FOUND` depois de terminar).
-Sem canal de notificações no transporte NDJSON atual, `machines.console` e `machines.stats`
-são one-shot; não há `machines.console.delta`/`machines.stats.delta` nem subscribe threads.
+Sem canal de notificações no transporte NDJSON atual, `machines.console` (one-shot ou follow
+limitado) e `machines.stats` são coletas síncronas; não há `machines.console.delta`/`machines.stats.delta`.
+Handlers síncronos de máquina rodam em thread dedicada (`spawn_machine_blocking`) para não bloquear
+workers Tokio do daemon.
 Operações mutáveis são serializadas por `MachineLocks` (por VM) + `state_lock` (nome/porta/
 persistência) e `reconcile` é throttled (5 s) e ignora VMs em transição/`LockGuard`.
 

@@ -172,3 +172,75 @@ Aplicado na branch `feat/rust-gpui-port`; achados 9–20 (Should/Nice) não fora
 6. **FIXED — GUI volume validation matches engine** (`podstack-gui/src/validation.rs`, `backend/rpc.rs`, `views/dialogs.rs`, `app.rs`, locales). `parse_volume_spec` exige origem absoluta existente (diretório) e destino absoluto sem `..`, expandindo `~/` para o HOME; volumes nomeados como `data:/data` são rejeitados com erro acionável; placeholder/help atualizados para `/host/path:/container/path[:ro]`; conversão para params usa a origem expandida. Testes: casos válidos/inválidos, formulário→`ContainerCreateSpec::to_params` e teste existente de spec RPC.
 7. **FIXED — ARM64 cloud images pinned and verified** (`podstack-machines/src/distro.rs`). Todos os seis templates (ubuntu 24.04, debian 12, fedora 44 em amd64/arm64) têm SHA-256/SHA-512 e tamanho pinados a partir das fontes oficiais; `resolve`/`ensure` recusam checksum/tamanho ausente e algoritmo desconhecido; cache e download (incluindo fixture) sempre verificam tamanho + checksum antes de publicar/reutilizar (sidecar de fixture só existe em `cfg(test)`). Testes: rejeição de pin ausente, tamanho inesperado, checksum divergente, cache adulterado e roundtrip válido.
 8. **FIXED — failed restart/resize leaves coherent state** (`podstack-machines/src/manager.rs`). Helper único `persist_and_start_restart` persiste `state:"error"` + mensagem quando `start_vm` falha; `update` (inclusive falha de `resize_disk`) religa a VM anterior/recursos antigos e propaga o erro; `set_ports`, snapshots, clone e export usam o helper (resume deixa de ignorar falha de start); `apply_change_restart` também centraliza. Testes com QEMU/QEMU-img falsos cobrem falha de start em `set_ports`, `update` e `export`, e falha de resize com rollback para `running`/disco antigo.
+
+---
+
+## Resolution — Should/Nice (9–20)
+
+Aplicado na branch `feat/rust-gpui-port` sobre os Must fix 1–8. Todos os achados 9–20 foram
+tratados como FIXED (nenhum WONTFIX/NOT REPRODUCIBLE).
+
+9. **FIXED — stale cache lock recovered** (`podstack-machines/src/distro.rs`). O `.lock` grava
+   PID + timestamp Unix; `LockGuard` considera obsoleto lock com PID morto (`kill(pid,0)`),
+   conteúdo corrompido, vazio além da carência ou timestamp acima de 6 h, remove e readquire via
+   `create_new` (sem dois downloads concorrentes). Testes: PID morto recupera, lock corrompido/antigo
+   recupera e lock ativo bloqueia até o deadline sem remover.
+10. **FIXED — operações podadas e órfãs encerradas no restart** (`podstack-core/src/operations.rs`,
+    `podstack-daemon/src/agent.rs`). `OperationStore::open` marca não-terminais como `failed`
+    (`PODSTACK_INTERRUPTED`), remove terminais expiradas por `ttl_seconds` e limita a 500 entradas
+    (descartando as mais antigas); `create`/`register`/`list` também podam e persistem. Testes:
+    reload de operação `running` vira `failed`; TTL expira e cap mantém 500.
+11. **FIXED — handlers síncronos de máquina fora dos workers Tokio** (`podstack-machines/src/lib.rs`).
+    `MachinesService::handle` valida o método e corre `dispatch` em thread dedicada via
+    `spawn_machine_blocking` (Future com `Waker`/exchanger próprio; a crate não dependia de Tokio).
+    Teste de `machines.console` com follow longo confirma que o primeiro poll devolve `Pending`
+    imediatamente e o resultado chega depois, sem bloquear o chamador.
+12. **FIXED — respostas limitadas e erro compacto em vez de queda** (`podstack-podman/src/logs.rs`,
+    `builds.rs`, `podstack-daemon/src/server.rs`). Logs (`LineSink`/`collect_logs`) e streams
+    JSON-lines de pull/push/build limitam o total coletado a 4 MiB, marcando `dropped`/`truncated`
+    (e preservando UTF-8/corte por char). No daemon, `write_response_bounded` detecta qualquer
+    resposta > 8 MiB (inclui `system.df`/payloads UTF-8 grandes) e envia erro compacto
+    `PODSTACK_RESPONSE_TOO_LARGE` com a mesma conexão viva. Testes: teto/corte UTF-8 no `LineSink` e
+    duas respostas gigantes (bytes e UTF-8) seguidas de chamada normal na mesma conexão.
+13. **FIXED — idempotência escopada por método/cliente/params** (`podstack-daemon/src/server.rs`,
+    `agent.rs`). A chave inclui método + cliente autenticado (`ctx.client`, preenchido com
+    `identity.id` no `agent.sock`) + chave; o fingerprint `args_hash` sem `idempotencyKey` rejeita
+    reuso com parâmetros diferentes via `PODSTACK_CONFLICT`/`PODSTACK_IDEMPOTENCY_CONFLICT`.
+    Testes: replay de mesma chave/params, chave nova executa e mesma chave com params diferentes
+    conflita sem chamar o serviço.
+14. **FIXED — flags/filtros/follow alinhados** (`podstack-daemon/src/admin.rs`, `builtin.rs`,
+    `podstack-podman/src/{images,volumes,networks,util}.rs`, `podstack-machines/src/{lib,manager}.rs`,
+    `podstack-cli/src/{globals,app}.rs`). `audit.export` aplica filtros de `audit.query`
+    (`since/actor/client/tool/capability/decision/result/risk/until`); `system.logs` segue anexos
+    por `follow`/`followSeconds` (≤60 s) e `machines.console` faz follow limitado (≤30 s);
+    `images/volumes/networks/machines.list` aplicam `filter` textual em valores, `limit` e
+    `offset` (com `total`); `--sort` foi removido do parser global (erro de flag desconhecida, não
+    é aceito e ignorado). Testes: export filtrado/vazio, follow de `system.logs`, follow de console,
+    filtro/paginação de máquinas e helper de paginação do podman.
+15. **FIXED — reenvio de portas idênticas é no-op** (`podstack-machines/src/manager.rs`). Portas
+    sem `id` casam com a porta existente por host/guest/protocolo/LAN/label e preservam o `id`;
+    `same_port` compara spec+id e lista idêntica retorna o meta atual sem stop/start. Teste com
+    QEMU fake reenvia a mesma lista em VM rodando e confirma mesmos ids, `updatedAt` e `running`.
+16. **FIXED — cache incremental do log de auditoria** (`podstack-daemon/src/agent.rs`,
+    `admin.rs`). `AgentRuntime::audit_entries` guarda `Arc<Vec>` e offset por inode/dev/mtime,
+    lendo apenas bytes anexados completos; `connections.list`, `audit.query` e `audit.export`
+    usam o cache; rotação (novo inode) e truncamento resetam. Teste: append incremental, filtro
+    após append, rotação por rename e truncate para zero/reescrita.
+17. **FIXED — modo token nunca desvia para `control.sock`** (`podstack-mcp/src/exec.rs`,
+    `server.rs`). Com `PODSTACK_AGENT_TOKEN_FILE` configurado, `McpServer` e `resolve_socket`
+    selecionam sempre `PODSTACK_AGENT_SOCKET`/`agent.sock`, ignorando `PODSTACK_SOCKET` e socket
+    de contexto; sem token a precedência explícita permanece. Testes: combinações puras do
+    seletor e subprocesso MCP com `PODSTACK_SOCKET=control.sock` + token confirmando
+    `PODSTACK_SOCKET=agent.sock` no processo filho.
+18. **FIXED — tetos no import de volume** (`podstack-podman/src/archive.rs`). Extração aplica
+    `MAX_IMPORT_ENTRIES` (100.000) e `MAX_IMPORT_TOTAL_BYTES` (2 GiB) por header e durante a
+    leitura, aborta com `PODSTACK_INVALID_PARAMS` e remove temporários. Testes com limites
+    reduzidos cobrem excesso de entradas, excesso de bytes (zip-bomb pequena) e limpeza de `.tmp`.
+19. **FIXED — `agent doctor` retorna exit code coerente** (`podstack-agent/src/lib.rs`,
+    `podstack/src/main.rs`). `doctor()` devolve `Ok(bool)` e o binário sai 1 quando `report.ok` é
+    falso (JSON e texto), sem mudar a impressão. Testes de integração do binário cobrem relatório
+    não saudável (exit 1, `ok:false`) e saudável (exit 0).
+20. **FIXED — código morto removido** (`podstack-gui/src/backend/view_models.rs`,
+    `views/machine_detail.rs`, `app.rs`). Removidos `StatsVm::disk_percent`, `_empty_hint` e os
+    ramos remotos `settings.set` de `appearance.density`/`appearance.reducedMotion` (chaves fora
+    do schema; `GuiPrefs` local segue persistindo). Sem mudança de comportamento.

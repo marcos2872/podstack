@@ -56,7 +56,7 @@ Aliases legados top-level: `version`, `status`, `doctor`, `report`, `ps`,
 | `--retries N` | Retry com backoff curto para erros `retryable`; mutações sem chave não são reenviadas |
 | `--max-output BYTES` | Corta saída com aviso e `meta.truncated=true` |
 | `--fields a,b` | Projeta campos de objetos/`items` |
-| `--cursor`, `--limit`, `--filter`, `--sort` | Paginação/filtro; `cursor` numérico vira `offset` |
+| `--cursor`, `--limit`, `--filter` | Paginação/filtro (containers/images/volumes/networks/machines); `cursor` numérico vira `offset`; `--sort` não é aceito |
 | `--verbose`, `--trace` | Diagnóstico mínimo em stderr (nunca loga tokens/params) |
 | `--raw`, `--color never\|auto\|always`, `--lang pt-BR\|en-US` | Saída bruta opt-in, cor e idioma de mensagens humanas |
 | `--preserve-exit-code` | Aceito por compatibilidade (exec humano já devolve o exit remoto) |
@@ -122,7 +122,8 @@ sucesso; em modo humano o exit remoto (0–255) é devolvido.
   `containers.stats.subscribe`, `compose.logs.subscribe`, `machines.logs`,
   `machines.console(.read)`, `machines.stats(.subscribe)`,
   `events.subscribe`, `system.logs`, `k8s.logs.subscribe`. `--follow` sem
-  `--for` usa janela de 10 s (`followSeconds`).
+  `--for` usa janela de 10 s (`followSeconds`); `system logs` e `machine console`
+  acompanham anexos nessa janela no daemon.
 - Jobs: mutações com `--wait` detectam `jobId`/`operationId`/`buildId` e
   consultam `operations.get` → `jobs.get` → `builds.get` (fallback em
   `METHOD_NOT_FOUND`) até estado terminal, com timeout (`--timeout`, default
@@ -148,7 +149,8 @@ sucesso; em modo humano o exit remoto (0–255) é devolvido.
   `{"current":"dev","contexts":{"dev":{"socket":"/caminho"}}}` com `default`
   embutido. `context use <nome> [--socket PATH]` grava; `context test [nome]`
   faz `system.hello` no socket resolvido.
-- `audit ls/export` usam `audit.query`/`audit.export` e propagam
+- `audit ls/export` usam `audit.query`/`audit.export` com `--since/--actor/--result`
+  (filtros aplicados no daemon; `export` também aceita `tool` via RPC) e propagam
   `PODSTACK_METHOD_NOT_FOUND` (exit 1) enquanto o daemon não tiver auditoria.
 
 ## 7. Testes
