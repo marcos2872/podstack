@@ -735,6 +735,9 @@ mod tests {
         use std::sync::{Arc, Barrier};
         let dir = tempfile::tempdir().unwrap();
         let lock = dir.path().join("image.lock");
+        // Conteúdo de lock antigo (PID inexistente/truncado) não é apagado
+        // em corrida: todos disputam o mesmo flock e só um entra por vez.
+        fs::write(&lock, "999999\n1\nstale-partial").unwrap();
         let active = Arc::new(AtomicUsize::new(0));
         let max_seen = Arc::new(AtomicUsize::new(0));
         let barrier = Arc::new(Barrier::new(4));
@@ -761,5 +764,7 @@ mod tests {
             handle.join().unwrap();
         }
         assert_eq!(max_seen.load(Ordering::SeqCst), 1);
+        assert!(lock.exists());
+        assert!(fs::read_to_string(&lock).unwrap().ends_with("\n"));
     }
 }
