@@ -960,15 +960,6 @@ impl AppModel {
         }
         self.density = density;
         self.persist_gui_prefs();
-        if self.settings.iter().any(|s| s.key == "appearance.density") {
-            self.send_settings_set(
-                "appearance.density".to_string(),
-                json!(match density {
-                    Density::Comfortable => "comfortable",
-                    Density::Compact => "compact",
-                }),
-            );
-        }
         cx.notify();
     }
 
@@ -978,13 +969,6 @@ impl AppModel {
         }
         self.reduced_motion = reduced;
         self.persist_gui_prefs();
-        if self
-            .settings
-            .iter()
-            .any(|s| s.key == "appearance.reducedMotion")
-        {
-            self.send_settings_set("appearance.reducedMotion".to_string(), json!(reduced));
-        }
         cx.notify();
     }
 

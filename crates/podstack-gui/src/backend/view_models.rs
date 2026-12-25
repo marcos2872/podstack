@@ -1252,15 +1252,6 @@ impl StatsVm {
             (self.mem_used_bytes as f32 / self.mem_limit_bytes as f32) * 100.0
         }
     }
-
-    pub fn disk_percent(&self, disk_gib: u64) -> f32 {
-        if disk_gib == 0 {
-            return 0.0;
-        }
-        let used = 0u64; // o total usado vem em `disk_used_bytes` do detalhe
-        let _ = used;
-        0.0
-    }
 }
 
 fn push_sample(samples: &mut Vec<f32>, value: f32) {

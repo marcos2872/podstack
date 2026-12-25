@@ -10,7 +10,6 @@ use crate::backend::view_models::MachineDetailVm;
 use crate::components::badge::BadgeKind;
 use crate::components::breadcrumb::breadcrumb_back;
 use crate::components::button::{button, ButtonSize, ButtonVariant};
-use crate::components::empty_state::empty_state;
 use crate::components::input::input_box;
 use crate::components::key_value::key_value_row;
 use crate::components::skeleton::skeleton_table;
@@ -1057,12 +1056,4 @@ impl AppModel {
             .child(body)
             .into_any_element()
     }
-}
-
-pub fn _empty_hint(theme: &Theme) -> gpui::Div {
-    empty_state(
-        theme,
-        t!("Máquina não encontrada").to_string(),
-        t!("Volte para a lista de máquinas.").to_string(),
-    )
 }
