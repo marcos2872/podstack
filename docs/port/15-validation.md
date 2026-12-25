@@ -330,3 +330,48 @@ Sugestão (owner gui): extrair `type OnFocus = Rc<dyn Fn(...)>` compartilhado e 
   reavaliadas por screenshot nesta rodada; apenas compilação/testes/smoke).
 - Runtime GUI interativo (Wayland/niri já validado na Rodada 3; X11/llvmpipe/IME/tray/
   acessibilidade/leitor de tela seguem fora), Podman/QEMU reais, operações longas, RPM/DEB.
+
+## Rodada 5 — pós-correções visuais rodada 2 (HEAD `3799455`)
+
+> **Data:** 2026-12-25 · branch `feat/rust-gpui-port`, merges `3a0fb35` (fundações) e
+> `3799455` (app/views): abas 6 cabendo em 360 px + scroll/fade, logs com scroll/fade
+> horizontal, cabeçalho de portas, cápsula do engine em 2 linhas, paleta com scrollbar,
+> offline bloqueando nav/escrita, first-run wrap, inspetor limpo ao navegar, toast/eventos sem
+> chave crua, imagem em uso com "Remover mesmo assim…", badge de saída no header, distro/
+> recursos formatados, dica do diálogo, copy "barra lateral", ícones SVG (`icons.rs`) e
+> clippy da GUI corrigido. Env de hardware usual; comandos sequenciais com `timeout`.
+
+| Etapa / alvo | Resultado | Evidência |
+|---|---|---|
+| `git status` | **PASS** | apenas `?? target-mcp/` pré-existente; `Cargo.lock` sem diff |
+| `cargo fmt --all -- --check` | **PASS** | exit 0, 0 diffs |
+| `cargo check --workspace --exclude podstack-gui --all-targets` | **PASS** | exit 0, 0 warnings |
+| `cargo test --workspace --exclude podstack-gui -- --test-threads=2` | **PASS** | **83/83** (protocol 7, core 7, podman 11, machines 21, cli 14, agent 7, mcp 9, daemon 7) |
+| `cargo clippy --workspace --exclude podstack-gui --all-targets -- -D warnings` | **PASS** | exit 0, 0 warnings |
+| `cargo check -p podstack-gui --all-targets` | **PASS** | exit 0 em 0,55 s, 0 warnings |
+| `cargo test -p podstack-gui --lib` | **PASS** | **79/79** em 0,01 s |
+| `cargo clippy -p podstack-gui --lib -- -D warnings` | **PASS** | exit 0, **0 lints** (18 anteriores resolvidos) |
+| `cargo build -p podstack-gui` | **PASS** | incremental (0,56 s, up-to-date); `target/debug/podstack-gui` 130.457.640 bytes, mtime `2026-12-25 00:17:44 -0300`, sha256 `effbf428a485494e7ab734afab7f6988c3616df704dbf42e0ba77dd78b035355` — pronto para o harness |
+| Smoke e2e non-GUI | **PASS** | daemon temp (sockets `0600`): `capabilities --json` → 162 comandos (`R65/M76/D18/P3`), `system status --json` → `ok:true,state:"ok"`; MCP → discover 3 eras + **69 tools** únicas com `inputSchema`/`annotations`; `agent install claude-code --print` exit 0 sem criar arquivos; `container list --json` sem Podman → exit 7 `PODSTACK_ENGINE_UNAVAILABLE`; sem temporários/processos residuais |
+
+**Totais:** non-GUI **83/83** + GUI **79/79** = **162/162 testes**.
+
+### Warnings restantes (somente testes da GUI, não bloqueadores)
+
+`cargo clippy -p podstack-gui --all-targets` (sem `-D`) → **10 warnings no alvo `lib test`**
+(a lib de produção continua 0 com `-D warnings`):
+
+- 7× `let_unit_value`: `app.rs:5129`, `app.rs:5179`, `app.rs:5278`,
+  `views/dialogs.rs:1463`, `views/images.rs:739`, `views/images.rs:747`,
+  `views/volumes.rs:547`.
+- 2× `assertions_on_constants`: `patterns/port_forward_list.rs:234`, `:235`.
+- 1× `bool_comparison`: `backend/view_models.rs:2926` ("equality checks against false").
+
+Sugestão (owner gui): remover `let _ = ...`/asserts constantes nos testes ou aplicar `cargo
+clippy --fix` e validar; não afeta produção nem o harness visual.
+
+### Não verificado nesta rodada
+
+- Recaptura visual/screenshots no harness das correções da rodada 2 (validadas por
+  compilação/testes/clippy/smoke; runtime Wayland/niri só testado na Rodada 3).
+- X11/llvmpipe/IME/tray/acessibilidade, Podman/QEMU reais, operações longas, RPM/DEB.
