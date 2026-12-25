@@ -139,8 +139,17 @@ impl OperationStore {
         let Some(updated) = parsed else {
             return false;
         };
-        let ttl = chrono::Duration::seconds(op.ttl_seconds.min(i64::MAX as u64) as i64);
-        updated + ttl <= now
+        // TTL persistido pode vir corrompido (ex.: u64::MAX); limita a um
+        // horizonte são e evita overflow de `DateTime + Duration`.
+        const MAX_TTL_SECONDS: u64 = 30 * 24 * 3600;
+        let ttl = match chrono::Duration::try_seconds(op.ttl_seconds.min(MAX_TTL_SECONDS) as i64) {
+            Some(ttl) => ttl,
+            None => return false,
+        };
+        match updated.checked_add_signed(ttl) {
+            Some(expires) => expires <= now,
+            None => false,
+        }
     }
 
     fn oldest_index(&self, terminal_only: bool) -> Option<usize> {
@@ -161,7 +170,10 @@ impl OperationStore {
         let before = self.operations.len();
         self.operations.retain(|op| !Self::is_expired(op, now));
         while self.operations.len() > MAX_OPERATIONS {
-            let Some(index) = self.oldest_index(true).or_else(|| self.oldest_index(false)) else {
+            // Nunca descarta operações ativas (Queued/Running/WaitingApproval):
+            // perder o registro quebra updates/consultas em andamento. O teto
+            // só pressiona operações terminais.
+            let Some(index) = self.oldest_index(true) else {
                 break;
             };
             self.operations.remove(index);
@@ -357,5 +369,43 @@ mod tests {
         assert_eq!(capped.list().len(), MAX_OPERATIONS);
         let removed = capped.prune_and_persist().unwrap();
         assert_eq!(removed, 0);
+    }
+
+    #[test]
+    fn prune_preserves_active_operations_above_cap() {
+        let mut store = OperationStore::memory();
+        for i in 0..(MAX_OPERATIONS + 7) {
+            let state = match i % 3 {
+                0 => OperationState::Queued,
+                1 => OperationState::Running,
+                _ => OperationState::WaitingApproval,
+            };
+            store
+                .create_with_id(format!("op_active_{i:04}"), "images.pull", state)
+                .unwrap();
+        }
+        assert_eq!(store.list().len(), MAX_OPERATIONS + 7);
+        assert_eq!(store.prune_and_persist().unwrap(), 0);
+        assert_eq!(store.list().len(), MAX_OPERATIONS + 7);
+    }
+
+    #[test]
+    fn huge_persisted_ttl_does_not_panic_on_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("operations.json");
+        let ops = vec![Operation {
+            id: "op_huge_ttl".into(),
+            capability: "images.pull".into(),
+            state: OperationState::Succeeded,
+            progress: None,
+            result: None,
+            error: None,
+            created_at: now_rfc3339(),
+            updated_at: now_rfc3339(),
+            ttl_seconds: u64::MAX,
+        }];
+        std::fs::write(&path, serde_json::to_vec(&ops).unwrap()).unwrap();
+        let store = OperationStore::open(&path).unwrap();
+        assert!(store.get("op_huge_ttl").is_some());
     }
 }
