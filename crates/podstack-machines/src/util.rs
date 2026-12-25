@@ -12,10 +12,6 @@ pub fn now_iso() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
-pub fn now_millis() -> i64 {
-    chrono::Utc::now().timestamp_millis()
-}
-
 fn random_bytes(n: usize) -> Vec<u8> {
     let mut buf = vec![0u8; n];
     if let Ok(mut f) = fs::File::open("/dev/urandom") {
@@ -191,15 +187,6 @@ pub fn atomic_write(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()>
     Ok(())
 }
 
-pub fn read_limited(path: &Path, max: usize) -> std::io::Result<Vec<u8>> {
-    let mut f = fs::File::open(path)?;
-    let mut buf = Vec::new();
-    std::io::Read::by_ref(&mut f)
-        .take(max as u64)
-        .read_to_end(&mut buf)?;
-    Ok(buf)
-}
-
 /// Resolve um binário: override (env), caminho absoluto ou busca no PATH.
 pub fn resolve_binary_aliases(bin_var: &str, legacy_var: &str, fallback: &str) -> Option<String> {
     if let Some(v) = resolve_binary(bin_var, fallback) {
@@ -252,11 +239,4 @@ pub fn find_in_path(name: &str) -> Option<String> {
         }
     }
     None
-}
-
-pub fn pid_alive(pid: i64) -> bool {
-    if pid <= 0 {
-        return false;
-    }
-    unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
 }

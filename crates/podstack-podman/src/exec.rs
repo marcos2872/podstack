@@ -2,8 +2,8 @@
 //! `containers.exec` one-shot não-TTY (via API Libpod, saída multiplexada).
 
 use crate::util::{
-    enc, error_with, internal_error, invalid_params, json_str_any, param_bool, param_i64,
-    param_str, param_value, require_id, split_command, unsupported, value_to_string, HandlerResult,
+    enc, internal_error, invalid_params, json_str_any, param_bool, param_i64, param_str,
+    param_value, require_id, split_command, unsupported, value_to_string, HandlerResult,
 };
 use crate::Inner;
 use podstack_core::redact_str;
@@ -252,9 +252,4 @@ pub async fn exec(inner: &Arc<Inner>, params: &Value) -> HandlerResult<Value> {
         "truncated": truncated,
         "durationMs": duration_ms,
     }))
-}
-
-#[allow(dead_code)]
-fn _error_helper(message: &str) -> RpcError {
-    error_with(codes::JSONRPC_INTERNAL_ERROR, message, None, None, false)
 }

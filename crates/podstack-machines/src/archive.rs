@@ -542,7 +542,7 @@ pub fn extract_archive(
     archive_path: &Path,
     staging_dir: &Path,
     cancelled: Option<&AtomicBool>,
-) -> Result<(Manifest, ArchivePaths), RpcError> {
+) -> Result<Manifest, RpcError> {
     let meta = archive_path.symlink_metadata().map_err(|_| {
         invalid_params(
             "Informe um arquivo de machine existente.",
@@ -608,20 +608,11 @@ pub fn extract_archive(
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct ArchivePaths {
-    pub directory: PathBuf,
-    pub disk_path: PathBuf,
-    pub seed_path: PathBuf,
-    pub ssh_key_path: PathBuf,
-    pub ssh_public_key_path: PathBuf,
-}
-
 fn extract_stream<R: Read>(
     reader: &mut R,
     staging_dir: &Path,
     cancelled: Option<&AtomicBool>,
-) -> Result<(Manifest, ArchivePaths), RpcError> {
+) -> Result<Manifest, RpcError> {
     let allowed = [DISK_NAME, SEED_NAME, KEY_NAME, PUBKEY_NAME, MANIFEST_NAME];
     let mut seen: Vec<String> = Vec::new();
     let mut hashes: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
@@ -779,17 +770,10 @@ fn extract_stream<R: Read>(
             "",
         ));
     }
-    let paths = ArchivePaths {
-        directory: staging_dir.to_path_buf(),
-        disk_path: staging_dir.join(DISK_NAME),
-        seed_path: staging_dir.join(SEED_NAME),
-        ssh_key_path: staging_dir.join(KEY_NAME),
-        ssh_public_key_path: staging_dir.join(PUBKEY_NAME),
-    };
     let _ = has_control_chars;
     let _ = valid_machine_name;
     let _ = atomic_write;
-    Ok((manifest, paths))
+    Ok(manifest)
 }
 
 #[cfg(test)]
@@ -843,23 +827,26 @@ mod tests {
             );
         }
         let stage = dir.path().join("stage");
-        let (m, paths) = extract_archive(&archive, &stage, None).unwrap();
+        let m = extract_archive(&archive, &stage, None).unwrap();
         assert_eq!(m.name, "dev");
-        assert_eq!(fs::read(&paths.disk_path).unwrap(), b"disco-qcow2-conteudo");
-        assert_eq!(fs::read(&paths.seed_path).unwrap(), b"seed-iso-bytes");
         assert_eq!(
-            fs::read(&paths.ssh_key_path).unwrap(),
+            fs::read(stage.join(DISK_NAME)).unwrap(),
+            b"disco-qcow2-conteudo"
+        );
+        assert_eq!(fs::read(stage.join(SEED_NAME)).unwrap(), b"seed-iso-bytes");
+        assert_eq!(
+            fs::read(stage.join(KEY_NAME)).unwrap(),
             b"private-key-should-not-leak"
         );
         assert_eq!(
-            fs::read(&paths.ssh_public_key_path).unwrap(),
+            fs::read(stage.join(PUBKEY_NAME)).unwrap(),
             b"ssh-ed25519 AAAA test"
         );
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(
-                fs::metadata(&paths.ssh_key_path)
+                fs::metadata(stage.join(KEY_NAME))
                     .unwrap()
                     .permissions()
                     .mode()

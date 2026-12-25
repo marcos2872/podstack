@@ -2,9 +2,9 @@
 //! Handlers de redes Libpod: list/create/remove/connect/disconnect.
 
 use crate::util::{
-    enc, internal_error, json_bool_any, json_int_any, json_str_any, labels_from_inspect,
-    labels_from_params, param_bool, param_str, require_id, require_str, string_list_from_value,
-    timestamp_from_value, value_to_string, HandlerResult,
+    enc, internal_error, json_bool_any, json_str_any, labels_from_inspect, labels_from_params,
+    param_bool, param_str, require_id, require_str, string_list_from_value, timestamp_from_value,
+    value_to_string, HandlerResult,
 };
 use crate::Inner;
 use reqwest::Method;
@@ -209,9 +209,4 @@ pub async fn disconnect(inner: &Arc<Inner>, params: &Value) -> HandlerResult<Val
             .map_http_error(&response, "Falha ao desconectar o container."));
     }
     Ok(json!({"name": name, "containerId": container_id, "ok": true}))
-}
-
-#[allow(dead_code)]
-fn _unused(value: &Value) -> i64 {
-    json_int_any(value, &["x"], 0)
 }

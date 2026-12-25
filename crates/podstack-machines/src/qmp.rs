@@ -46,12 +46,6 @@ impl QmpClient {
         Ok(client)
     }
 
-    pub fn set_timeout(&mut self, wait: Duration) {
-        self.timeout = wait;
-        let _ = self.stream.set_read_timeout(Some(wait));
-        let _ = self.stream.set_write_timeout(Some(wait));
-    }
-
     pub fn execute(&mut self, command: &str, arguments: Option<Value>) -> Result<Value, RpcError> {
         if command.is_empty() {
             return Err(invalid_params("O comando QMP é obrigatório.", ""));
@@ -114,11 +108,6 @@ impl QmpClient {
 
     pub fn system_powerdown(&mut self) -> Result<(), RpcError> {
         self.execute("system_powerdown", None)?;
-        Ok(())
-    }
-
-    pub fn system_reset(&mut self) -> Result<(), RpcError> {
-        self.execute("system_reset", None)?;
         Ok(())
     }
 

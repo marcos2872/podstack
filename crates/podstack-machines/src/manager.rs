@@ -98,6 +98,11 @@ impl MachineLocks {
         let mut busy = self.busy.lock().unwrap_or_else(|e| e.into_inner());
         busy.remove(id);
     }
+
+    fn is_busy(&self, id: &str) -> bool {
+        let busy = self.busy.lock().unwrap_or_else(|e| e.into_inner());
+        busy.contains(id)
+    }
 }
 
 #[derive(Clone)]
@@ -105,6 +110,8 @@ pub struct Manager {
     data_dir: PathBuf,
     store: Store,
     locks: Arc<MachineLocks>,
+    state_lock: Arc<Mutex<()>>,
+    last_reconcile: Arc<Mutex<Option<std::time::Instant>>>,
     archive_lock: Arc<Mutex<()>>,
     stats: Arc<Mutex<StatsState>>,
 }
@@ -273,6 +280,8 @@ impl Manager {
             data_dir,
             store,
             locks: Arc::new(MachineLocks::default()),
+            state_lock: Arc::new(Mutex::new(())),
+            last_reconcile: Arc::new(Mutex::new(None)),
             archive_lock: Arc::new(Mutex::new(())),
             stats: Arc::new(Mutex::new(StatsState::default())),
         }
@@ -282,12 +291,9 @@ impl Manager {
         &self.data_dir
     }
 
+    #[cfg(test)]
     pub fn store(&self) -> &Store {
         &self.store
-    }
-
-    pub fn ensure_root(&self) -> Result<(), RpcError> {
-        self.store.ensure_root()
     }
 
     pub fn load(&self, id_or_name: &str) -> Result<MachineMeta, RpcError> {
@@ -307,12 +313,27 @@ impl Manager {
     }
 
     pub fn reconcile(&self) -> Result<(), RpcError> {
+        let _state = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.reconcile_locked()
+    }
+
+    fn reconcile_locked(&self) -> Result<(), RpcError> {
         self.store.ensure_root()?;
         let machines = self.store.load_all()?;
         let running = qemu::scan_running_machines();
         let mut known_ids: HashSet<String> = HashSet::new();
         for mut meta in machines {
             known_ids.insert(meta.id.clone());
+            // Não mexe em machine em operação nem em transição persistida
+            // (ex.: `starting` durante o start antes de o QEMU aparecer).
+            if self.locks.is_busy(&meta.id)
+                || matches!(
+                    meta.state.as_str(),
+                    "provisioning" | "starting" | "stopping"
+                )
+            {
+                continue;
+            }
             let pid = running.get(&meta.id).copied().unwrap_or(0);
             if pid > 0 {
                 if meta.state == "deleting" || meta.state == "deleted" {
@@ -361,16 +382,33 @@ impl Manager {
                 let _ = qemu::terminate_orphan(&id, pid);
             }
         }
+        if let Ok(mut guard) = self.last_reconcile.lock() {
+            *guard = Some(std::time::Instant::now());
+        }
         Ok(())
     }
 
+    fn reconcile_if_due(&self) {
+        const INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
+        let due = match self.last_reconcile.lock() {
+            Ok(guard) => guard.map(|at| at.elapsed() >= INTERVAL).unwrap_or(true),
+            Err(poisoned) => poisoned
+                .into_inner()
+                .map(|at| at.elapsed() >= INTERVAL)
+                .unwrap_or(true),
+        };
+        if due {
+            let _ = self.reconcile();
+        }
+    }
+
     pub fn list(&self) -> Result<Vec<MachineMeta>, RpcError> {
-        let _ = self.reconcile();
+        self.reconcile_if_due();
         self.store.load_all()
     }
 
     pub fn get(&self, id_or_name: &str) -> Result<MachineMeta, RpcError> {
-        let _ = self.reconcile();
+        self.reconcile_if_due();
         self.store.get(id_or_name)
     }
 
@@ -584,57 +622,70 @@ impl Manager {
             cleanup();
             return Err(crate::error::cancelled("Criação da machine cancelada."));
         }
-        let ssh_port = match self.find_free_port(&existing) {
-            Ok(p) => p,
-            Err(e) => {
+        let mut meta = {
+            let _state = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
+            let existing = self.existing()?;
+            if existing.iter().any(|m| m.name == req.name) {
+                cleanup();
+                return Err(conflict_hint(
+                    "Já existe uma machine com esse nome.",
+                    &req.name,
+                    "Escolha outro nome.",
+                ));
+            }
+            let ssh_port = match self.find_free_port(&existing) {
+                Ok(p) => p,
+                Err(e) => {
+                    cleanup();
+                    return Err(e);
+                }
+            };
+            let now = now_iso();
+            let meta = MachineMeta {
+                id: id.clone(),
+                name: req.name.clone(),
+                distro: image.distro.clone(),
+                distro_version: image.version.clone(),
+                arch: arch.clone(),
+                cpus: req.cpus.unwrap_or(2),
+                memory_bytes: req.memory_bytes.unwrap_or(4 * 1024 * 1024 * 1024),
+                disk_bytes: req.disk_bytes.unwrap_or(20 * 1024 * 1024 * 1024),
+                disk_path: disk_path.to_string_lossy().into_owned(),
+                seed_path: seed_path.to_string_lossy().into_owned(),
+                ssh_key_path: ssh_key_path.clone(),
+                ssh_port,
+                ssh_user: user,
+                state: "provisioning".into(),
+                isolated: req.isolated,
+                isolate_network: req.isolate_network || req.isolated,
+                forward_ssh_agent: if req.isolated {
+                    false
+                } else {
+                    req.forward_ssh_agent
+                },
+                last_boot_at: String::new(),
+                created_at: now.clone(),
+                updated_at: now,
+                error: String::new(),
+                ports: vec![MachinePort {
+                    id: new_uuid_v7(),
+                    host_port: ssh_port,
+                    guest_port: 22,
+                    protocol: "tcp".into(),
+                    expose_lan: false,
+                    label: "ssh".into(),
+                }],
+                mounts: if req.isolated { Vec::new() } else { mounts },
+                serial_ports: Vec::new(),
+                usb_devices: Vec::new(),
+                audio_enabled: false,
+            };
+            if let Err(e) = self.store.persist(&meta) {
                 cleanup();
                 return Err(e);
             }
+            meta
         };
-        let now = now_iso();
-        let mut meta = MachineMeta {
-            id: id.clone(),
-            name: req.name.clone(),
-            distro: image.distro.clone(),
-            distro_version: image.version.clone(),
-            arch: arch.clone(),
-            cpus: req.cpus.unwrap_or(2),
-            memory_bytes: req.memory_bytes.unwrap_or(4 * 1024 * 1024 * 1024),
-            disk_bytes: req.disk_bytes.unwrap_or(20 * 1024 * 1024 * 1024),
-            disk_path: disk_path.to_string_lossy().into_owned(),
-            seed_path: seed_path.to_string_lossy().into_owned(),
-            ssh_key_path: ssh_key_path.clone(),
-            ssh_port,
-            ssh_user: user,
-            state: "provisioning".into(),
-            isolated: req.isolated,
-            isolate_network: req.isolate_network || req.isolated,
-            forward_ssh_agent: if req.isolated {
-                false
-            } else {
-                req.forward_ssh_agent
-            },
-            last_boot_at: String::new(),
-            created_at: now.clone(),
-            updated_at: now,
-            error: String::new(),
-            ports: vec![MachinePort {
-                id: new_uuid_v7(),
-                host_port: ssh_port,
-                guest_port: 22,
-                protocol: "tcp".into(),
-                expose_lan: false,
-                label: "ssh".into(),
-            }],
-            mounts: if req.isolated { Vec::new() } else { mounts },
-            serial_ports: Vec::new(),
-            usb_devices: Vec::new(),
-            audio_enabled: false,
-        };
-        if let Err(e) = self.store.persist(&meta) {
-            cleanup();
-            return Err(e);
-        }
         let ssh_config = SshConfig::from_env();
         if let Err(e) = ssh_config.sync(&meta, meta.forward_ssh_agent) {
             let _ = ssh_config.remove(&meta.name);
@@ -948,6 +999,7 @@ impl Manager {
             ));
         }
         let _guard = self.locks.acquire(&meta.id)?;
+        let _state = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
         let target = new_name.trim().to_string();
         if target == meta.name {
             return Ok(meta);
@@ -1129,6 +1181,7 @@ impl Manager {
             ));
         }
         let _guard = self.locks.acquire(&meta.id)?;
+        let _state = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
         let existing = self.existing()?;
         let ssh_port = meta
             .ports
@@ -1306,47 +1359,45 @@ impl Manager {
             ));
         }
         let _guard = self.locks.acquire(&meta.id)?;
+        // Aplica só na cópia: sem mudança real, não para nem reinicia a VM.
+        let mut next = meta.clone();
+        if !apply(&mut next)? {
+            return Ok(meta);
+        }
         let dir = self.machine_dir(&meta.id)?;
         let probe = self.probe_spec(&meta, &dir);
         let was_running = matches!(meta.state.as_str(), "running" | "starting" | "stopping")
             || qemu::is_running(&probe);
         if was_running {
             self.stop_vm(&mut meta, true)?;
+            next.state = meta.state.clone();
+            next.error.clear();
         }
-        let changed = apply(&mut meta)?;
-        if !changed {
+        if let Err(e) = self.store.persist(&next) {
             if was_running {
-                // reconsidera estado: stop_vm deixou stopped; reinicia para preservar.
-                let mut restarted = meta.clone();
+                let mut restarted = meta;
                 restarted.state = "starting".into();
                 restarted = self.store.persist(&restarted).unwrap_or(restarted);
-                if let Ok(()) = self.start_vm(&mut restarted) {
-                    return Ok(restarted);
-                }
-            }
-            return Ok(meta);
-        }
-        if let Err(e) = self.store.persist(&meta) {
-            if was_running {
-                let _ = self.start_vm(&mut meta);
+                let _ = self.start_vm(&mut restarted);
             }
             return Err(e);
         }
-        let mut result = meta.clone();
+        let mut result = next.clone();
         if was_running {
-            let mut restarted = meta.clone();
+            let mut restarted = next;
             restarted.state = "starting".into();
             restarted = self.store.persist(&restarted).unwrap_or(restarted);
-            match self.start_vm(&mut restarted) {
-                Ok(()) => result = restarted,
-                Err(e) => {
-                    return Err(conflict_hint(
-                        message,
-                        err_text(&e),
-                        "Inicie a machine manualmente; os metadados já foram salvos.",
-                    ));
-                }
+            if let Err(e) = self.start_vm(&mut restarted) {
+                restarted.state = "error".into();
+                restarted.error = err_text(&e);
+                let _ = self.store.persist(&restarted);
+                return Err(conflict_hint(
+                    message,
+                    err_text(&e),
+                    "Inicie a machine manualmente; os metadados já foram salvos.",
+                ));
             }
+            result = restarted;
         }
         Ok(result)
     }
@@ -1750,14 +1801,7 @@ impl Manager {
                 e.to_string(),
             )
         })?;
-        let ssh_port = match self.find_free_port(&existing) {
-            Ok(p) => p,
-            Err(e) => {
-                cleanup();
-                resume(self, &mut source);
-                return Err(e);
-            }
-        };
+        let _ = &existing;
         progress("disk", 20);
         let flattened = target_dir.join("disk.qcow2");
         if let Err(e) = qemu::flatten_disk(
@@ -1800,52 +1844,74 @@ impl Manager {
             resume(self, &mut source);
             return Err(e);
         }
-        let now = now_iso();
-        let mut meta = MachineMeta {
-            id: target_id.clone(),
-            name: target_name.clone(),
-            distro: source.distro.clone(),
-            distro_version: source.distro_version.clone(),
-            arch: source.arch.clone(),
-            cpus: source.cpus,
-            memory_bytes: source.memory_bytes,
-            disk_bytes: source.disk_bytes,
-            disk_path: flattened.to_string_lossy().into_owned(),
-            seed_path: seed_path.to_string_lossy().into_owned(),
-            ssh_key_path,
-            ssh_port,
-            ssh_user: source.ssh_user.clone(),
-            state: "stopped".into(),
-            isolated: source.isolated,
-            isolate_network: source.isolate_network,
-            forward_ssh_agent: if source.isolated {
-                false
-            } else {
-                source.forward_ssh_agent
-            },
-            last_boot_at: String::new(),
-            created_at: now.clone(),
-            updated_at: now,
-            error: String::new(),
-            ports: vec![MachinePort {
-                id: new_uuid_v7(),
-                host_port: ssh_port,
-                guest_port: 22,
-                protocol: "tcp".into(),
-                expose_lan: false,
-                label: "ssh".into(),
-            }],
-            mounts: Vec::new(),
-            serial_ports: Vec::new(),
-            usb_devices: Vec::new(),
-            audio_enabled: false,
+        let mut meta = {
+            let _state = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
+            let existing = self.existing()?;
+            if existing.iter().any(|m| m.name == target_name) {
+                cleanup();
+                resume(self, &mut source);
+                return Err(conflict_hint(
+                    "Já existe uma machine com esse nome.",
+                    &target_name,
+                    "Escolha outro nome.",
+                ));
+            }
+            let ssh_port = match self.find_free_port(&existing) {
+                Ok(p) => p,
+                Err(e) => {
+                    cleanup();
+                    resume(self, &mut source);
+                    return Err(e);
+                }
+            };
+            let now = now_iso();
+            let meta = MachineMeta {
+                id: target_id.clone(),
+                name: target_name.clone(),
+                distro: source.distro.clone(),
+                distro_version: source.distro_version.clone(),
+                arch: source.arch.clone(),
+                cpus: source.cpus,
+                memory_bytes: source.memory_bytes,
+                disk_bytes: source.disk_bytes,
+                disk_path: flattened.to_string_lossy().into_owned(),
+                seed_path: seed_path.to_string_lossy().into_owned(),
+                ssh_key_path,
+                ssh_port,
+                ssh_user: source.ssh_user.clone(),
+                state: "stopped".into(),
+                isolated: source.isolated,
+                isolate_network: source.isolate_network,
+                forward_ssh_agent: if source.isolated {
+                    false
+                } else {
+                    source.forward_ssh_agent
+                },
+                last_boot_at: String::new(),
+                created_at: now.clone(),
+                updated_at: now,
+                error: String::new(),
+                ports: vec![MachinePort {
+                    id: new_uuid_v7(),
+                    host_port: ssh_port,
+                    guest_port: 22,
+                    protocol: "tcp".into(),
+                    expose_lan: false,
+                    label: "ssh".into(),
+                }],
+                mounts: Vec::new(),
+                serial_ports: Vec::new(),
+                usb_devices: Vec::new(),
+                audio_enabled: false,
+            };
+            progress("metadata", 80);
+            if let Err(e) = self.store.persist(&meta) {
+                cleanup();
+                resume(self, &mut source);
+                return Err(e);
+            }
+            meta
         };
-        progress("metadata", 80);
-        if let Err(e) = self.store.persist(&meta) {
-            cleanup();
-            resume(self, &mut source);
-            return Err(e);
-        }
         let ssh_config = SshConfig::from_env();
         if let Err(e) = ssh_config.sync(&meta, meta.forward_ssh_agent) {
             cleanup();
@@ -2067,7 +2133,7 @@ impl Manager {
             )
         })?;
         progress("verify", 5);
-        let (manifest, extracted) = match archive::extract_archive(path, &staging, cancelled) {
+        let manifest = match archive::extract_archive(path, &staging, cancelled) {
             Ok(v) => v,
             Err(e) => {
                 cleanup_dir(&staging);
@@ -2085,6 +2151,7 @@ impl Manager {
             cleanup_dir(&staging);
             return Err(e);
         }
+        let _state = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
         let existing = self.existing()?;
         let replaced = existing.iter().find(|m| m.name == final_name).cloned();
         if replaced.is_some() && !force {
@@ -2114,7 +2181,6 @@ impl Manager {
         let cleanup_new = || {
             cleanup_dir(&final_dir);
         };
-        let _ = extracted;
         let disk_path = final_dir.join("disk.qcow2");
         let seed_path = final_dir.join("seed.iso");
         let ssh_key_path = final_dir.join("id_ed25519");
@@ -2357,15 +2423,6 @@ impl Manager {
                 "usbDevices": meta.usb_devices,
             }
         }))
-    }
-
-    pub fn reset_stats(&self) {
-        let mut state = self.stats.lock().unwrap_or_else(|e| e.into_inner());
-        state.reset();
-    }
-
-    pub fn machine_dir_for(&self, meta: &MachineMeta) -> Result<PathBuf, RpcError> {
-        self.machine_dir(&meta.id)
     }
 }
 

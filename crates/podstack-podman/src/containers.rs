@@ -4,14 +4,13 @@
 
 use crate::util::{
     coded_error, conflict, enc, env_from_params, has_traversal, internal_error, invalid_params,
-    json_bool_any, json_int_any, json_str_any, labels_from_inspect, labels_from_params, not_found,
-    param_bool, param_f64, param_i64, param_str, param_value, require_id, require_str,
-    split_command, string_list_from_value, suggest_name, timestamp_from_value, unsupported,
-    validate_container_name, value_to_string, HandlerResult,
+    invalid_params_detail, json_bool_any, json_int_any, json_str_any, labels_from_inspect,
+    labels_from_params, not_found, param_bool, param_f64, param_i64, param_str, param_value,
+    require_id, require_str, split_command, string_list_from_value, suggest_name,
+    timestamp_from_value, unsupported, validate_container_name, value_to_string, HandlerResult,
 };
 use crate::Inner;
-use podstack_core::redact_str;
-use podstack_protocol::{codes, RpcError};
+use podstack_protocol::codes;
 use reqwest::Method;
 use serde_json::{json, Map, Value};
 use std::path::Path;
@@ -125,11 +124,25 @@ pub async fn list(inner: &Arc<Inner>, params: &Value) -> HandlerResult<Value> {
             .and_then(|v| v.as_str())
             .unwrap_or("");
         if !state_filter.is_empty() && state_filter != "all" {
-            match state_filter.as_str() {
+            let wanted = state_filter.to_ascii_lowercase();
+            match wanted.as_str() {
                 "running" if state != "running" => continue,
                 "paused" if state != "paused" => continue,
                 "stopped" if state == "running" => continue,
-                _ => {}
+                "running" | "paused" | "stopped" => {}
+                other => {
+                    let status = container
+                        .get("status")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    let matches_state = state.eq_ignore_ascii_case(other)
+                        || status.split_whitespace().next() == Some(other)
+                        || status.contains(other);
+                    if !matches_state {
+                        continue;
+                    }
+                }
             }
         }
         if !filter.is_empty() {
@@ -1119,14 +1132,4 @@ pub async fn commit(inner: &Arc<Inner>, params: &Value) -> HandlerResult<Value> 
         ));
     }
     Ok(json!({"id": id, "imageId": image_id}))
-}
-
-fn invalid_params_detail(message: impl Into<String>, detail: impl Into<String>) -> RpcError {
-    crate::util::invalid_params_detail(message, detail)
-}
-
-// Evita import não usado quando o compilador otimiza ramos.
-#[allow(dead_code)]
-fn _redact_helper(value: &str) -> String {
-    redact_str(value)
 }

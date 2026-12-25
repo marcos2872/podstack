@@ -332,6 +332,7 @@ fn write_sidecar(data_dir: &Path, image: &DistroImage, size: u64) -> Result<(), 
 }
 
 /// Grava uma imagem diretamente no cache com sidecar válido (fixtures/testes).
+#[cfg(test)]
 pub fn seed_cached_image(
     data_dir: &Path,
     image: &DistroImage,

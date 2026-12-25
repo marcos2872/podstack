@@ -57,7 +57,7 @@ estão implementados (não restam stubs `NOT_IMPLEMENTED`).
 | `machines.ports.list/set` | `{items}` / `Machine` | SSH sempre preservada; validações de protocolo/label/ID e unicidade global hostPort/protocolo; `set` reinicia se rodando; isolado recusa `exposeLan` |
 | `machines.logs` | `{lines: string[]}` | Lê só `console.log` regular/sem symlink/confinado; últimos 512 KiB, `tail` 1..2000 (default 200) |
 | `machines.console.read` | `{id, data}` | Mesmo arquivo, UTF-8 lossy, `tailBytes` default 64 KiB/máx 512 KiB |
-| `machines.console` / `unsubscribe` | `{subscriptionId, id}` / `{subscriptionId, cancelled}` | Subscription registrada (sem canal de notificação no `RpcService` atual: sem deltas emitidos; ver limitações) |
+| `machines.console` | `{id, data}` | Leitura one-shot limitada (igual a `machines.console.read`); sem subscription/`unsubscribe` no transporte atual |
 | `machines.ssh` | `{host, port, user, identityFile, forwardAgent}` | Repara chave `0600`, garante bloco SSH, nunca devolve conteúdo da chave |
 | `machines.exec` | `{exitCode, stdout, stderr, truncated}` | `argv` sem shell local, cada argumento escapado para o shell remoto, `user?`, `workDir?`, `timeoutSeconds` 1..120 (default 30), cap 1 MiB por stream |
 | `machines.files.list/download/upload` | shapes do contrato | `ssh`/`scp` com `IdentitiesOnly=yes`, `StrictHostKeyChecking=accept-new`, `BatchMode=yes`, `UserKnownHostsFile` próprio; timeouts 15 s / 600 s |
@@ -66,7 +66,7 @@ estão implementados (não restam stubs `NOT_IMPLEMENTED`).
 | `machines.usb.list/attach/detach` | shapes do contrato | Enumera `PODSTACK_SYSFS_USB` ou `/sys/bus/usb/devices` (sem hubs); unicidade global; restart |
 | `machines.audio.set` | `Machine` | Persiste `audioEnabled` e reinicia se rodando (`-audiodev pipewire` etc.) |
 | `machines.stats` | `MachineStats` | SSH one-shot fixo (`/proc/stat`, `meminfo`, `net/dev`, `diskstats`, `df`), timeout 6 s, machine precisa `running` |
-| `machines.stats.subscribe/unsubscribe` | `{subscriptionId, id}` / `{subscriptionId, cancelled}` | Thread de amostragem 1..10 s (default 2 s) com fila limitada a 64 eventos; sem canal de notificação no `RpcService` atual |
+| `machines.stats` | `MachineStats` | Coleta one-shot via SSH (sem thread de polling; `machine stats --interval` usa uma amostra) |
 
 ### Jobs e polling
 
@@ -89,9 +89,10 @@ Como o `RpcService`/daemon atuais não expõem um canal de notificações, os jo
 ```
 
 `machines.cancel` só aceita jobs ainda ativos (`PODSTACK_NOT_FOUND` depois de terminar).
-`machines.console` e `machines.stats.subscribe` registram a subscription e devolvem os IDs, mas
-não há entrega de eventos `machines.console.delta`/`machines.stats.delta`/`machines.delta`
-enquanto o transporte NDJSON do daemon não tiver canal de notificações.
+Sem canal de notificações no transporte NDJSON atual, `machines.console` e `machines.stats`
+são one-shot; não há `machines.console.delta`/`machines.stats.delta` nem subscribe threads.
+Operações mutáveis são serializadas por `MachineLocks` (por VM) + `state_lock` (nome/porta/
+persistência) e `reconcile` é throttled (5 s) e ignora VMs em transição/`LockGuard`.
 
 ## 4. Erros e redaction
 

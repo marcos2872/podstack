@@ -2,7 +2,7 @@
 //! SSH: chave ed25519, bloco gerenciado em `~/.ssh/config`, arquivos, exec
 //! one-shot e métricas do guest.
 
-use crate::error::{conflict, internal, invalid_params, io_error, timeout, unsupported};
+use crate::error::{conflict, invalid_params, io_error, timeout, unsupported};
 use crate::model::MachineMeta;
 use crate::util::{
     atomic_write, ensure_private_dir, has_control_chars, set_mode, valid_machine_name,
@@ -154,10 +154,6 @@ impl SshConfig {
         Self {
             path: path.unwrap_or_else(|| PathBuf::from(".ssh/config")),
         }
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.path
     }
 
     fn read_existing(&self) -> Result<String, RpcError> {
@@ -874,12 +870,6 @@ pub struct StatsState {
     previous: BTreeMap<String, StatsPrevious>,
 }
 
-impl StatsState {
-    pub fn reset(&mut self) {
-        self.previous.clear();
-    }
-}
-
 pub fn parse_proc_stat(data: &str) -> (u64, u64) {
     let line = data.lines().next().unwrap_or("");
     let fields: Vec<&str> = line.split_whitespace().collect();
@@ -1155,42 +1145,6 @@ pub fn collect_stats(machine: &MachineMeta, state: &mut StatsState) -> Result<Va
         },
     );
     Ok(stats)
-}
-
-/// Estatísticas brutas de uma VM: `(cpu_total, cpu_idle, mem_used, mem_total,
-/// net_rx, net_tx, disk_read, disk_write, disk_used, disk_total)`.
-pub type RawStats = (u64, u64, i64, i64, u64, u64, u64, u64, u64, u64);
-
-pub fn parse_stats_output(output: &str) -> Result<RawStats, RpcError> {
-    let mem_marker = "__PODSTACK_MEM__";
-    let net_marker = "__PODSTACK_NET__";
-    let disk_marker = "__PODSTACK_DISK__";
-    let df_marker = "__PODSTACK_DF__";
-    let mem_pos = output
-        .find(mem_marker)
-        .ok_or_else(|| internal("Resposta de stats inválida.", ""))?;
-    let net_pos = output[mem_pos + mem_marker.len()..]
-        .find(net_marker)
-        .map(|x| mem_pos + mem_marker.len() + x)
-        .ok_or_else(|| internal("Resposta de stats inválida.", ""))?;
-    let disk_pos = output[net_pos + net_marker.len()..]
-        .find(disk_marker)
-        .map(|x| net_pos + net_marker.len() + x)
-        .ok_or_else(|| internal("Resposta de stats inválida.", ""))?;
-    let df_pos = output[disk_pos + disk_marker.len()..]
-        .find(df_marker)
-        .map(|x| disk_pos + disk_marker.len() + x)
-        .ok_or_else(|| internal("Resposta de stats inválida.", ""))?;
-    let (cpu_total, cpu_idle) = parse_proc_stat(&output[..mem_pos]);
-    let (mem_used, mem_total) = parse_mem_info(&output[mem_pos + mem_marker.len()..net_pos]);
-    let (net_rx, net_tx) = parse_net_dev(&output[net_pos + net_marker.len()..disk_pos]);
-    let (disk_read, disk_write) = parse_disk_stats(&output[disk_pos + disk_marker.len()..df_pos]);
-    let (disk_used, disk_total) = parse_df(&output[df_pos + df_marker.len()..])
-        .ok_or_else(|| internal("df inválido.", ""))?;
-    Ok((
-        cpu_total, cpu_idle, mem_used, mem_total, net_rx, net_tx, disk_read, disk_write, disk_used,
-        disk_total,
-    ))
 }
 
 #[cfg(test)]

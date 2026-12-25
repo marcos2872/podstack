@@ -4,8 +4,6 @@
 //! [`MachinesService`] implementa [`RpcService`] sobre [`manager::Manager`]
 //! preservando a interface congelada (`new`, `with_data_dir`, `RpcService`,
 //! [`METHODS`]).
-#![allow(dead_code)]
-
 mod archive;
 mod cloudinit;
 mod distro;
@@ -25,14 +23,13 @@ use manager::{CreateRequest, Manager, UpdateRequest};
 use podstack_protocol::{CallContext, RpcError, RpcService};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::HashMap;
 use std::fs;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
 
 /// Métodos do domínio `machines.*` (contrato 0.1.8 + `machines.exec`).
 pub const METHODS: &[&str] = &[
@@ -54,7 +51,6 @@ pub const METHODS: &[&str] = &[
     "machines.logs",
     "machines.console.read",
     "machines.console",
-    "machines.console.unsubscribe",
     "machines.ssh",
     "machines.exec",
     "machines.files.list",
@@ -74,8 +70,6 @@ pub const METHODS: &[&str] = &[
     "machines.snapshots.restore",
     "machines.snapshots.remove",
     "machines.stats",
-    "machines.stats.subscribe",
-    "machines.stats.unsubscribe",
 ];
 
 #[derive(Debug, Clone, Serialize)]
@@ -96,9 +90,6 @@ struct Inner {
     manager: Manager,
     jobs: Mutex<HashMap<String, Arc<AtomicBool>>>,
     job_records: Mutex<HashMap<String, JobRecord>>,
-    console_subs: Mutex<HashSet<String>>,
-    stats_subs: Mutex<HashMap<String, Arc<AtomicBool>>>,
-    stats_events: Mutex<HashMap<String, VecDeque<Value>>>,
 }
 
 impl Inner {
@@ -108,9 +99,6 @@ impl Inner {
             manager,
             jobs: Mutex::new(HashMap::new()),
             job_records: Mutex::new(HashMap::new()),
-            console_subs: Mutex::new(HashSet::new()),
-            stats_subs: Mutex::new(HashMap::new()),
-            stats_events: Mutex::new(HashMap::new()),
         }
     }
 }
@@ -567,34 +555,12 @@ impl MachinesService {
                 Ok(json!({ "id": id, "data": data }))
             }
             "machines.console" => {
+                // Sem canal de notificações no transporte atual: leitura limitada
+                // one-shot, igual a `machines.console.read`.
                 let id = req_str(map, "id", "Informe o identificador da machine.")?;
-                let meta = manager.get(&id)?;
-                if let Some(t) = opt_i64(map, "tailBytes")? {
-                    if t < 0 {
-                        return Err(error::invalid_params(
-                            "tailBytes deve ser positivo.",
-                            t.to_string(),
-                        ));
-                    }
-                }
-                let subscription_id = util::fresh_id("sub");
-                self.inner
-                    .console_subs
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .insert(subscription_id.clone());
-                Ok(json!({ "subscriptionId": subscription_id, "id": meta.id }))
-            }
-            "machines.console.unsubscribe" => {
-                let subscription_id =
-                    req_str(map, "subscriptionId", "Informe a subscription do console.")?;
-                let removed = self
-                    .inner
-                    .console_subs
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&subscription_id);
-                Ok(json!({ "subscriptionId": subscription_id, "cancelled": removed }))
+                let tail_bytes = opt_i64(map, "tailBytes")?;
+                let (id, data) = manager.console_read(&id, tail_bytes)?;
+                Ok(json!({ "id": id, "data": data }))
             }
             "machines.ssh" => {
                 let id = req_str(map, "id", "Informe o identificador da machine.")?;
@@ -761,29 +727,6 @@ impl MachinesService {
             "machines.stats" => {
                 let id = req_str(map, "id", "Informe o identificador da machine.")?;
                 manager.stats_once(&id)
-            }
-            "machines.stats.subscribe" => self.handle_stats_subscribe(map),
-            "machines.stats.unsubscribe" => {
-                let subscription_id =
-                    req_str(map, "subscriptionId", "Informe a subscription de stats.")?;
-                let removed = self
-                    .inner
-                    .stats_subs
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&subscription_id);
-                let cancelled = if let Some(flag) = removed {
-                    flag.store(true, Ordering::Relaxed);
-                    true
-                } else {
-                    false
-                };
-                self.inner
-                    .stats_events
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&subscription_id);
-                Ok(json!({ "subscriptionId": subscription_id, "cancelled": cancelled }))
             }
             other => Err(RpcError::not_implemented(other)),
         }
@@ -962,92 +905,6 @@ impl MachinesService {
             let meta = mgr.import(&path, &name, force, progress, Some(cancel))?;
             Ok(json!({ "machine": meta.to_json() }))
         })
-    }
-
-    fn handle_stats_subscribe(&self, map: &Map<String, Value>) -> Result<Value, RpcError> {
-        let id = req_str(map, "id", "Informe o identificador da machine.")?;
-        let interval = match opt_i64(map, "intervalSeconds")? {
-            None => 2i64,
-            Some(n) if (1..=10).contains(&n) => n,
-            Some(n) => {
-                return Err(error::invalid_params(
-                    "intervalSeconds deve estar entre 1 e 10.",
-                    n.to_string(),
-                ))
-            }
-        };
-        let meta = self.manager().get(&id)?;
-        let subscription_id = util::fresh_id("sub");
-        let flag = Arc::new(AtomicBool::new(false));
-        self.inner
-            .stats_subs
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(subscription_id.clone(), Arc::clone(&flag));
-        let weak: Weak<Inner> = Arc::downgrade(&self.inner);
-        let sub_id = subscription_id.clone();
-        let machine_id = meta.id.clone();
-        let sub_flag = Arc::clone(&flag);
-        std::thread::spawn(move || {
-            let interval = Duration::from_secs(interval as u64);
-            loop {
-                if sub_flag.load(Ordering::Relaxed) {
-                    break;
-                }
-                let Some(inner) = weak.upgrade() else {
-                    break;
-                };
-                let result = inner.manager.stats_once(&machine_id);
-                match result {
-                    Ok(stats) => {
-                        let mut events =
-                            inner.stats_events.lock().unwrap_or_else(|e| e.into_inner());
-                        let queue = events.entry(sub_id.clone()).or_insert_with(VecDeque::new);
-                        queue.push_back(json!({
-                            "event": "machines.stats.delta",
-                            "subscriptionId": sub_id,
-                            "id": machine_id,
-                            "stats": stats,
-                        }));
-                        while queue.len() > 64 {
-                            queue.pop_front();
-                        }
-                    }
-                    Err(err) => {
-                        let mut events =
-                            inner.stats_events.lock().unwrap_or_else(|e| e.into_inner());
-                        let queue = events.entry(sub_id.clone()).or_insert_with(VecDeque::new);
-                        queue.push_back(json!({
-                            "event": "machines.stats.error",
-                            "subscriptionId": sub_id,
-                            "id": machine_id,
-                            "error": {
-                                "code": err.error_code(),
-                                "message": err.message,
-                                "data": err.data,
-                            },
-                        }));
-                        while queue.len() > 64 {
-                            queue.pop_front();
-                        }
-                        inner
-                            .stats_subs
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .remove(&sub_id);
-                        break;
-                    }
-                }
-                let wait_start = std::time::Instant::now();
-                while wait_start.elapsed() < interval {
-                    if sub_flag.load(Ordering::Relaxed) {
-                        return;
-                    }
-                    std::thread::sleep(Duration::from_millis(100));
-                }
-            }
-        });
-        Ok(json!({ "subscriptionId": subscription_id, "id": meta.id }))
     }
 }
 
@@ -1282,14 +1139,6 @@ while True:
 
     struct FakeSetup {
         root: tempfile::TempDir,
-        qemu: PathBuf,
-        qemu_img: PathBuf,
-        keygen: PathBuf,
-        ssh: PathBuf,
-        scp: PathBuf,
-        virtiofsd: PathBuf,
-        ovmf_code: PathBuf,
-        ovmf_vars: PathBuf,
         data_dir: PathBuf,
         scp_log: PathBuf,
     }
@@ -1339,14 +1188,6 @@ while True:
         env.set("PODSTACK_VIRTIOFSD_TIMEOUT_MS", "3000");
         FakeSetup {
             root,
-            qemu,
-            qemu_img,
-            keygen,
-            ssh,
-            scp,
-            virtiofsd,
-            ovmf_code,
-            ovmf_vars,
             data_dir,
             scp_log,
         }
@@ -1514,17 +1355,16 @@ while True:
             )
             .unwrap();
         assert!(console["data"].as_str().unwrap().contains("fake qemu boot"));
-        let sub = service
-            .dispatch("machines.console", json!({ "id": "dev" }))
-            .unwrap();
-        let sub_id = sub["subscriptionId"].as_str().unwrap();
-        let unsub = service
+        let console_stream = service
             .dispatch(
-                "machines.console.unsubscribe",
-                json!({ "subscriptionId": sub_id }),
+                "machines.console",
+                json!({ "id": "dev", "tailBytes": 1024 }),
             )
             .unwrap();
-        assert_eq!(unsub["cancelled"], true);
+        assert!(console_stream["data"]
+            .as_str()
+            .unwrap()
+            .contains("fake qemu boot"));
 
         let ssh = service
             .dispatch("machines.ssh", json!({ "id": "dev" }))
@@ -2151,5 +1991,113 @@ while True:
         let done = poll_job(&service, job["jobId"].as_str().unwrap());
         assert_eq!(done["status"], "failed", "{done}");
         assert_eq!(fs::read(&victim).unwrap(), b"old-victim");
+    }
+
+    #[test]
+    fn audio_noop_keeps_running_vm_and_restart_failure_returns_error() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut env = EnvGuard::new();
+        let fakes = setup_fakes(&mut env);
+        seed_image(&fakes.data_dir);
+        let service = MachinesService::with_data_dir(fakes.data_dir.to_string_lossy());
+        let machine = create_machine(&service, "dev", false);
+        let id = machine["id"].as_str().unwrap().to_string();
+        let pid_path = fakes.data_dir.join(&id).join("qemu.pid");
+        let pid_before = fs::read_to_string(&pid_path).unwrap();
+
+        // `audio.set false` quando já está desligado não muda nada: não reinicia.
+        let noop = service
+            .dispatch("machines.audio.set", json!({"id": "dev", "enabled": false}))
+            .unwrap();
+        assert_eq!(noop["state"], "running");
+        assert_eq!(noop["audioEnabled"], false);
+        assert_eq!(fs::read_to_string(&pid_path).unwrap(), pid_before);
+
+        // Falha ao reiniciar deve propagar erro e persistir estado de erro.
+        let bad = fakes.root.path().join("bin").join("bad-qemu");
+        write_exec(&bad, "#!/bin/sh\nexit 1\n");
+        env.set("PODSTACK_QEMU_BIN", &bad.to_string_lossy());
+        let err = service
+            .dispatch("machines.audio.set", json!({"id": "dev", "enabled": true}))
+            .unwrap_err();
+        assert!(
+            err.message.contains("não reiniciou") || err.message.contains("reiniciou"),
+            "{err:?}"
+        );
+        let meta = service
+            .dispatch("machines.get", json!({"id": "dev"}))
+            .unwrap();
+        assert_eq!(meta["state"], "error");
+        assert_eq!(meta["audioEnabled"], true);
+    }
+
+    #[test]
+    fn concurrent_create_serializes_names_and_ports_and_reconcile_is_idempotent() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut env = EnvGuard::new();
+        let fakes = setup_fakes(&mut env);
+        seed_image(&fakes.data_dir);
+        let service = MachinesService::with_data_dir(fakes.data_dir.to_string_lossy());
+        let manager = service.manager().clone();
+        let request = |name: &str| CreateRequest {
+            name: name.to_string(),
+            distro: "ubuntu".into(),
+            version: "24.04".into(),
+            arch: "amd64".into(),
+            cpus: Some(2),
+            memory_bytes: Some(2 * 1024 * 1024 * 1024),
+            disk_bytes: Some(2 * 1024 * 1024 * 1024),
+            user: "podstack".into(),
+            ..Default::default()
+        };
+
+        // Duas criações concorrentes com o mesmo nome: apenas uma vence.
+        let same_name = std::thread::scope(|scope| {
+            let m1 = manager.clone();
+            let m2 = manager.clone();
+            let h1 = scope.spawn(move || m1.create(&request("dup"), |_, _| {}, None));
+            let h2 = scope.spawn(move || m2.create(&request("dup"), |_, _| {}, None));
+            vec![h1.join().unwrap(), h2.join().unwrap()]
+        });
+        let ok = same_name.iter().filter(|r| r.is_ok()).count();
+        assert_eq!(
+            ok, 1,
+            "exatamente uma criação deveria vencer: {same_name:?}"
+        );
+        let err = same_name
+            .iter()
+            .find(|r| r.is_err())
+            .unwrap()
+            .as_ref()
+            .expect_err("conflito");
+        assert_eq!(err.error_code(), "PODSTACK_CONFLICT");
+
+        // Nomes diferentes em paralelo: portas SSH distintas, sem colisão.
+        let different = std::thread::scope(|scope| {
+            let m1 = manager.clone();
+            let m2 = manager.clone();
+            let h1 = scope.spawn(move || m1.create(&request("par-a"), |_, _| {}, None));
+            let h2 = scope.spawn(move || m2.create(&request("par-b"), |_, _| {}, None));
+            vec![
+                h1.join().unwrap().expect("par-a"),
+                h2.join().unwrap().expect("par-b"),
+            ]
+        });
+        assert_ne!(different[0].ssh_port, different[1].ssh_port);
+
+        // Reconcile é idempotente e não mexe em machine em transição.
+        let running = manager.list().unwrap();
+        assert_eq!(running.len(), 3);
+        manager.reconcile().unwrap();
+        manager.reconcile().unwrap();
+        let after = manager.list().unwrap();
+        assert_eq!(after.len(), 3);
+        let mut meta = manager.get("par-a").unwrap();
+        manager.stop(&meta.id, true).unwrap();
+        meta = manager.get(&meta.id).unwrap();
+        meta.state = "starting".into();
+        manager.store().persist(&meta).unwrap();
+        manager.reconcile().unwrap();
+        assert_eq!(manager.get(&meta.id).unwrap().state, "starting");
     }
 }

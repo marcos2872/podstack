@@ -277,19 +277,6 @@ pub fn stop_machine_virtiofs(machine_dir: &Path) -> Result<(), RpcError> {
     Ok(())
 }
 
-/// Limpa sockets/processos órfãos em todos os diretórios de machines.
-pub fn cleanup_orphans(root: &Path) {
-    let Ok(entries) = fs::read_dir(root) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            let _ = stop_machine_virtiofs(&path);
-        }
-    }
-}
-
 /// Inicia um virtiofsd por mount e devolve as especificações para o QEMU.
 /// Sem o binário `virtiofsd`, usa fallback 9p (`socket_path: None`).
 pub fn start_mounts(
@@ -340,9 +327,4 @@ pub fn start_mounts(
         });
     }
     Ok(specs)
-}
-
-pub fn fallback_9p_specs(machine_dir: &Path, _meta: &MachineMeta) -> Vec<QemuMountSpec> {
-    let _ = machine_dir;
-    Vec::new()
 }

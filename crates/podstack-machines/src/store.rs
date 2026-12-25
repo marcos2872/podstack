@@ -19,10 +19,6 @@ impl Store {
         Self { root: root.into() }
     }
 
-    pub fn root(&self) -> &Path {
-        &self.root
-    }
-
     pub fn ensure_root(&self) -> Result<(), RpcError> {
         ensure_private_dir(&self.root).map_err(|e| {
             io_error(

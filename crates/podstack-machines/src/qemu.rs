@@ -9,7 +9,7 @@ use crate::util::{is_executable, resolve_binary, set_mode};
 use podstack_protocol::RpcError;
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -17,7 +17,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 pub const MIN_MEMORY_BYTES: i64 = 1024 * 1024 * 1024;
-pub const MIN_DISK_BYTES: i64 = 1024 * 1024 * 1024;
 pub const MAX_CPUS: u32 = 256;
 pub const MAX_MOUNTS: usize = 8;
 
@@ -953,17 +952,6 @@ pub fn stop(spec: &QemuSpec, force: bool) -> Result<(), RpcError> {
     ))
 }
 
-pub fn status(spec: &QemuSpec) -> Result<String, RpcError> {
-    if known_pid(spec) <= 0 {
-        return Err(crate::error::not_found(
-            "A machine não está em execução.",
-            &spec.machine_id,
-        ));
-    }
-    let mut client = QmpClient::connect(Path::new(&spec.qmp_socket_path), Duration::from_secs(1))?;
-    client.query_status()
-}
-
 pub fn terminate_orphan(machine_id: &str, pid: i64) -> Result<(), RpcError> {
     if machine_id.is_empty() || pid <= 0 {
         return Ok(());
@@ -980,15 +968,6 @@ pub fn terminate_orphan(machine_id: &str, pid: i64) -> Result<(), RpcError> {
             "Não foi possível encerrar o processo órfão.",
             format!("pid {pid}"),
         ))
-    }
-}
-
-pub fn pid(spec: &QemuSpec) -> Option<i64> {
-    let p = known_pid(spec);
-    if p > 0 {
-        Some(p)
-    } else {
-        None
     }
 }
 
@@ -1148,19 +1127,6 @@ pub fn qemu_img(args: &[&str], timeout_ms: u64) -> Result<Vec<u8>, RpcError> {
     let out = run_command_cancellable(&binary, &owned, Duration::from_millis(timeout_ms), None)?;
     let _ = out.stderr;
     Ok(out.stdout)
-}
-
-/// Grava bytes em arquivo 0600 de forma atômica (usado em testes/sidecars).
-pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut f = OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .write(true)
-        .mode(0o600)
-        .open(path)?;
-    f.write_all(bytes)?;
-    f.flush()?;
-    Ok(())
 }
 
 #[cfg(test)]

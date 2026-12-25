@@ -97,14 +97,6 @@ pub fn cancelled(message: impl Into<String>) -> RpcError {
     RpcError::new(podstack_protocol::codes::PODSTACK_CANCELLED, message.into())
 }
 
-pub fn engine_unavailable(message: impl Into<String>, detail: impl Into<String>) -> RpcError {
-    RpcError::with_data(
-        podstack_protocol::codes::PODSTACK_ENGINE_UNAVAILABLE,
-        message.into(),
-        json!({ "detail": detail.into() }),
-    )
-}
-
 pub fn internal(message: impl Into<String>, detail: impl Into<String>) -> RpcError {
     RpcError::with_data(
         podstack_protocol::codes::PODSTACK_INTERNAL,

@@ -7,15 +7,14 @@ use crate::archive::{
 };
 use crate::util::{
     conflict, enc, has_traversal, internal_error, invalid_params, json_int_any, json_str_any,
-    labels_from_inspect, labels_from_params, not_found, param_bool, param_str, require_id,
-    require_str, timestamp_from_value, value_to_string, HandlerResult,
+    labels_from_inspect, labels_from_params, param_bool, param_str, require_id, require_str,
+    timestamp_from_value, HandlerResult,
 };
 use crate::Inner;
 use podstack_protocol::codes;
 use reqwest::Method;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -34,17 +33,15 @@ fn volume_name(value: &Value) -> String {
     json_str_any(value, &["Name", "name"], "")
 }
 
-async fn usage_from_df(inner: &Arc<Inner>) -> HashMap<String, (i64, i64, i64)> {
-    let mut map = HashMap::new();
-    let Ok(response) = inner.client.get("/system/df", &[]).await else {
-        return map;
-    };
+async fn usage_from_df(inner: &Arc<Inner>) -> HandlerResult<HashMap<String, (i64, i64, i64)>> {
+    let response = inner.client.get("/system/df", &[]).await?;
     if response.status != 200 {
-        return map;
+        return Err(inner
+            .client
+            .map_http_error(&response, "Falha ao consultar o uso de volumes."));
     }
-    let Ok(value) = response.json() else {
-        return map;
-    };
+    let value = response.json()?;
+    let mut map = HashMap::new();
     let entries = value
         .get("Volumes")
         .and_then(|v| v.as_array())
@@ -64,10 +61,10 @@ async fn usage_from_df(inner: &Arc<Inner>) -> HashMap<String, (i64, i64, i64)> {
         let links = json_int_any(&entry, &["Links", "links"], 0);
         map.insert(name, (size, reclaimable, links));
     }
-    map
+    Ok(map)
 }
 
-async fn fetch_volumes(inner: &Arc<Inner>) -> HandlerResult<Vec<Value>> {
+async fn raw_volumes(inner: &Arc<Inner>) -> HandlerResult<Vec<Value>> {
     let value = inner.client.get_json("/volumes/json", &[]).await?;
     let raw = match value {
         Value::Array(items) => items,
@@ -78,30 +75,39 @@ async fn fetch_volumes(inner: &Arc<Inner>) -> HandlerResult<Vec<Value>> {
             .unwrap_or_default(),
         _ => Vec::new(),
     };
-    let usage = usage_from_df(inner).await;
-    let mut out = Vec::new();
-    for volume in raw {
-        let name = volume_name(&volume);
-        if name.is_empty() {
-            continue;
-        }
-        let (size, reclaimable, links) = usage.get(&name).copied().unwrap_or((0, 0, 0));
-        out.push(json!({
-            "name": name,
-            "driver": json_str_any(&volume, &["Driver", "driver"], ""),
-            "mountpoint": volume_mountpoint(&volume),
-            "created": timestamp_from_value(volume.get("CreatedAt").or_else(|| volume.get("Created"))),
-            "size": size,
-            "reclaimable": reclaimable,
-            "links": links,
-            "labels": labels_from_inspect(&volume),
-        }));
-    }
-    Ok(out)
+    Ok(raw
+        .into_iter()
+        .filter(|v| !volume_name(v).is_empty())
+        .collect())
+}
+
+fn volume_json(volume: &Value, usage: Option<&HashMap<String, (i64, i64, i64)>>) -> Value {
+    let name = volume_name(volume);
+    let usage = usage.and_then(|map| map.get(&name).copied());
+    let (size, reclaimable, links) = match usage {
+        Some((size, reclaimable, links)) => (json!(size), json!(reclaimable), json!(links)),
+        None => (Value::Null, Value::Null, Value::Null),
+    };
+    json!({
+        "name": name,
+        "driver": json_str_any(volume, &["Driver", "driver"], ""),
+        "mountpoint": volume_mountpoint(volume),
+        "created": timestamp_from_value(volume.get("CreatedAt").or_else(|| volume.get("Created"))),
+        "size": size,
+        "reclaimable": reclaimable,
+        "links": links,
+        "usageKnown": usage.is_some(),
+        "labels": labels_from_inspect(volume),
+    })
 }
 
 pub async fn list(inner: &Arc<Inner>, _params: &Value) -> HandlerResult<Value> {
-    let items = fetch_volumes(inner).await?;
+    let raw = raw_volumes(inner).await?;
+    let usage = usage_from_df(inner).await.ok();
+    let items: Vec<Value> = raw
+        .iter()
+        .map(|volume| volume_json(volume, usage.as_ref()))
+        .collect();
     let total = items.len();
     Ok(json!({"items": items, "total": total}))
 }
@@ -167,21 +173,25 @@ pub async fn remove(inner: &Arc<Inner>, params: &Value) -> HandlerResult<Value> 
 pub async fn prune(inner: &Arc<Inner>, params: &Value) -> HandlerResult<Value> {
     let dry_run = param_bool(params, &["dryRun", "dry_run", "preview"]).unwrap_or(false);
     if dry_run {
-        let volumes = fetch_volumes(inner).await?;
+        let raw = raw_volumes(inner).await?;
+        let usage = usage_from_df(inner).await?;
         let mut items = Vec::new();
         let mut estimated: i64 = 0;
-        for volume in volumes {
-            let links = json_int_any(&volume, &["links"], 0);
-            let in_use = links > 0;
-            if in_use {
+        let mut unknown = 0usize;
+        for volume in raw {
+            let name = volume_name(&volume);
+            let Some((size, reclaimable, links)) = usage.get(&name).copied() else {
+                // Sem dados do df não há como afirmar que o volume está livre.
+                unknown += 1;
+                continue;
+            };
+            if links > 0 {
                 continue;
             }
-            let size = json_int_any(&volume, &["size"], 0);
-            let reclaimable = json_int_any(&volume, &["reclaimable"], 0);
             let reclaim = if reclaimable > 0 { reclaimable } else { size };
             estimated += reclaim.max(0);
             items.push(json!({
-                "name": volume.get("name").cloned().unwrap_or(Value::Null),
+                "name": name,
                 "size": size,
                 "reclaimable": reclaimable,
                 "links": links,
@@ -195,6 +205,7 @@ pub async fn prune(inner: &Arc<Inner>, params: &Value) -> HandlerResult<Value> {
             "items": items,
             "count": count,
             "total": count,
+            "unknown": unknown,
         }));
     }
     let response = inner
@@ -365,20 +376,4 @@ pub async fn import_host_path(inner: &Arc<Inner>, params: &Value) -> HandlerResu
         .await
         .map_err(|err| internal_error("Falha ao importar do host.", Some(err.to_string())))??;
     Ok(json!({"name": name, "sourcePath": source_path_raw, "ok": true}))
-}
-
-#[allow(dead_code)]
-fn _helpers(value: &Value) -> String {
-    let mut out = String::new();
-    if let Some(text) = value.as_str() {
-        out.push_str(text);
-    }
-    if let Some(text) = value_to_string(value) {
-        out.push_str(&text);
-    }
-    if let Some(value) = value.get("x").filter(|v| v.is_null()) {
-        let _ = not_found("x", Some(value.to_string()));
-    }
-    let _ = Path::new("/");
-    out
 }
