@@ -286,3 +286,47 @@ wayland-backend, zbus etc.).
   definido, mas **não** foi exercitado X11, render software (llvmpipe), IME, tray SNI,
   acessibilidade nem interação/uso das telas da GUI — apenas abertura de janela e status.
 
+
+## Rodada 4 — pós-correções visuais (HEAD `f665a84`)
+
+> **Data:** 2026-12-25 · branch `feat/rust-gpui-port`, merges `07a980c`/`f665a84` (correções
+> P0/P1 de `docs/port/16-visual-validation.md` e relatórios 16a–16e: contraste/foco/ghost/
+> tabelas/abas/menus/modais/banner/stat/log/auditoria/aprovação/portas, teclado, drawer
+> compacto, telas, backend/format/i18n/redaction). Env de hardware usual; comandos sequenciais.
+
+| Etapa / alvo | Resultado | Evidência |
+|---|---|---|
+| `git status` | **PASS** | apenas `?? target-mcp/` pré-existente; `Cargo.lock` sem diff |
+| `cargo fmt --all -- --check` | **PASS** | exit 0, 0 diffs |
+| `cargo check --workspace --exclude podstack-gui --all-targets` | **PASS** | exit 0, 0 warnings |
+| `cargo test --workspace --exclude podstack-gui -- --test-threads=2` | **PASS** | **83/83** (protocol 7, core 7, podman 11, machines 21, cli 14, agent 7, mcp 9, daemon 7) |
+| `cargo clippy --workspace --exclude podstack-gui --all-targets -- -D warnings` | **PASS** | exit 0, 0 warnings |
+| `cargo check -p podstack-gui --all-targets` | **PASS** | exit 0 em 0,55 s, 0 warnings |
+| `cargo test -p podstack-gui --lib` | **PASS** | **65/65** em 0,01 s |
+| `cargo build -p podstack-gui` | **PASS** | 11,27 s incremental; `target/debug/podstack-gui` atualizado (124.982.168 bytes, 2026-12-24 23:29:41, sha256 `ea750edfe3dabfcb…`), pronto para o harness visual |
+| Smoke e2e non-GUI | **PASS** | daemon temp com sockets `0600`: `capabilities --json` → 162 comandos (`R65/M76/D18/P3`), `system status --json` → `ok:true,state:\"ok\"`; MCP → discover (`protocolVersions` 3 eras) + **69 tools** únicas com `inputSchema`/`annotations`; `agent install claude-code --print` exit 0 sem criar arquivos; `container list --json` sem Podman → exit 7 estruturado `PODSTACK_ENGINE_UNAVAILABLE`; sem processos/temporários residuais |
+| Consistência | **PASS** | `cargo build` sem warnings; sem hex fora de `theme/` (checado nas rodadas anteriores e sem mudança de regra); `target/debug/podstack-gui` recém-compilado |
+
+### Lints restantes da GUI (não bloqueadores, pré-existentes)
+
+`cargo clippy -p podstack-gui --lib -- -D warnings` → **FAIL**: 18 lints em 13 arquivos (2 com
+span secundário; nenhum erro de compilação):
+
+- `filter.rs` (5): 4× `derivable_impls` (linhas 119, 125, 131, 413) e `let_and_return` (210).
+- `format.rs` (2): 2× `if_same_then_else` (57, 139).
+- `views/{agents,containers,images,machines,networks,settings,volumes}.rs` (7, um cada):
+  `type_complexity` nos `on_focus` (`agents.rs:400`, `containers.rs:368`, `images.rs:105`,
+  `machines.rs:89`, `networks.rs:69`, `settings.rs:33`, `volumes.rs:81`).
+- `backend/mod.rs:5` (`module_inception`), `backend/backend.rs:487` (`large_enum_variant`),
+  `backend/view_models.rs:2051` (`should_implement_trait` em `from_str`),
+  `validation.rs:86` (`collapsible_if`).
+
+Sugestão (owner gui): extrair `type OnFocus = Rc<dyn Fn(...)>` compartilhado e aplicar
+`#[allow]`/derives pontuais; não bloqueia a validação funcional/visual.
+
+### Não verificado nesta rodada
+
+- Recaptura visual das telas corrigidas no harness (as correções P0/P1 de 16a–16e não foram
+  reavaliadas por screenshot nesta rodada; apenas compilação/testes/smoke).
+- Runtime GUI interativo (Wayland/niri já validado na Rodada 3; X11/llvmpipe/IME/tray/
+  acessibilidade/leitor de tela seguem fora), Podman/QEMU reais, operações longas, RPM/DEB.
