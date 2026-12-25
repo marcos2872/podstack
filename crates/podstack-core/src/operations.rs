@@ -46,6 +46,9 @@ pub struct Operation {
     pub ttl_seconds: u64,
 }
 
+/// Teto de operações retidas no store (as mais antigas são descartadas).
+pub const MAX_OPERATIONS: usize = 500;
+
 /// Store simples de operações com persistência JSON.
 #[derive(Debug, Clone)]
 pub struct OperationStore {
@@ -88,16 +91,91 @@ impl OperationStore {
                 });
             }
             let ops: Vec<Operation> = serde_json::from_str(&contents)?;
-            Ok(Self {
+            let mut store = Self {
                 path: Some(path),
                 operations: ops,
-            })
+            };
+            let interrupted = store.sanitize_after_restart();
+            let pruned = store.prune_state();
+            if interrupted || pruned > 0 {
+                store.flush()?;
+            }
+            Ok(store)
         } else {
             Ok(Self {
                 path: Some(path),
                 operations: Vec::new(),
             })
         }
+    }
+
+    /// Marca operações não terminais órfãs de um reinício como falhas.
+    fn sanitize_after_restart(&mut self) -> bool {
+        let now = now_rfc3339();
+        let mut changed = false;
+        for op in &mut self.operations {
+            if !op.state.is_terminal() {
+                op.state = OperationState::Failed;
+                op.error = Some(serde_json::json!({
+                    "code": "PODSTACK_INTERRUPTED",
+                    "message": "operação interrompida pelo reinício do daemon",
+                    "retryable": false,
+                }));
+                op.updated_at = now.clone();
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    fn is_expired(op: &Operation, now: chrono::DateTime<chrono::Utc>) -> bool {
+        if !op.state.is_terminal() {
+            return false;
+        }
+        let parsed = chrono::DateTime::parse_from_rfc3339(&op.updated_at)
+            .or_else(|_| chrono::DateTime::parse_from_rfc3339(&op.created_at))
+            .ok()
+            .map(|dt| dt.with_timezone(&chrono::Utc));
+        let Some(updated) = parsed else {
+            return false;
+        };
+        let ttl = chrono::Duration::seconds(op.ttl_seconds.min(i64::MAX as u64) as i64);
+        updated + ttl <= now
+    }
+
+    fn oldest_index(&self, terminal_only: bool) -> Option<usize> {
+        self.operations
+            .iter()
+            .enumerate()
+            .filter(|(_, op)| !terminal_only || op.state.is_terminal())
+            .min_by(|(_, a), (_, b)| {
+                a.updated_at
+                    .cmp(&b.updated_at)
+                    .then_with(|| a.created_at.cmp(&b.created_at))
+            })
+            .map(|(index, _)| index)
+    }
+
+    fn prune_state(&mut self) -> usize {
+        let now = chrono::Utc::now();
+        let before = self.operations.len();
+        self.operations.retain(|op| !Self::is_expired(op, now));
+        while self.operations.len() > MAX_OPERATIONS {
+            let Some(index) = self.oldest_index(true).or_else(|| self.oldest_index(false)) else {
+                break;
+            };
+            self.operations.remove(index);
+        }
+        before.saturating_sub(self.operations.len())
+    }
+
+    /// Remove operações terminais expiradas/respeita o limite e persiste.
+    pub fn prune_and_persist(&mut self) -> Result<usize, CoreError> {
+        let removed = self.prune_state();
+        if removed > 0 {
+            self.flush()?;
+        }
+        Ok(removed)
     }
 
     fn flush(&self) -> Result<(), CoreError> {
@@ -209,5 +287,75 @@ impl OperationStore {
 
     pub fn list(&self) -> &[Operation] {
         &self.operations
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restart_marks_non_terminal_operations_interrupted() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("operations.json");
+        {
+            let mut store = OperationStore::open(&path).unwrap();
+            store
+                .create_with_id("op_restart", "machines.create", OperationState::Running)
+                .unwrap();
+        }
+        let reopened = OperationStore::open(&path).unwrap();
+        let op = reopened.get("op_restart").expect("operação persistida");
+        assert_eq!(op.state, OperationState::Failed);
+        let error = op.error.as_ref().expect("erro de interrupção");
+        assert_eq!(error["code"], "PODSTACK_INTERRUPTED");
+    }
+
+    #[test]
+    fn prune_expires_terminal_operations_and_caps_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("operations.json");
+        let mut op = Operation {
+            id: "op_old".into(),
+            capability: "images.pull".into(),
+            state: OperationState::Succeeded,
+            progress: None,
+            result: None,
+            error: None,
+            created_at: "2000-01-01T00:00:00.000Z".into(),
+            updated_at: "2000-01-01T00:00:00.000Z".into(),
+            ttl_seconds: 1,
+        };
+        let mut ops = vec![op.clone()];
+        op.id = "op_keep".into();
+        op.updated_at = "2999-01-01T00:00:00.000Z".into();
+        op.created_at = "2999-01-01T00:00:00.000Z".into();
+        op.ttl_seconds = 3600;
+        ops.push(op);
+        std::fs::write(&path, serde_json::to_vec(&ops).unwrap()).unwrap();
+        let store = OperationStore::open(&path).unwrap();
+        assert!(store.get("op_old").is_none());
+        assert!(store.get("op_keep").is_some());
+
+        // Cap: excedente de operações terminais antigas é descartado.
+        let mut many = Vec::new();
+        for i in 0..(MAX_OPERATIONS + 5) {
+            many.push(Operation {
+                id: format!("op_{i:04}"),
+                capability: "images.pull".into(),
+                state: OperationState::Succeeded,
+                progress: None,
+                result: None,
+                error: None,
+                created_at: format!("2999-01-01T00:{:02}:{:02}.000Z", i / 60, i % 60),
+                updated_at: format!("2999-01-01T00:{:02}:{:02}.000Z", i / 60, i % 60),
+                ttl_seconds: 3600,
+            });
+        }
+        fs::write(&path, serde_json::to_vec(&many).unwrap()).unwrap();
+        let mut capped = OperationStore::open(&path).unwrap();
+        assert_eq!(capped.list().len(), MAX_OPERATIONS);
+        let removed = capped.prune_and_persist().unwrap();
+        assert_eq!(removed, 0);
     }
 }
