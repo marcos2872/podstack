@@ -375,3 +375,33 @@ clippy --fix` e validar; não afeta produção nem o harness visual.
 - Recaptura visual/screenshots no harness das correções da rodada 2 (validadas por
   compilação/testes/clippy/smoke; runtime Wayland/niri só testado na Rodada 3).
 - X11/llvmpipe/IME/tray/acessibilidade, Podman/QEMU reais, operações longas, RPM/DEB.
+
+## Rodada 6 — pós-polish rodada 3 (HEAD `780edd2`)
+
+> **Data:** 2026-12-25 · branch `feat/rust-gpui-port`, merge de `fix/r3` (`2fd0f5b`,
+> `68fff63`, `be7d5c5`): ícones SVG restantes/sidebar offline, scroll da paleta/F1 sem vazar
+> + thumb custom, plural do diálogo de imagem em uso, banner offline sem duplicação e
+> `clippy --all-targets -D warnings` limpo. Env de hardware usual; comandos sequenciais.
+
+| Etapa / alvo | Resultado | Evidência |
+|---|---|---|
+| `git status` | **PASS** | apenas `?? target-mcp/` pré-existente; `Cargo.lock` sem diff |
+| `cargo fmt --all -- --check` | **PASS** | exit 0, 0 diffs |
+| `cargo check --workspace --exclude podstack-gui --all-targets` | **PASS** | exit 0, 0 warnings |
+| `cargo test --workspace --exclude podstack-gui -- --test-threads=2` | **PASS** | **83/83** (protocol 7, core 7, podman 11, machines 21, cli 14, agent 7, mcp 9, daemon 7) |
+| `cargo clippy --workspace --exclude podstack-gui --all-targets -- -D warnings` | **PASS** | exit 0, 0 warnings |
+| `cargo check -p podstack-gui --all-targets` | **PASS** | exit 0 em 0,70 s, 0 warnings |
+| `cargo test -p podstack-gui --lib` | **PASS** | **84/84** em 0,01 s |
+| `cargo clippy -p podstack-gui --lib -- -D warnings` | **PASS** | exit 0, **0 lints** |
+| `cargo clippy -p podstack-gui --all-targets -- -D warnings` | **PASS** | **exit 0**, 0 warnings (10 warnings anteriores em testes resolvidos em `be7d5c5`) |
+| `cargo build -p podstack-gui` | **PASS** | 0,54 s up-to-date; `target/debug/podstack-gui` 130.571.584 bytes, mtime `2026-12-25 00:54:18 -0300`, sha256 `0f108f082e50a9580630c739cb30900311c810e48c9370145dcbfcde775f5681` |
+| Smoke e2e non-GUI | **PASS** | daemon temp (sockets `0600`): `capabilities --json` → 162 comandos (`R65/M76/D18/P3`), `system status --json` → `ok:true,state:"ok"`; MCP → discover 3 eras + **69 tools** únicas com `inputSchema`/`annotations`; `agent install claude-code --print` exit 0 sem criar arquivos; `container list --json` sem Podman → exit 7 `PODSTACK_ENGINE_UNAVAILABLE`; sem temporários/processos residuais |
+
+**Totais:** non-GUI **83/83** + GUI **84/84** = **167/167 testes**; **0 lints** em clippy
+`-D warnings` (non-GUI e GUI lib/all-targets). Binário GUI atualizado para o harness visual.
+
+### Não verificado nesta rodada
+
+- Recaptura visual/screenshots das correções da rodada 3 no harness (validadas por
+  compilação/testes/clippy/smoke; runtime Wayland/niri só testado na Rodada 3).
+- X11/llvmpipe/IME/tray/acessibilidade, Podman/QEMU reais, operações longas, RPM/DEB.
