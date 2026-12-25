@@ -121,14 +121,16 @@ mutações bem-sucedidas por `método:chave` e devolve o mesmo resultado em retr
   `PODSTACK_AGENT_TOKEN_FILE`/`PODSTACK_AGENT_TOKEN` (inline), `PODSTACK_SOCKET`
   (preferindo `agent.sock` quando há token de arquivo ou inline) e
   `PODSTACK_MCP_CLIENT` (rótulo `--client`, propagado ao `agent.hello`/auditoria e
-  a `_meta.client`/`clientInfo.name`; nunca usado para autorização); `EnvGuard`
-  restaura o ambiente ao final. Um lock serializa chamadas in-process (o runner da
-  CLI usa env do processo).
+  a `_meta.client`/`clientInfo.name`; nunca usado para autorização; `--client`
+  vazio/whitespace vira `unknown` e **não** herda `PODSTACK_MCP_CLIENT` do
+  processo pai); `EnvGuard` restaura o ambiente ao final. Um lock serializa
+  chamadas in-process (o runner da CLI usa env do processo).
 - Fallback `PODSTACK_MCP_EXEC=subprocess` (ou `--exec subprocess`) para
   diagnóstico/paridade: `env_clear()` + allowlist estrita (`HOME`, `USER`,
   `PATH` mínimo, `XDG_*`, `PODSTACK_AGENT_TOKEN_FILE`, `PODSTACK_SOCKET`,
   `PODSTACK_AGENT_SOCKET`, `PODSTACK_CONTROL_SOCKET`, `PODSTACK_PODMAN_SOCKET`,
-  `PODSTACK_LOG_LEVEL`, `PODSTACK_MCP_CLIENT`), repassando `PODSTACK_AGENT_TOKEN` apenas
+  `PODSTACK_LOG_LEVEL`, `PODSTACK_MCP_CLIENT`; cliente vazio remove a chave no
+  filho), repassando `PODSTACK_AGENT_TOKEN` apenas
   quando é o token do contexto (inline), nunca herdado do ambiente amplo;
   `kill_on_drop`. O timeout do subprocesso vem de `PODSTACK_MCP_SUBPROCESS_TIMEOUT`
   quando definido, senão do `operation_timeout` do RPC da tool (+30 s de margem;
@@ -234,11 +236,18 @@ Arquivos: `crates/podstack-daemon/src/{agent,admin,server}.rs`.
 - `install`: cria/rotaciona token de 32 bytes (`hex`, `0600`) em
   `paths::token_dir` (`0700`), grava config apontando
   `PODSTACK_AGENT_TOKEN_FILE` (token **nunca** inline), grava skill e atualiza
-  manifesto `~/.local/share/podstack/agent/installed.json` (`0600`). JSON e TOML
+  manifesto `~/.local/share/podstack/agent/installed.json` (`0600`; entradas de
+  projeto gravam também `projectPath`). JSON e TOML
   existentes são mesclados preservando outras entradas; backup
   `<arquivo>.podstack.bak` antes de alterar/remover. Idempotente.
 - `--print`/`--dry-run`: imprime cliente, escopo, path do token/config/skill e
   snippet MCP sem criar nada.
+- `--update` exige instalação no escopo pedido (entrada de manifesto ou config
+  MCP correspondente); o token compartilhado entre escopos não é prova de
+  instalação e não autoriza escrever no HOME.
+- `status`/`doctor` validam os caminhos de projeto gravados no manifesto
+  (independentemente do cwd); fora de um projeto instalado não emitem warnings
+  de projeto.
 - `uninstall`: remove entrada MCP (preservando o resto do arquivo, backup antes
   de remover arquivo vazio), skill e manifesto; revoga o token quando
   aplicável (uninstall de projeto preserva token de uma instalação de usuário).

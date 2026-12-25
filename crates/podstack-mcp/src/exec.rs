@@ -169,6 +169,12 @@ impl Drop for EnvGuard {
     }
 }
 
+/// Rótulo de cliente normalizado; vazio/whitespace significa "nenhum" (não herda).
+fn client_label(value: &str) -> Option<&str> {
+    let trimmed = value.trim();
+    (!trimmed.is_empty()).then_some(trimmed)
+}
+
 /// Executa `argv` (incluindo `argv[0] = "podstack"`) no modo escolhido.
 pub async fn run_cli(
     argv: Vec<String>,
@@ -199,9 +205,11 @@ async fn run_in_process(argv: Vec<String>, ctx: &ExecContext) -> Result<ExecOutc
     std::env::set_var("PODSTACK_CAPABILITY", &ctx.capability);
     std::env::set_var("PODSTACK_OUTPUT", "json");
     std::env::set_var("PODSTACK_NO_INPUT", "1");
-    let client_label = ctx.client.trim();
-    if !client_label.is_empty() {
-        std::env::set_var("PODSTACK_MCP_CLIENT", client_label);
+    // Sempre define/remove o rótulo: um `--client` vazio não pode herdar
+    // PODSTACK_MCP_CLIENT do processo pai.
+    match client_label(&ctx.client) {
+        Some(label) => std::env::set_var("PODSTACK_MCP_CLIENT", label),
+        None => std::env::remove_var("PODSTACK_MCP_CLIENT"),
     }
     if let Some(token_file) = resolve_token_file(ctx) {
         std::env::set_var("PODSTACK_AGENT_TOKEN_FILE", &token_file);
@@ -257,9 +265,13 @@ pub fn subprocess_command(
     cmd.env("PODSTACK_CAPABILITY", &ctx.capability);
     cmd.env("PODSTACK_OUTPUT", "json");
     cmd.env("PODSTACK_NO_INPUT", "1");
-    let client_label = ctx.client.trim();
-    if !client_label.is_empty() {
-        cmd.env("PODSTACK_MCP_CLIENT", client_label);
+    match client_label(&ctx.client) {
+        Some(label) => {
+            cmd.env("PODSTACK_MCP_CLIENT", label);
+        }
+        None => {
+            cmd.env_remove("PODSTACK_MCP_CLIENT");
+        }
     }
     cmd.kill_on_drop(true);
     cmd
@@ -459,5 +471,57 @@ mod tests {
         assert!(envs
             .iter()
             .any(|(k, v)| k == "PODSTACK_MCP_CLIENT" && v == "claude-code"));
+    }
+
+    #[test]
+    fn empty_client_label_removes_inherited_env_in_subprocess_command() {
+        use std::sync::Mutex;
+        static ENV_MUTEX: Mutex<()> = Mutex::new(());
+        let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let previous = std::env::var_os("PODSTACK_MCP_CLIENT");
+        std::env::set_var("PODSTACK_MCP_CLIENT", "old-client");
+        let program = PathBuf::from("/bin/true");
+        let argv = vec![
+            "podstack".to_string(),
+            "container".to_string(),
+            "ls".to_string(),
+        ];
+        for client in ["", "   "] {
+            let ctx = ExecContext {
+                client: client.to_string(),
+                capability: "containers.list".into(),
+                ..ExecContext::default()
+            };
+            let cmd = subprocess_command(&program, &argv, &ctx);
+            assert!(
+                cmd.as_std()
+                    .get_envs()
+                    .all(|(k, _)| k != "PODSTACK_MCP_CLIENT"),
+                "cliente vazio '{client}' não pode herdar PODSTACK_MCP_CLIENT"
+            );
+        }
+        // Cliente explícito sobrescreve o valor herdado.
+        let ctx = ExecContext {
+            client: "claude-code".into(),
+            capability: "containers.list".into(),
+            ..ExecContext::default()
+        };
+        let cmd = subprocess_command(&program, &argv, &ctx);
+        assert!(cmd
+            .as_std()
+            .get_envs()
+            .any(|(k, v)| k == "PODSTACK_MCP_CLIENT"
+                && v == Some(std::ffi::OsStr::new("claude-code"))));
+        match previous {
+            Some(v) => std::env::set_var("PODSTACK_MCP_CLIENT", v),
+            None => std::env::remove_var("PODSTACK_MCP_CLIENT"),
+        }
+    }
+
+    #[test]
+    fn client_label_normalizes_empty_and_whitespace() {
+        assert_eq!(client_label(""), None);
+        assert_eq!(client_label("  \t"), None);
+        assert_eq!(client_label("  claude-code "), Some("claude-code"));
     }
 }

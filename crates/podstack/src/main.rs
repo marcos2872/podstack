@@ -37,7 +37,12 @@ async fn run_mcp(args: &[String]) -> i32 {
     let mut index = 1usize;
     while index < args.len() {
         if let Some(value) = value_after(args, &mut index, "--client") {
-            client = value;
+            // `--client ""` não herda PODSTACK_MCP_CLIENT: usa o default.
+            client = if value.trim().is_empty() {
+                "unknown".to_string()
+            } else {
+                value
+            };
         } else if let Some(value) = value_after(args, &mut index, "--exec") {
             exec_mode = Some(value);
         } else if args[index] == "--help" || args[index] == "-h" {

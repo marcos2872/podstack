@@ -10,6 +10,33 @@ use std::sync::Mutex;
 /// Serializa testes que alteram variáveis de ambiente do processo.
 static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// Salva e restaura variáveis de ambiente mesmo em panic (Drop).
+struct EnvGuard {
+    saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
+}
+
+impl EnvGuard {
+    fn capture(keys: &[&'static str]) -> Self {
+        Self {
+            saved: keys
+                .iter()
+                .map(|key| (*key, std::env::var_os(key)))
+                .collect(),
+        }
+    }
+}
+
+impl Drop for EnvGuard {
+    fn drop(&mut self) {
+        for (key, value) in &self.saved {
+            match value {
+                Some(value) => std::env::set_var(key, value),
+                None => std::env::remove_var(key),
+            }
+        }
+    }
+}
+
 fn resp_for(messages: &[Value], id: i64) -> &Value {
     messages
         .iter()
@@ -249,11 +276,13 @@ printf '{"api":1,"ok":true,"data":{"cap":"%s","leak":"%s","noInput":"%s","output
 "#,
     );
     // Variáveis de ambiente do processo de teste (usadas só neste teste).
-    let prev_bin = std::env::var_os("PODSTACK_MCP_BIN");
-    let prev_sentinel = std::env::var_os("PODSTACK_SENTINEL");
-    let prev_token = std::env::var_os("PODSTACK_AGENT_TOKEN_FILE");
-    let prev_socket = std::env::var_os("PODSTACK_SOCKET");
-    let prev_agent_socket = std::env::var_os("PODSTACK_AGENT_SOCKET");
+    let _guard = EnvGuard::capture(&[
+        "PODSTACK_MCP_BIN",
+        "PODSTACK_SENTINEL",
+        "PODSTACK_AGENT_TOKEN_FILE",
+        "PODSTACK_SOCKET",
+        "PODSTACK_AGENT_SOCKET",
+    ]);
     let expected_agent_socket = dir.path().join("agent.sock");
     std::env::set_var("PODSTACK_MCP_BIN", &script);
     std::env::set_var("PODSTACK_SENTINEL", "LEAK_SHOULD_NOT_PASS");
@@ -332,28 +361,6 @@ printf '{"api":1,"ok":true,"data":{"cap":"%s","leak":"%s","noInput":"%s","output
     assert_eq!(data["maxLines"], json!(2));
     let meta = &resp_for(&out, 3)["result"]["_meta"]["podstack/untrusted"];
     assert!(meta.as_array().map(|a| !a.is_empty()).unwrap_or(false));
-
-    // restaura env
-    match prev_bin {
-        Some(v) => std::env::set_var("PODSTACK_MCP_BIN", v),
-        None => std::env::remove_var("PODSTACK_MCP_BIN"),
-    }
-    match prev_sentinel {
-        Some(v) => std::env::set_var("PODSTACK_SENTINEL", v),
-        None => std::env::remove_var("PODSTACK_SENTINEL"),
-    }
-    match prev_token {
-        Some(v) => std::env::set_var("PODSTACK_AGENT_TOKEN_FILE", v),
-        None => std::env::remove_var("PODSTACK_AGENT_TOKEN_FILE"),
-    }
-    match prev_socket {
-        Some(v) => std::env::set_var("PODSTACK_SOCKET", v),
-        None => std::env::remove_var("PODSTACK_SOCKET"),
-    }
-    match prev_agent_socket {
-        Some(v) => std::env::set_var("PODSTACK_AGENT_SOCKET", v),
-        None => std::env::remove_var("PODSTACK_AGENT_SOCKET"),
-    }
 }
 
 #[tokio::test]
@@ -367,18 +374,14 @@ sleep 3
 printf '{"api":1,"ok":true,"data":{}}\n'
 "#,
     );
-    let keys = [
+    let _guard = EnvGuard::capture(&[
         "PODSTACK_MCP_BIN",
         "PODSTACK_MCP_SUBPROCESS_TIMEOUT",
         "PODSTACK_AGENT_TOKEN_FILE",
         "PODSTACK_AGENT_TOKEN",
         "PODSTACK_SOCKET",
         "PODSTACK_AGENT_SOCKET",
-    ];
-    let saved: Vec<(&str, Option<std::ffi::OsString>)> = keys
-        .iter()
-        .map(|key| (*key, std::env::var_os(key)))
-        .collect();
+    ]);
     std::env::set_var("PODSTACK_MCP_BIN", &script);
     std::env::set_var("PODSTACK_MCP_SUBPROCESS_TIMEOUT", "1");
     std::env::remove_var("PODSTACK_AGENT_TOKEN_FILE");
@@ -407,13 +410,6 @@ printf '{"api":1,"ok":true,"data":{}}\n'
         elapsed < std::time::Duration::from_secs(3),
         "override de timeout não respeitado: {elapsed:?}"
     );
-
-    for (key, value) in saved {
-        match value {
-            Some(value) => std::env::set_var(key, value),
-            None => std::env::remove_var(key),
-        }
-    }
 }
 
 #[tokio::test]
@@ -428,18 +424,14 @@ async fn in_process_client_label_reaches_agent_hello_and_request_meta() {
     std::fs::write(&token_path, "tok-mcp-label\n").expect("token");
     std::fs::set_permissions(&token_path, std::fs::Permissions::from_mode(0o600)).expect("chmod");
 
-    let keys = [
+    let _guard = EnvGuard::capture(&[
         "PODSTACK_AGENT_TOKEN_FILE",
         "PODSTACK_AGENT_TOKEN",
         "PODSTACK_AGENT_SOCKET",
         "PODSTACK_SOCKET",
         "PODSTACK_CONTROL_SOCKET",
         "PODSTACK_MCP_CLIENT",
-    ];
-    let saved: Vec<(&str, Option<std::ffi::OsString>)> = keys
-        .iter()
-        .map(|key| (*key, std::env::var_os(key)))
-        .collect();
+    ]);
     std::env::set_var("PODSTACK_AGENT_TOKEN_FILE", &token_path);
     std::env::remove_var("PODSTACK_AGENT_TOKEN");
     std::env::set_var("PODSTACK_AGENT_SOCKET", &socket);
@@ -501,13 +493,6 @@ async fn in_process_client_label_reaches_agent_hello_and_request_meta() {
         .expect("system.status enviado");
     assert_eq!(status["_meta"]["client"], json!("claude-code"));
     handle.abort();
-
-    for (key, value) in saved {
-        match value {
-            Some(value) => std::env::set_var(key, value),
-            None => std::env::remove_var(key),
-        }
-    }
 }
 
 #[test]
