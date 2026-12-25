@@ -50,7 +50,9 @@ substituível: toda a autoridade vive no daemon.
   `openWorldHint`) e `_meta` (`podstack/capability`, `podstack/risk`,
   `podstack/level`, `podstack/conditional`, `podstack/longOperation`).
 - `build_argv(tool, args)` traduz cada tool para o argv canônico do CLI
-  (`argv[0]="podstack"`, sempre `--json`), sem shell. `validate_arguments`
+  (`argv[0]="podstack"`, sempre `--json`), sem shell; tools destrutivas/alto risco incluem
+  `--yes` para pular a confirmação interativa do CLI (a política/aprovação/auditoria continua
+  no `agent.sock`). `validate_arguments`
   valida o subset JSON Schema usado (tipos, enums, `const`, faixas, tamanhos,
   patterns, `required`, `additionalProperties`, `anyOf`, arrays/objetos aninhados).
 
@@ -60,9 +62,11 @@ substituível: toda a autoridade vive no daemon.
 deslizante de 60 s); excedente retorna `PODSTACK_PERMISSION_DENIED` com
 `data.code:"PODSTACK_RATE_LIMITED"`, `retryable:true` e `retryAfterMs`, auditado como
 `denied-rate-limit`.
-- `agent.callTimeoutSeconds`: aplicado ao dispatch de cada chamada de agente; estouro retorna
-`PODSTACK_TIMEOUT` (`retryable:true`). `agent.approval.timeoutSeconds` continua regendo a espera
-de aprovação.
+- `agent.callTimeoutSeconds`: aplicado ao dispatch de chamadas curtas de agente; estouro retorna
+`PODSTACK_TIMEOUT` (`retryable:true`). Operações longas síncronas (`images.pull/push`,
+`builds.start`, `compose.*`, exports/imports, `containers/machines.exec`, arquivos) usam o
+timeout do método (`podstack_protocol::operation_timeout`, alinhado ao timeout interno do handler)
+e não são canceladas pelo limite curto do agente. `agent.approval.timeoutSeconds` continua regendo a espera de aprovação.
 - `agent.output.maxBytes`: aplicado no MCP ao resultado final de `tools/call` (tanto sucesso
 quanto erro, incluindo `structuredContent` + `content[0].text`). Em sucesso acima do teto o
 envelope mantém os campos e vira `data:{truncated:true,maxBytes,originalBytes,preview,previewBytes}`
@@ -89,6 +93,8 @@ mutações bem-sucedidas por `método:chave` e devolve o mesmo resultado em retr
 - Era legada: `initialize` (versões `2025-11-25` e `2025-06-18`,
   `notifications/initialized`), `ping`.
 - `tools/list` determinístico (69 itens, cache `ttlMs=300000`, `cacheScope=session`).
+- Operações destrutivas via MCP chegam ao daemon/aprovação sem morrer em
+  `PODSTACK_CONFIRMATION_REQUIRED` do CLI; o uso humano da CLI segue exigindo `--yes`/TTY.
 - `tools/call`: argumentos inválidos/desconhecidos → `isError:true` com
   `PODSTACK_INVALID_PARAMS` (`{code,message,detail,remediation,retryable}`);
   tool desconhecida ou JSON-RPC malformado → erro JSON-RPC (`-32602`/`-32600`/

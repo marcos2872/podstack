@@ -78,7 +78,7 @@ que leem `cx.global::<Theme>()`.
 
 `backend/backend.rs` cria uma thread própria com runtime tokio current-thread e
 um ator que despacha cada comando em `tokio::spawn` (uma conexão `RpcClient`
-por chamada, timeout de 20 s). A UI nunca bloqueia: comandos vão por
+por chamada; timeout padrão de 20 s para leituras e timeout por método para operações longas). A UI nunca bloqueia: comandos vão por
 `UnboundedSender<BackendCommand>` e eventos voltam por `UnboundedReceiver<BackendEvent>`,
 aplicados no `AppModel` com `cx.notify()`.
 
@@ -96,6 +96,9 @@ aplicados no `AppModel` com `cx.notify()`.
   cliente lê `client.id`/`client.name` do objeto e o resultado lê `result.status`/`code`).
   A política exibida em Agentes vem de `settings.get` (o daemon também deriva
   `system.status.agent` dos mesmos settings).
+- Parsers toleram shapes reais do daemon/engine: `containers.inspect {id,json}`,
+  `sshUser`, `networks.list.containers` numérico, `volumes.list.links`, samples
+  `{Stats:[...]}` com `MemUsage/NetInput/BlockInput`, snapshot `date` e console `data`.
 - **Fallback**: `METHOD_NOT_FOUND` ou `PODSTACK_NOT_IMPLEMENTED` mapeiam para
   `MethodUnavailable` → estado esvaziado + aviso dispensável ("Recursos
   parciais neste daemon") e linha em Eventos recentes. Para `settings.*`, se
@@ -140,8 +143,8 @@ aplicados no `AppModel` com `cx.notify()`.
   pretty + copiar). Ações de linha atualizam o estado para "Parando…" etc e
   fazem refresh ao concluir.
 - **Imagens**: lista com busca, filtro Todas/Em uso/Sem uso, ordenação
-  Nome/Tamanho/Uso, puxar imagem (diálogo com progresso indeterminado e
-  validação de referência), remover com confirmação (em uso exige confirmação
+  Nome/Tamanho/Uso, puxar imagem (diálogo com progresso indeterminado, validação de
+  referência e erro do backend exibido no diálogo com `busy=false`), remover com confirmação (em uso exige confirmação
   explícita "Remover mesmo assim" e oferece "Ver containers"), prune com
   prévia (contagem/tamanho recuperável) e confirmação, inspetor com "Executar
   container" (abre Novo container com imagem preenchida).
@@ -166,8 +169,7 @@ aplicados no `AppModel` com `cx.notify()`.
   **Terminal** (comando SSH externo), **Arquivos** (entrada de caminho +
   listagem), **Portas** (PortForwardList com linha SSH fixa, protocolo TCP/UDP,
   bind localhost/LAN, remover sem confirmação e adicionar com validação de
-  conflito; aviso de possível reinício) e **Logs** (console read, somente
-  leitura).
+  conflito; aviso de possível reinício) e **Logs** (`machines.console.read` com `tailBytes`, response `{id,data}` parseado em linhas, somente leitura).
 - **Configurações**: nav vertical de 8 categorias + busca global por chave/
   descrição/categoria, conteúdo máx. 760 px, aplicação imediata com check
   "Aplicado" (1,5 s), badge "Requer reinício", switches para bool, segmented
@@ -249,7 +251,7 @@ caixa alta).
 - `theme/code.rs`: tabela ANSI 16 cores e contraste sobre `code.bg`.
 - `format.rs`: bytes, percentual, duração, idade relativa, countdown, ID curto,
   busca sem acento/caixa, largura de inspetor.
-- `validation.rs`: RFC 1123, imagem, portas/conflito, volumes/env, CIDR/
+- `validation.rs`: RFC 1123, imagem, portas/conflito, montes (`/host/path:/container/path[:ro]` com origem absoluta existente e `~/` expandido, como o engine exige), env, CIDR/
   gateway/sobreposição, recursos de máquina, usuário, snapshot, frase.
 - `selection.rs`: clique/Ctrl/Shift/right-click, seleção de visíveis, foco,
   retenção após refresh.

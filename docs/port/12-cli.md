@@ -50,7 +50,7 @@ Aliases legados top-level: `version`, `status`, `doctor`, `report`, `ps`,
 | `--yes`, `-y` | Confirma operação destrutiva; **não** eleva privilégio/perfil no daemon |
 | `--dry-run` | Não chama mutação; devolve `{dryRun:true,wouldChange:true,method,params,warnings}` (ou planos) |
 | `--wait` / `--no-wait` | Aguarda job (`jobId`/`operationId`/`buildId`) via polling |
-| `--timeout DUR` | `30s`, `500ms`, `2m`, ...; cobre RPC e espera de job |
+| `--timeout DUR` | `30s`, `500ms`, `2m`, ...; cobre RPC e espera de job; sem a flag, operações longas (pull/push/build/compose/export/import/files) usam o timeout do método (§10/§13) |
 | `--for DUR` | Limite de streams `--follow` (default 10 s) |
 | `--idempotency-key KEY` | Injetado como `idempotencyKey` em mutações; habilita retry seguro |
 | `--retries N` | Retry com backoff curto para erros `retryable`; mutações sem chave não são reenviadas |
@@ -176,6 +176,11 @@ Sem Podman/QEMU reais.
   `system.disk`, `system.emulation`, `system.engineStart` e `builds.prune` têm
   handlers no daemon (`system.logs` lê `<state>/logs`; `machine stats` usa
   `machines.stats` one-shot).
+- `machine exec` aceita `--stdin` (lê o stdin do processo) ou `--stdin-text T` (texto
+  direto no argv, usado pelo MCP) — ambos one-shot não-TTY; `machine port set` aceita
+  `--port H:G[/proto][@lan]` repetível e `--label L` na mesma ordem; `compose up` aceita
+  `-f/--file`, `-s/--service` (repetível) e `--no-detach`; `compose down|restart|stop|start`
+  resolvem nome de projeto via `compose.projects.list` quando não é um caminho.
 - `container exec`/`machine exec`/`ssh` são one-shot não-TTY; `machine ssh`
   abre `ssh` herdando IO somente quando stdin é TTY e não há comando; em
   `--json`/não-TTY devolve o handshake/dados redigidos.
