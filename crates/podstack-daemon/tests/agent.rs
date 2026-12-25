@@ -1219,6 +1219,50 @@ async fn agent_call_timeout_returns_stable_timeout_error() {
     assert_eq!(data["retryable"], json!(true));
 }
 
+struct LongOperationService;
+
+impl podstack_protocol::RpcService for LongOperationService {
+    fn handle<'a>(
+        &'a self,
+        method: &'a str,
+        _params: Value,
+        _ctx: &'a podstack_protocol::CallContext,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Option<Result<Value, RpcError>>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            if method == "images.pull" {
+                tokio::time::sleep(Duration::from_millis(220)).await;
+                return Some(Ok(json!({"reference": "nginx:latest", "status": "done"})));
+            }
+            None
+        })
+    }
+
+    fn methods(&self) -> &'static [&'static str] {
+        &["images.pull"]
+    }
+}
+
+#[tokio::test]
+async fn agent_short_call_timeout_does_not_cancel_long_operation() {
+    let mut services = podstack_daemon::ServiceSet::new();
+    services.register(std::sync::Arc::new(LongOperationService));
+    let running = start_inner(
+        |_, _| {},
+        None,
+        Some(Duration::from_millis(60)),
+        Some(services),
+    )
+    .await;
+    let mut agent = running.agent_client().await;
+    let value = agent
+        .call("images.pull", json!({"reference": "nginx:latest"}))
+        .await
+        .expect("operação longa não deve ser cancelada pelo callTimeout curto");
+    assert_eq!(value["status"], json!("done"));
+}
+
 #[tokio::test]
 async fn system_status_reflects_configured_engine_and_policy() {
     let running = start(

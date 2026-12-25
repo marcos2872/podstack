@@ -48,6 +48,11 @@ impl RpcClient {
         self
     }
 
+    /// Ajusta o timeout das próximas chamadas unárias (ex.: por método).
+    pub fn set_timeout(&mut self, timeout: Option<Duration>) {
+        self.timeout = timeout;
+    }
+
     fn alloc_id(&mut self) -> Value {
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1).max(1);

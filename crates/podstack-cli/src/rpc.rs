@@ -100,7 +100,13 @@ impl RpcSession {
         loop {
             self.connect().await?;
             let meta = self.meta.clone();
+            let timeout = self
+                .globals
+                .timeout
+                .or_else(|| podstack_protocol::operation_timeout(method, &params))
+                .unwrap_or(podstack_protocol::client::DEFAULT_TIMEOUT);
             let client = self.client.as_mut().expect("cliente conectado");
+            client.set_timeout(Some(timeout));
             let outcome = client
                 .call_with_meta(method, params.clone(), Some(meta))
                 .await;

@@ -18,6 +18,7 @@ pub mod error;
 pub mod framing;
 pub mod request;
 pub mod service;
+pub mod timeout;
 
 /// Versão do contrato RPC (`apiVersion` do daemon).
 pub const API_VERSION: u32 = 1;
@@ -37,3 +38,4 @@ pub use error::{
 pub use framing::{read_frame, read_line_frame, write_frame, MAX_FRAME_BYTES};
 pub use request::{new_trace_id, CallContext, RpcRequest, RpcResponse};
 pub use service::RpcService;
+pub use timeout::operation_timeout;

@@ -728,8 +728,14 @@ async fn handle_agent_request(
 
     let ctx = CallContext::from_request(request);
     let call_timeout = runtime.call_timeout();
+    // Operações longas síncronas (pull/push/build/compose/export/import) têm
+    // timeout próprio no handler; não aplicar o `callTimeoutSeconds` curto do
+    // agente para não cancelar o trabalho no meio.
+    let effective_timeout = podstack_protocol::operation_timeout(method, &params)
+        .map(|long| long.max(call_timeout) + Duration::from_secs(60))
+        .unwrap_or(call_timeout);
     let result = match tokio::time::timeout(
-        call_timeout,
+        effective_timeout,
         dispatch_with_operations(services, runtime_handle, method, params, &ctx),
     )
     .await
@@ -739,11 +745,11 @@ async fn handle_agent_request(
             podstack_protocol::codes::PODSTACK_TIMEOUT,
             format!(
                 "Chamada '{method}' excedeu o timeout de {}s.",
-                call_timeout.as_secs().max(1)
+                effective_timeout.as_secs().max(1)
             ),
             json!({
                 "retryable": true,
-                "timeoutSeconds": call_timeout.as_secs(),
+                "timeoutSeconds": effective_timeout.as_secs(),
                 "remediation": "Aumente agent.callTimeoutSeconds ou use operações longas/assíncronas.",
             }),
         )),
