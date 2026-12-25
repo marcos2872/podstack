@@ -8,6 +8,7 @@ use crate::components::dialog::{dialog_body, dialog_card, dialog_footer, dialog_
 use crate::components::focus_ring_visible;
 use crate::components::input::input_box;
 use crate::format::format_bytes;
+use crate::icons::{icon, Icon};
 use crate::theme::tokens::{self, size, UI_FONT};
 use crate::theme::Theme;
 use gpui::prelude::*;
@@ -21,6 +22,21 @@ pub fn confirm_phrase_for(action: &ConfirmAction) -> Option<String> {
         ConfirmAction::PruneVolumes { .. } => Some(t!("remover tudo").to_string()),
         ConfirmAction::SetPolicyTrusted => Some(t!("LIBERAR TUDO").to_string()),
         _ => None,
+    }
+}
+
+/// Corpo do diálogo de remoção de imagem em uso com plural correto.
+pub fn image_in_use_confirm_body(used_by: usize) -> String {
+    match used_by {
+        1 => t!(
+            "1 container usa esta imagem. Remover a imagem não remove o container; ele deixará de conseguir reiniciar."
+        )
+        .to_string(),
+        n => t!(
+            "%{count} containers usam esta imagem. Remover a imagem não remove os containers; eles deixarão de conseguir reiniciar.",
+            count = n
+        )
+        .to_string(),
     }
 }
 
@@ -170,7 +186,7 @@ impl AppModel {
                 .focus_visible(focus_ring_visible(header_focus))
                 .hover(move |s| s.bg(p.bg_hover))
                 .on_click(cx.listener(|this, _, _, cx| this.close_confirm(cx)))
-                .child("×"),
+                .child(icon(Icon::X, 14.0, p.text_secondary)),
         );
 
         let width = match &confirm.action {
@@ -238,11 +254,7 @@ impl AppModel {
                 if *in_use {
                     (
                         t!("Remover imagem “%{name}”?", name = reference).to_string(),
-                        t!(
-                            "%{count} containers usam esta imagem. Remover a imagem não remove os containers; eles deixarão de conseguir reiniciar.",
-                            count = used_by
-                        )
-                        .to_string(),
+                        image_in_use_confirm_body(*used_by),
                         t!("Remover mesmo assim").to_string(),
                     )
                 } else {
@@ -370,5 +382,20 @@ impl AppModel {
                 t!("Liberar tudo").to_string(),
             ),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn image_in_use_confirm_uses_real_plural() {
+        crate::i18n::set_locale("pt-BR");
+        let one = image_in_use_confirm_body(1);
+        assert!(one.starts_with("1 container usa esta imagem."), "{one}");
+        assert!(!one.contains("1 containers"), "{one}");
+        let many = image_in_use_confirm_body(3);
+        assert!(many.starts_with("3 containers usam esta imagem."), "{many}");
     }
 }

@@ -715,5 +715,11 @@
   "Remover mesmo assim…": "Remove anyway…",
   "Recursos indisponíveis": "Resources unavailable",
   "O daemon está offline. Reconecte para listar e alterar recursos.": "The daemon is offline. Reconnect to list and modify resources.",
-  "Fechar aviso": "Dismiss notice"
+  "Fechar aviso": "Dismiss notice",
+  "Recursos indisponíveis enquanto o daemon está offline": "Resources unavailable while the daemon is offline",
+  "Mostrando dados de %{time}. Verifique o serviço local e tente novamente.": "Showing data from %{time}. Check the local service and try again.",
+  "Verifique o serviço local e tente novamente.": "Check the local service and try again.",
+  "1 container usa esta imagem. Remover a imagem não remove o container; ele deixará de conseguir reiniciar.": "1 container uses this image. Removing the image does not remove the container; it will no longer be able to restart.",
+  "1 container usa esta imagem. Remover a imagem não remove o container.": "1 container uses this image. Removing the image does not remove the container.",
+  "%{count} containers usam esta imagem. Remover a imagem não remove os containers.": "%{count} containers use this image. Removing the image does not remove the containers."
 }

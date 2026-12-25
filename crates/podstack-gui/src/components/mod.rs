@@ -15,6 +15,7 @@ pub mod input;
 pub mod key_value;
 pub mod menu;
 pub mod progress;
+pub mod scroll;
 pub mod search_field;
 pub mod segmented;
 pub mod select;

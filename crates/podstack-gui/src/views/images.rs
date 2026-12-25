@@ -676,11 +676,7 @@ impl AppModel {
                         false,
                     )
                     .aria_description(if in_use {
-                        t!(
-                            "%{count} containers usam esta imagem. Remover a imagem não remove os containers.",
-                            count = image.containers.max(image.used_by.len())
-                        )
-                        .to_string()
+                        image_in_use_aria(image.containers.max(image.used_by.len()))
                     } else {
                         String::new()
                     })
@@ -730,21 +726,45 @@ fn usage_label(count: usize) -> String {
     }
 }
 
+/// Descrição acessível do botão de remoção de imagem em uso (plural real).
+pub fn image_in_use_aria(count: usize) -> String {
+    match count {
+        1 => {
+            t!("1 container usa esta imagem. Remover a imagem não remove o container.").to_string()
+        }
+        n => t!(
+            "%{count} containers usam esta imagem. Remover a imagem não remove os containers.",
+            count = n
+        )
+        .to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn usage_label_pluralizes() {
-        let _ = crate::i18n::set_locale("pt-BR");
+        crate::i18n::set_locale("pt-BR");
         assert_eq!(usage_label(0), "Nenhum container usa esta imagem");
         assert_eq!(usage_label(1), "1 container usa esta imagem");
         assert_eq!(usage_label(3), "3 containers usam esta imagem");
     }
 
     #[test]
+    fn in_use_aria_uses_real_plural() {
+        crate::i18n::set_locale("pt-BR");
+        let one = image_in_use_aria(1);
+        assert!(one.starts_with("1 container usa esta imagem."), "{one}");
+        assert!(!one.contains("containers"), "{one}");
+        let many = image_in_use_aria(2);
+        assert!(many.starts_with("2 containers usam esta imagem."), "{many}");
+    }
+
+    #[test]
     fn in_use_image_requires_explicit_remove_anyway() {
-        let _ = crate::i18n::set_locale("pt-BR");
+        crate::i18n::set_locale("pt-BR");
         assert_eq!(image_remove_label(false), "Remover imagem");
         assert_eq!(image_remove_label(true), "Remover mesmo assim…");
         let img = ImageVm {
