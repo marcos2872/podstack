@@ -54,9 +54,7 @@ pub fn format_bytes(bytes: u64, decimal_comma: bool) -> String {
     if unit == 0 {
         return format!("{bytes} B");
     }
-    let rounded = if value >= 100.0 {
-        format!("{value:.0}")
-    } else if value >= 10.0 {
+    let rounded = if value >= 10.0 {
         format!("{value:.0}")
     } else {
         let text = format!("{value:.1}");
@@ -136,10 +134,60 @@ pub fn format_duration_ms(ms: u64, pt_br: bool) -> String {
     let total = ms / 1000;
     let minutes = total / 60;
     let rem = total % 60;
-    if pt_br {
-        format!("{minutes} min {rem} s")
+    let _ = pt_br;
+    format!("{minutes} min {rem} s")
+}
+
+/// Nome amigável de distro + versão (ex.: `ubuntu` + `24.04` -> `Ubuntu 24.04`).
+pub fn format_distro(distro: &str, version: &str) -> String {
+    let name = distro.trim();
+    let version = version.trim();
+    if name.is_empty() {
+        return if version.is_empty() {
+            "—".to_string()
+        } else {
+            version.to_string()
+        };
+    }
+    let friendly = match name.to_ascii_lowercase().as_str() {
+        "ubuntu" => "Ubuntu".to_string(),
+        "fedora" => "Fedora".to_string(),
+        "debian" => "Debian".to_string(),
+        "alpine" => "Alpine".to_string(),
+        "arch" | "archlinux" => "Arch Linux".to_string(),
+        "opensuse" | "opensuse-leap" => "openSUSE".to_string(),
+        "rocky" => "Rocky Linux".to_string(),
+        "alma" | "almalinux" => "AlmaLinux".to_string(),
+        "centos" => "CentOS".to_string(),
+        "rhel" | "redhat" => "RHEL".to_string(),
+        "nixos" => "NixOS".to_string(),
+        "gentoo" => "Gentoo".to_string(),
+        "amazon" | "amzn" => "Amazon Linux".to_string(),
+        "oracle" | "oraclelinux" => "Oracle Linux".to_string(),
+        _ => {
+            let mut chars = name.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                None => name.to_string(),
+            }
+        }
+    };
+    if version.is_empty() {
+        friendly
     } else {
-        format!("{minutes} min {rem} s")
+        format!("{friendly} {version}")
+    }
+}
+
+/// Recursos de máquina localizados: `8 vCPU · 16 GiB` (pt-BR) / `8 vCPUs · 16 GiB` (en-US).
+pub fn format_machine_resources(cpus: u32, memory_mib: u64, pt_br: bool) -> String {
+    let mem_gib = memory_mib / 1024;
+    if pt_br {
+        format!("{cpus} vCPU · {mem_gib} GiB")
+    } else if cpus == 1 {
+        format!("1 vCPU · {mem_gib} GiB")
+    } else {
+        format!("{cpus} vCPUs · {mem_gib} GiB")
     }
 }
 
@@ -309,5 +357,27 @@ mod tests {
         assert_eq!(inspector_width_for(960.0), 360.0);
         assert_eq!(inspector_width_for(1100.0), 360.0);
         assert_eq!(inspector_width_for(1500.0), 400.0);
+    }
+
+    #[test]
+    fn distro_and_resources_are_friendly_and_localized() {
+        assert_eq!(format_distro("ubuntu", "24.04"), "Ubuntu 24.04");
+        assert_eq!(format_distro("fedora", "42"), "Fedora 42");
+        assert_eq!(format_distro("debian", "12"), "Debian 12");
+        assert_eq!(format_distro("arch", ""), "Arch Linux");
+        assert_eq!(format_distro("weird", "1"), "Weird 1");
+        assert_eq!(format_distro("", ""), "—");
+        assert_eq!(
+            format_machine_resources(8, 16 * 1024, true),
+            "8 vCPU · 16 GiB"
+        );
+        assert_eq!(
+            format_machine_resources(8, 16 * 1024, false),
+            "8 vCPUs · 16 GiB"
+        );
+        assert_eq!(
+            format_machine_resources(1, 4 * 1024, false),
+            "1 vCPU · 4 GiB"
+        );
     }
 }

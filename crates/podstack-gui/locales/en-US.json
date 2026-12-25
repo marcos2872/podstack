@@ -696,5 +696,18 @@
   "remover uma imagem": "remove an image",
   "remover uma rede": "remove a network",
   "restaurar um snapshot": "restore a snapshot",
-  "transferir um arquivo": "transfer a file"
+  "transferir um arquivo": "transfer a file",
+  "Recolher/expandir barra lateral": "Collapse/expand sidebar",
+  "Configuração aplicada: %{key} — %{value}": "Setting applied: %{key} — %{value}",
+  "Desativado": "Disabled",
+  "Português (Brasil)": "Portuguese (Brazil)",
+  "English (US)": "English (US)",
+  "Obrigatória (nome:tag)": "Required (name:tag)",
+  "Formato nome:tag": "name:tag format",
+  "Opcional; CIDR IPv4": "Optional; IPv4 CIDR",
+  "Formato distro:versão": "distro:version format",
+  "Remover mesmo assim…": "Remove anyway…",
+  "Recursos indisponíveis": "Resources unavailable",
+  "O daemon está offline. Reconecte para listar e alterar recursos.": "The daemon is offline. Reconnect to list and modify resources.",
+  "Fechar aviso": "Dismiss notice"
 }

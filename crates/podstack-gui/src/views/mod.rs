@@ -28,6 +28,10 @@ use gpui::prelude::*;
 use gpui::{div, px, AnyElement, Context, IntoElement, Window};
 use rust_i18n::t;
 
+/// Callback de foco de campo de busca compartilhado pelas telas.
+pub type SearchFocusHandler =
+    std::rc::Rc<dyn Fn(&gpui::MouseDownEvent, &mut Window, &mut gpui::App)>;
+
 pub fn render_root(
     model: &mut AppModel,
     theme: &Theme,
@@ -62,16 +66,20 @@ pub fn render_root(
     let mut main = main_column();
     main = main.child(model.render_top_banners(theme, cx));
 
-    let content: AnyElement = match model.route.clone() {
-        Route::Home => model.render_home(theme, window, cx),
-        Route::Containers => model.render_containers(theme, window, cx),
-        Route::Images => model.render_images(theme, window, cx),
-        Route::Volumes => model.render_volumes(theme, window, cx),
-        Route::Networks => model.render_networks(theme, window, cx),
-        Route::Machines => model.render_machines(theme, window, cx),
-        Route::MachineDetail(id) => model.render_machine_detail(theme, &id, window, cx),
-        Route::Agents => model.render_agents(theme, window, cx),
-        Route::Settings => model.render_settings(theme, window, cx),
+    let content: AnyElement = if model.daemon.is_offline() && model.route.requires_daemon() {
+        model.render_offline_route(theme, cx)
+    } else {
+        match model.route.clone() {
+            Route::Home => model.render_home(theme, window, cx),
+            Route::Containers => model.render_containers(theme, window, cx),
+            Route::Images => model.render_images(theme, window, cx),
+            Route::Volumes => model.render_volumes(theme, window, cx),
+            Route::Networks => model.render_networks(theme, window, cx),
+            Route::Machines => model.render_machines(theme, window, cx),
+            Route::MachineDetail(id) => model.render_machine_detail(theme, &id, window, cx),
+            Route::Agents => model.render_agents(theme, window, cx),
+            Route::Settings => model.render_settings(theme, window, cx),
+        }
     };
     let content_wrapped = div()
         .flex()
@@ -137,6 +145,73 @@ pub fn render_root(
 }
 
 impl AppModel {
+    /// Tela offline segura para rotas de recurso: sem busca, filtros, contadores
+    /// ou qualquer ação de escrita; apenas leitura do estado e Retry/Copiar.
+    pub fn render_offline_route(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let p = theme.palette;
+        let path = podstack_core::paths::Paths::from_env()
+            .control_socket
+            .display()
+            .to_string();
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(tokens::space::LG))
+            .flex_1()
+            .size_full()
+            .p(px(tokens::space::XXXL))
+            .child(
+                div()
+                    .text_color(p.text_primary)
+                    .text_size(px(tokens::TITLE_SECTION.size))
+                    .font_weight(tokens::TITLE_SECTION.weight)
+                    .font_family(UI_FONT)
+                    .child(t!("Recursos indisponíveis").to_string()),
+            )
+            .child(
+                div()
+                    .max_w(px(size::EMPTY_MAX))
+                    .text_center()
+                    .text_color(p.text_secondary)
+                    .text_size(px(tokens::BODY.size))
+                    .font_family(UI_FONT)
+                    .child(
+                        t!("O daemon está offline. Reconecte para listar e alterar recursos.")
+                            .to_string(),
+                    ),
+            )
+            .child(
+                div()
+                    .max_w(px(size::EMPTY_MAX))
+                    .text_center()
+                    .text_color(p.text_muted)
+                    .text_size(px(tokens::MONO_SM.size))
+                    .font_family(tokens::MONO_FONT)
+                    .truncate()
+                    .child(path),
+            )
+            .child(
+                button(
+                    theme,
+                    "offline-route-retry",
+                    t!("Tentar novamente").to_string(),
+                    ButtonVariant::Primary,
+                    ButtonSize::Md,
+                    false,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.daemon = DaemonStatus::Unknown;
+                    this.poll_failures = 0;
+                    this.poll_countdown = 2;
+                    this.refresh_initial();
+                    cx.notify();
+                })),
+            )
+            .into_any_element()
+    }
+
     fn render_top_banners(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let mut items: Vec<AnyElement> = Vec::new();
         if let DaemonStatus::Offline { message, .. } = self.daemon.clone() {
@@ -183,7 +258,11 @@ impl AppModel {
             );
             items.push(row.into_any_element());
         }
-        if let Some(error) = self.last_error.clone() {
+        if let Some(error) = self
+            .last_error
+            .clone()
+            .filter(|e| !(self.daemon.is_offline() && e.is_offline()))
+        {
             let body = format!(
                 "{}{}",
                 crate::i18n::safe_message(&error.message),
@@ -525,7 +604,11 @@ impl AppModel {
                     .cursor_pointer()
                     .hover(move |s| s.bg(p.bg_hover))
                     .on_click(cx.listener(move |this, _, _, cx| this.dismiss_toast(id, cx)))
-                    .child("×"),
+                    .child(crate::icons::icon(
+                        crate::icons::Icon::X,
+                        12.0,
+                        p.text_muted,
+                    )),
             );
             col = col.child(card);
         }

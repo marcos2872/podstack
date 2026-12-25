@@ -69,8 +69,11 @@ impl AppModel {
                     )
                     .child(
                         div()
+                            .flex_1()
+                            .min_w(px(0.0))
                             .text_color(if engine_ok { p.success_text } else { p.warning_text })
                             .text_size(px(tokens::BODY.size))
+                            .line_height(px(tokens::BODY.line))
                             .font_family(UI_FONT)
                             .child(engine_label),
                     ),
@@ -132,7 +135,7 @@ impl AppModel {
         let rows = [
             ("Ctrl+K", t!("Paleta de comandos").to_string()),
             ("Ctrl+,", t!("Configurações").to_string()),
-            ("Ctrl+B", t!("Recolher/expandir sidebar").to_string()),
+            ("Ctrl+B", t!("Recolher/expandir barra lateral").to_string()),
             ("Ctrl+Shift+B", t!("Mostrar/ocultar inspetor").to_string()),
             ("Ctrl+F", t!("Focar busca da seção").to_string()),
             ("F5", t!("Atualizar dados").to_string()),

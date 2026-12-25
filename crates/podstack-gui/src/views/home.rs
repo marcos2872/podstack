@@ -237,9 +237,8 @@ impl AppModel {
                                     .text_size(px(tokens::SMALL.size))
                                     .font_family(UI_FONT)
                                     .child(format!(
-                                        "{} {} · {}",
-                                        machine.distro,
-                                        machine.distro_version,
+                                        "{} · {}",
+                                        machine.distro_display(),
                                         machine.ssh_target()
                                     )),
                             ),
@@ -422,10 +421,6 @@ impl AppModel {
             .control_socket
             .display()
             .to_string();
-        let message = match &self.daemon {
-            DaemonStatus::Offline { message, .. } => crate::i18n::safe_message(message),
-            _ => String::new(),
-        };
         div()
             .flex()
             .flex_col()
@@ -434,13 +429,11 @@ impl AppModel {
             .gap(px(tokens::space::LG))
             .flex_1()
             .p(px(tokens::space::XXXL))
-            .child(
-                div()
-                    .text_color(p.text_muted)
-                    .text_size(px(48.0))
-                    .font_family(tokens::MONO_FONT)
-                    .child("⚠"),
-            )
+            .child(crate::icons::icon(
+                crate::icons::Icon::Alert,
+                32.0,
+                p.text_muted,
+            ))
             .child(
                 div()
                     .text_color(p.text_primary)
@@ -463,15 +456,6 @@ impl AppModel {
                         )
                         .to_string(),
                     ),
-            )
-            .child(
-                div()
-                    .max_w(px(size::EMPTY_MAX))
-                    .text_center()
-                    .text_color(p.text_muted)
-                    .text_size(px(tokens::MONO_SM.size))
-                    .font_family(tokens::MONO_FONT)
-                    .child(message),
             )
             .child(
                 div()

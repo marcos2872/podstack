@@ -1069,7 +1069,12 @@ impl MachineVm {
     }
 
     pub fn resources_summary(&self) -> String {
-        format!("{}c/{}G", self.cpus, self.memory_mib / 1024)
+        crate::format::format_machine_resources(self.cpus, self.memory_mib, crate::i18n::is_pt_br())
+    }
+
+    /// Distro amigável com versão (ex.: `Ubuntu 24.04`).
+    pub fn distro_display(&self) -> String {
+        crate::format::format_distro(&self.distro, &self.distro_version)
     }
 
     pub fn effective_id(&self) -> &str {
@@ -2048,7 +2053,7 @@ pub enum ConnectionScope {
 }
 
 impl ConnectionScope {
-    pub fn from_str(raw: &str) -> Self {
+    pub fn parse_scope(raw: &str) -> Self {
         match raw.to_ascii_lowercase().as_str() {
             "read" | "read-only" | "readonly" | "read_only" => ConnectionScope::Read,
             "full" | "trusted" | "admin" => ConnectionScope::Full,
@@ -2103,7 +2108,7 @@ pub fn parse_connections(result: &Value) -> Vec<ConnectionVm> {
                 .unwrap_or_else(|| session.clone());
             let client = str_field(item, &["client", "clientName", "agent"])
                 .unwrap_or_else(|| "Agente".to_string());
-            let scope = ConnectionScope::from_str(
+            let scope = ConnectionScope::parse_scope(
                 &str_field(item, &["scope", "policy", "mode"]).unwrap_or_default(),
             );
             ConnectionVm {
@@ -2696,7 +2701,8 @@ mod tests {
         assert_eq!(machines[0].disk_gib, 40);
         assert_eq!(machines[0].ssh_target(), "dev@127.0.0.1:2222");
         assert_eq!(machines[1].state, MachineState::Stopped);
-        assert_eq!(machines[1].resources_summary(), "2c/8G");
+        assert_eq!(machines[1].resources_summary(), "2 vCPU · 8 GiB");
+        assert_eq!(machines[0].distro_display(), "Ubuntu 24.04");
 
         let detail = parse_machine_detail(
             machines[0].clone(),

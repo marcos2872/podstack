@@ -22,10 +22,7 @@ impl AppModel {
         match mode {
             PolicyMode::ReadOnly => {
                 self.policy.mode = PolicyMode::ReadOnly;
-                self.send(BackendCommand::SettingsSet {
-                    key: "agent.policy".to_string(),
-                    value: serde_json::json!("read-only"),
-                });
+                self.send_settings_set("agent.policy".to_string(), serde_json::json!("read-only"));
                 // Trocar para somente leitura nega todas as aprovações pendentes.
                 for approval in self.approvals.clone() {
                     self.send(BackendCommand::DecideApproval {
@@ -38,10 +35,7 @@ impl AppModel {
             }
             PolicyMode::Ask => {
                 self.policy.mode = PolicyMode::Ask;
-                self.send(BackendCommand::SettingsSet {
-                    key: "agent.policy".to_string(),
-                    value: serde_json::json!("ask"),
-                });
+                self.send_settings_set("agent.policy".to_string(), serde_json::json!("ask"));
             }
             PolicyMode::Trusted => {
                 if self.policy.mode != PolicyMode::Trusted {
@@ -66,10 +60,7 @@ impl AppModel {
                     cx,
                 );
             } else {
-                self.send(BackendCommand::SettingsSet {
-                    key: "agent.mcp.enabled".to_string(),
-                    value: serde_json::json!(false),
-                });
+                self.send_settings_set("agent.mcp.enabled".to_string(), serde_json::json!(false));
             }
         } else {
             self.open_confirm(ConfirmAction::EnableMcp, cx);
@@ -310,13 +301,11 @@ impl AppModel {
                         ),
                 );
             if mode == PolicyMode::Trusted && selected {
-                card = card.child(
-                    div()
-                        .text_color(p.warning_text)
-                        .text_size(px(tokens::SMALL.size))
-                        .font_family(UI_FONT)
-                        .child("⚠"),
-                );
+                card = card.child(crate::icons::icon(
+                    crate::icons::Icon::Alert,
+                    14.0,
+                    p.warning_text,
+                ));
             }
             col = col.child(card);
         }

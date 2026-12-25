@@ -2,12 +2,13 @@
 //! i18n do app via `rust-i18n` (D13), catálogos isolados em `locales/`
 //! (`pt-BR` fonte, `en-US` tradução completa).
 
-use crate::backend::backend::ErrorInfo;
+use crate::backend::rpc::ErrorInfo;
 use crate::backend::view_models::{AuditResult, MachineState, PolicyVm};
 use crate::components::toast::ToastKind;
 use crate::validation::FieldError;
 use podstack_core::policy::RiskClass;
 use rust_i18n::t;
+use serde_json::Value;
 
 pub const LOCALES: [&str; 2] = ["pt-BR", "en-US"];
 
@@ -207,7 +208,103 @@ pub fn setting_label(key: &str) -> String {
         "agent.allowRootful" => t!("Permitir mutações com engine rootful").to_string(),
         "agent.mcp.http.enabled" => t!("MCP via HTTP loopback (v2)").to_string(),
         "agent.mcp.httpPort" => t!("Porta do MCP HTTP").to_string(),
-        other => other.to_string(),
+        other => humanize_setting_key(other),
+    }
+}
+
+/// Fallback humano para chave de setting desconhecida: remove o prefixo de
+/// namespace (`appearance.`), separa camelCase/`_` e capitaliza.
+pub fn humanize_setting_key(key: &str) -> String {
+    let short = key.rsplit('.').next().unwrap_or(key).trim();
+    if short.is_empty() {
+        return key.to_string();
+    }
+    let mut out = String::new();
+    let mut prev_lower = false;
+    for ch in short.chars() {
+        if ch == '_' || ch == '-' {
+            if !out.ends_with(' ') {
+                out.push(' ');
+            }
+            prev_lower = false;
+        } else if ch.is_uppercase() && prev_lower {
+            out.push(' ');
+            out.push(ch.to_ascii_lowercase());
+            prev_lower = false;
+        } else {
+            out.push(ch.to_ascii_lowercase());
+            prev_lower = ch.is_lowercase() || ch.is_ascii_digit();
+        }
+    }
+    let mut chars = out.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => out,
+    }
+}
+
+fn bool_setting_label(value: bool) -> String {
+    if value {
+        t!("Ativado").to_string()
+    } else {
+        t!("Desativado").to_string()
+    }
+}
+
+/// Rótulo localizado do valor de uma setting (ex.: `appearance.theme=dark` -> "Escuro").
+pub fn setting_value_label(key: &str, value: &Value) -> String {
+    match (key, value) {
+        ("appearance.theme", Value::String(s)) => match s.as_str() {
+            "light" => t!("Claro").to_string(),
+            "dark" => t!("Escuro").to_string(),
+            "system" => t!("Sistema").to_string(),
+            other => other.to_string(),
+        },
+        ("appearance.density", Value::String(s)) => match s.as_str() {
+            "compact" => t!("Compacta").to_string(),
+            "comfortable" => t!("Padrão").to_string(),
+            other => other.to_string(),
+        },
+        ("appearance.reducedMotion", Value::Bool(b)) => bool_setting_label(*b),
+        ("general.language", Value::String(s)) => match s.as_str() {
+            "pt-BR" => t!("Português (Brasil)").to_string(),
+            "en-US" => t!("English (US)").to_string(),
+            other => other.to_string(),
+        },
+        ("engine.mode", Value::String(s)) => match s.as_str() {
+            "rootless" => "Rootless".to_string(),
+            "rootful" => "Rootful".to_string(),
+            other => other.to_string(),
+        },
+        ("agent.policy", Value::String(s)) => match s.as_str() {
+            "read-only" => t!("Somente leitura").to_string(),
+            "ask" => t!("Confirmar mutações").to_string(),
+            "trusted" => t!("Liberar tudo").to_string(),
+            other => other.to_string(),
+        },
+        (_, Value::Bool(b)) => bool_setting_label(*b),
+        (_, Value::String(s)) => s.clone(),
+        (_, Value::Array(items)) => items
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(", "),
+        (_, Value::Null) => "—".to_string(),
+        (_, other) => other.to_string(),
+    }
+}
+
+/// Mensagem de confirmação de `settings.set` com rótulo e valor localizados.
+pub fn setting_applied_text(key: &str, value: Option<&Value>) -> String {
+    let label = setting_label(key);
+    match value {
+        Some(value) => t!(
+            "Configuração aplicada: %{key} — %{value}",
+            key = label,
+            value = setting_value_label(key, value)
+        )
+        .to_string(),
+        None => t!("Configuração aplicada: %{key}", key = label).to_string(),
     }
 }
 
@@ -348,10 +445,7 @@ pub fn completion_text(action: &str, target: &str) -> (ToastKind, String) {
             ToastKind::Success,
             t!("Portas de “%{name}” atualizadas", name = target).to_string(),
         ),
-        "settings.set" => (
-            ToastKind::Success,
-            t!("Configuração aplicada: %{key}", key = target).to_string(),
-        ),
+        "settings.set" => (ToastKind::Success, setting_applied_text(target, None)),
         "connection.revoke" => (ToastKind::Success, t!("Conexão revogada").to_string()),
         "connection.revokeAll" => (
             ToastKind::Success,
@@ -368,7 +462,7 @@ pub fn completion_text(action: &str, target: &str) -> (ToastKind, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backend::backend::ErrorInfo;
+    use crate::backend::rpc::ErrorInfo;
     use crate::components::toast::ToastKind;
     use std::sync::Mutex;
 
@@ -405,6 +499,47 @@ mod tests {
         assert!(!raw.contains("os error"));
         let secret = safe_message("API_TOKEN=segredo123");
         assert!(!secret.contains("segredo123"));
+        set_locale("pt-BR");
+    }
+
+    #[test]
+    fn setting_label_and_value_are_localized() {
+        let _guard = LOCALE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        set_locale("pt-BR");
+        assert_eq!(setting_label("appearance.theme"), "Tema");
+        assert_eq!(
+            setting_value_label("appearance.theme", &serde_json::json!("light")),
+            "Claro"
+        );
+        assert_eq!(
+            setting_value_label("appearance.theme", &serde_json::json!("dark")),
+            "Escuro"
+        );
+        assert_eq!(
+            setting_value_label("appearance.density", &serde_json::json!("compact")),
+            "Compacta"
+        );
+        assert_eq!(
+            setting_applied_text("appearance.theme", Some(&serde_json::json!("light"))),
+            "Configuração aplicada: Tema — Claro"
+        );
+        assert_eq!(setting_label("appearance.customKey"), "Custom key");
+        assert_eq!(
+            humanize_setting_key("appearance.reducedMotion"),
+            "Reduced motion"
+        );
+        assert_eq!(humanize_setting_key("unknown_key"), "Unknown key");
+        set_locale("en-US");
+        assert_eq!(setting_label("appearance.theme"), "Theme");
+        assert_eq!(
+            setting_value_label("appearance.theme", &serde_json::json!("dark")),
+            "Dark"
+        );
+        assert_eq!(
+            setting_applied_text("appearance.theme", Some(&serde_json::json!("light"))),
+            "Setting applied: Theme — Light"
+        );
+        assert_eq!(setting_label("appearance.customKey"), "Custom key");
         set_locale("pt-BR");
     }
 

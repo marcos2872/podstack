@@ -30,7 +30,7 @@ impl AppModel {
             this.search_query.clear();
             this.on_search_changed(cx);
         });
-        let on_focus: std::rc::Rc<dyn Fn(&gpui::MouseDownEvent, &mut Window, &mut gpui::App)> = {
+        let on_focus: crate::views::SearchFocusHandler = {
             let focus = focus.clone();
             std::rc::Rc::new(
                 move |_ev: &gpui::MouseDownEvent, window: &mut Window, cx: &mut gpui::App| {
@@ -507,8 +507,10 @@ impl AppModel {
                     let option_value = option.clone();
                     let key_clone = key_click.clone();
                     let selected = current == *option;
+                    let option_label =
+                        crate::i18n::setting_value_label(&key_click, &serde_json::json!(option));
                     bar = bar.child(
-                        segment(theme, ("setting-enum", idx), option.clone(), None, selected)
+                        segment(theme, ("setting-enum", idx), option_label, None, selected)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.apply_setting_value(
                                     key_clone.clone(),
