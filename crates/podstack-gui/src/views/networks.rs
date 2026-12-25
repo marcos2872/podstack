@@ -270,12 +270,14 @@ impl AppModel {
                 let hover_id_leave = id.clone();
                 let ids_for_click = ids.clone();
                 let remove_net = network.clone();
-                let containers = if network.containers.is_empty() {
+                let containers = if network.connected_count() == 0 {
                     "—".to_string()
+                } else if network.containers.is_empty() {
+                    network.connected_count().to_string()
                 } else {
                     format!(
                         "{} ({})",
-                        network.containers.len(),
+                        network.connected_count(),
                         network.containers.join(", ")
                     )
                 };
@@ -376,7 +378,7 @@ impl AppModel {
                                     id: remove_net.id.clone(),
                                     name: remove_net.name.clone(),
                                     in_use: remove_net.in_use(),
-                                    containers: remove_net.containers.len(),
+                                    containers: remove_net.connected_count(),
                                 },
                                 cx,
                             );
@@ -505,7 +507,11 @@ impl AppModel {
                 theme,
                 &t!("Containers"),
                 &if network.containers.is_empty() {
-                    "—".to_string()
+                    if network.connected_count() > 0 {
+                        network.connected_count().to_string()
+                    } else {
+                        "—".to_string()
+                    }
                 } else {
                     network.containers.join(", ")
                 },
@@ -537,7 +543,7 @@ impl AppModel {
                     .child(
                         t!(
                             "%{count} containers conectados: remova a rede somente depois de desconectá-los.",
-                            count = network.containers.len()
+                            count = network.connected_count()
                         )
                         .to_string(),
                     ),
@@ -574,7 +580,7 @@ impl AppModel {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let net = remove_net.clone();
                     let in_use = net.in_use();
-                    let containers = net.containers.len();
+                    let containers = net.connected_count();
                     this.open_confirm(
                         ConfirmAction::RemoveNetwork {
                             id: net.id,

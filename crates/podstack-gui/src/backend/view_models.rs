@@ -824,12 +824,17 @@ pub struct VolumeVm {
     pub size_bytes: Option<u64>,
     pub mountpoint: Option<String>,
     pub containers: Vec<String>,
+    pub links: usize,
     pub created_at: Option<DateTime<Utc>>,
 }
 
 impl VolumeVm {
     pub fn in_use(&self) -> bool {
-        !self.containers.is_empty()
+        !self.containers.is_empty() || self.links > 0
+    }
+
+    pub fn container_count(&self) -> usize {
+        self.containers.len().max(self.links)
     }
 }
 
@@ -843,6 +848,7 @@ pub fn parse_volume(item: &Value) -> VolumeVm {
         });
     let mountpoint = str_field(item, &["mountpoint", "Mountpoint", "path"]);
     let containers = strings_of(item, &["containers", "Containers", "usedBy", "UsedBy"]);
+    let links = u64_field(item, &["links", "Links"]).unwrap_or(0) as usize;
     let created_at = parse_time_field(item, &["created", "Created", "createdAt", "created_at"]);
     VolumeVm {
         name,
@@ -850,6 +856,7 @@ pub fn parse_volume(item: &Value) -> VolumeVm {
         size_bytes,
         mountpoint,
         containers,
+        links,
         created_at,
     }
 }
@@ -869,13 +876,18 @@ pub struct NetworkVm {
     pub subnet: Option<String>,
     pub gateway: Option<String>,
     pub containers: Vec<String>,
+    pub container_count: usize,
     pub created_at: Option<DateTime<Utc>>,
     pub is_default: bool,
 }
 
 impl NetworkVm {
     pub fn in_use(&self) -> bool {
-        !self.containers.is_empty()
+        !self.containers.is_empty() || self.container_count > 0
+    }
+
+    pub fn connected_count(&self) -> usize {
+        self.containers.len().max(self.container_count)
     }
 }
 
@@ -929,6 +941,9 @@ pub fn parse_network(item: &Value) -> NetworkVm {
             .and_then(|first| str_field(first, &["gateway", "Gateway"]))
     });
     let containers = strings_of(item, &["containers", "Containers", "usedBy"]);
+    let container_count = containers
+        .len()
+        .max(u64_field(item, &["containers", "Containers"]).unwrap_or(0) as usize);
     let created_at = parse_time_field(item, &["created", "Created", "createdAt", "created_at"]);
     let is_default = bool_field(item, &["default", "isDefault", "IsDefault"]).unwrap_or(false)
         || matches!(name.as_str(), "podman" | "host" | "none");
@@ -939,6 +954,7 @@ pub fn parse_network(item: &Value) -> NetworkVm {
         subnet,
         gateway,
         containers,
+        container_count,
         created_at,
         is_default,
     }
@@ -1115,7 +1131,7 @@ fn parse_machine(item: &Value) -> MachineVm {
         .unwrap_or(2222) as u16;
     let user = ssh
         .and_then(|s| str_field(s, &["user", "User", "username"]))
-        .or_else(|| str_field(item, &["user", "User", "username"]))
+        .or_else(|| str_field(item, &["user", "User", "username", "sshUser", "ssh_user"]))
         .unwrap_or_else(|| "dev".to_string());
     let cpus = u64_field(item, &["cpus", "Cpus", "vcpus", "cpu"])
         .or_else(|| {
@@ -1258,8 +1274,80 @@ fn push_sample(samples: &mut Vec<f32>, value: f32) {
     }
 }
 
+fn network_io_totals(item: &Value) -> (u64, u64) {
+    let mut rx = 0u64;
+    let mut tx = 0u64;
+    let Some(network) = value_field(item, &["Network", "network"]) else {
+        return (0, 0);
+    };
+    let interfaces: Vec<&Value> = match network {
+        Value::Object(map) => map.values().collect(),
+        Value::Array(items) => items.iter().collect(),
+        _ => Vec::new(),
+    };
+    for iface in interfaces {
+        let Some(obj) = iface.as_object() else {
+            continue;
+        };
+        for key in ["RxBytes", "rxBytes", "rx_bytes"] {
+            if let Some(value) = obj.get(key) {
+                rx = rx.saturating_add(
+                    value
+                        .as_u64()
+                        .or_else(|| value.as_f64().map(|v| v.max(0.0) as u64))
+                        .unwrap_or(0),
+                );
+            }
+        }
+        for key in ["TxBytes", "txBytes", "tx_bytes"] {
+            if let Some(value) = obj.get(key) {
+                tx = tx.saturating_add(
+                    value
+                        .as_u64()
+                        .or_else(|| value.as_f64().map(|v| v.max(0.0) as u64))
+                        .unwrap_or(0),
+                );
+            }
+        }
+    }
+    (rx, tx)
+}
+
+fn unwrap_stats_item(item: &Value) -> &Value {
+    if let Some(arr) = item.as_array() {
+        if let Some(first) = arr.first() {
+            return unwrap_stats_item(first);
+        }
+        return item;
+    }
+    if let Some(value) = value_field(item, &["Stats", "stats"]) {
+        match value {
+            Value::Array(arr) => {
+                if let Some(first) = arr.first() {
+                    return first;
+                }
+            }
+            Value::Object(_) => return value,
+            _ => {}
+        }
+    }
+    item
+}
+
 pub fn parse_stats(item: &Value) -> StatsVm {
-    let cpu_percent = f32_field(item, &["cpuPercent", "cpu_percent", "cpu", "CPUPerc"])
+    let item = unwrap_stats_item(item);
+    let cpu_percent =
+        f32_field(
+            item,
+            &[
+                "cpuPercent",
+                "cpu_percent",
+                "CPU",
+                "AvgCPU",
+                "CPUPerc",
+                "cpu",
+            ],
+        )
         .or_else(|| {
             f32_field(item, &["cpuUsagePercent", "cpuUsage"]).map(|v| {
                 if v <= 1.0 {
@@ -1276,6 +1364,8 @@ pub fn parse_stats(item: &Value) -> StatsVm {
             "memUsedBytes",
             "memoryUsedBytes",
             "memUsageBytes",
+            "MemUsage",
+            "memUsage",
             "memoryUsage",
             "memUsed",
             "usage",
@@ -1284,18 +1374,65 @@ pub fn parse_stats(item: &Value) -> StatsVm {
     .unwrap_or(0);
     let mem_limit_bytes = parse_bytes_field(
         item,
-        &["memLimitBytes", "memoryLimitBytes", "memLimit", "limit"],
+        &[
+            "memLimitBytes",
+            "memoryLimitBytes",
+            "MemLimit",
+            "memLimit",
+            "MemTotal",
+            "limit",
+        ],
     )
     .unwrap_or(0);
-    let net_rx_bytes =
-        parse_bytes_field(item, &["netRxBytes", "networkRxBytes", "rxBytes", "netIn"]).unwrap_or(0);
-    let net_tx_bytes =
-        parse_bytes_field(item, &["netTxBytes", "networkTxBytes", "txBytes", "netOut"])
-            .unwrap_or(0);
-    let disk_read_bytes =
-        parse_bytes_field(item, &["diskReadBytes", "blockReadBytes", "diskRead"]).unwrap_or(0);
-    let disk_write_bytes =
-        parse_bytes_field(item, &["diskWriteBytes", "blockWriteBytes", "diskWrite"]).unwrap_or(0);
+    let (net_rx_network, net_tx_network) = network_io_totals(item);
+    let net_rx_bytes = parse_bytes_field(
+        item,
+        &[
+            "netRxBytes",
+            "networkRxBytes",
+            "NetInput",
+            "netInput",
+            "rxBytes",
+            "netIn",
+        ],
+    )
+    .unwrap_or(0)
+    .max(net_rx_network);
+    let net_tx_bytes = parse_bytes_field(
+        item,
+        &[
+            "netTxBytes",
+            "networkTxBytes",
+            "NetOutput",
+            "netOutput",
+            "txBytes",
+            "netOut",
+        ],
+    )
+    .unwrap_or(0)
+    .max(net_tx_network);
+    let disk_read_bytes = parse_bytes_field(
+        item,
+        &[
+            "diskReadBytes",
+            "blockReadBytes",
+            "BlockInput",
+            "blockInput",
+            "diskRead",
+        ],
+    )
+    .unwrap_or(0);
+    let disk_write_bytes = parse_bytes_field(
+        item,
+        &[
+            "diskWriteBytes",
+            "blockWriteBytes",
+            "BlockOutput",
+            "blockOutput",
+            "diskWrite",
+        ],
+    )
+    .unwrap_or(0);
     let mut stats = StatsVm {
         cpu_percent,
         mem_used_bytes,
@@ -1385,7 +1522,7 @@ pub fn parse_logs(result: &Value) -> Vec<LogLine> {
                 timestamp: None,
             });
         }
-    } else if let Some(v) = value_field(result, &["logs", "lines", "entries", "items"]) {
+    } else if let Some(v) = value_field(result, &["logs", "lines", "entries", "items", "data"]) {
         match v {
             Value::String(s) => {
                 for line in s.lines() {
@@ -1497,7 +1634,7 @@ pub struct ContainerInspectVm {
 }
 
 pub fn parse_container_inspect(result: &Value) -> ContainerInspectVm {
-    let obj = value_field(result, &["inspect", "container", "data"]).unwrap_or(result);
+    let obj = value_field(result, &["json", "inspect", "container", "data"]).unwrap_or(result);
     let config = value_field(obj, &["Config", "config"]).unwrap_or(obj);
     let state = value_field(obj, &["State", "state"]).unwrap_or(obj);
     let mut env = Vec::new();
@@ -1531,7 +1668,7 @@ pub fn parse_container_inspect(result: &Value) -> ContainerInspectVm {
         .and_then(|ns| value_field(ns, &["IPAddress", "ipAddress"]))
         .and_then(Value::as_str)
         .map(str::to_string);
-    let redacted = redact_ui_json(result);
+    let redacted = redact_ui_json(obj);
     ContainerInspectVm {
         raw_pretty: serde_json::to_string_pretty(&redacted).unwrap_or_default(),
         env,
@@ -1679,7 +1816,7 @@ pub fn parse_snapshots(result: &Value) -> Vec<SnapshotVm> {
             SnapshotVm {
                 id,
                 name,
-                created_at: parse_time_field(item, &["created", "createdAt", "ts", "time"]),
+                created_at: parse_time_field(item, &["created", "createdAt", "date", "ts", "time"]),
                 size_bytes: parse_bytes_field(item, &["sizeBytes", "size"]),
                 current: bool_field(item, &["current", "isCurrent", "active"]).unwrap_or(false),
             }
@@ -2788,6 +2925,135 @@ mod tests {
             .mounts
             .contains(&"/data:/var/lib/data:ro".to_string()));
         assert_eq!(inspect.command.as_deref(), Some("nginx -g daemon off;"));
+    }
+
+    #[test]
+    fn parses_real_daemon_and_engine_shapes() {
+        // containers.inspect: {id, json}
+        let inspect = parse_container_inspect(&json!({
+            "id": "web",
+            "json": {
+                "Config": {
+                    "Env": ["APP_ENV=prod", "API_TOKEN=segredo"],
+                    "Cmd": ["nginx", "-g", "daemon off;"],
+                    "WorkingDir": "/app",
+                    "User": "101"
+                },
+                "State": {"StartedAt": "2026-12-24T12:00:00Z"},
+                "Mounts": [{"Source": "/data", "Destination": "/var/lib/data", "RW": false}]
+            }
+        }));
+        assert_eq!(inspect.command.as_deref(), Some("nginx -g daemon off;"));
+        assert_eq!(inspect.workdir.as_deref(), Some("/app"));
+        assert!(inspect.env.iter().any(|e| e == "API_TOKEN=••••"));
+        assert!(inspect.mounts.iter().any(|m| m == "/data:/var/lib/data:ro"));
+        assert!(inspect.raw_pretty.contains("\"Config\""));
+        assert!(!inspect.raw_pretty.contains("segredo"));
+
+        // machines.get: MachineMeta camelCase (sshUser, ports)
+        let machine = parse_machine_from_get(
+            &json!({
+                "id": "m1",
+                "name": "dev",
+                "distro": "ubuntu",
+                "distroVersion": "24.04",
+                "state": "running",
+                "sshUser": "alice",
+                "sshPort": 32230,
+                "ports": [
+                    {"id": "p1", "hostPort": 32230, "guestPort": 22, "protocol": "tcp", "label": "ssh"},
+                    {"id": "p2", "hostPort": 8080, "guestPort": 80, "protocol": "tcp", "exposeLan": true}
+                ],
+                "cpus": 4,
+                "memoryBytes": 8589934592i64,
+                "diskBytes": 42949672960i64
+            }),
+            "m1",
+        );
+        assert_eq!(machine.user, "alice");
+        assert_eq!(machine.ssh_port, 32230);
+        assert_eq!(machine.cpus, 4);
+        assert_eq!(machine.memory_mib, 8192);
+        assert_eq!(machine.disk_gib, 40);
+
+        // networks.list: containers numérico; volumes.list: links numérico/null.
+        let networks = parse_networks(&json!({
+            "items": [
+                {"id": "n1", "name": "appnet", "driver": "bridge", "subnet": "10.88.0.0/24", "containers": 3},
+                {"id": "n2", "name": "host", "driver": "host", "containers": 0}
+            ],
+            "total": 2
+        }));
+        assert!(networks[0].in_use());
+        assert_eq!(networks[0].connected_count(), 3);
+        assert!(!networks[1].in_use());
+
+        let volumes = parse_volumes(&json!({
+            "items": [
+                {"name": "pgdata", "driver": "local", "size": 1024, "links": 2, "usageKnown": true},
+                {"name": "cache", "driver": "local", "size": null, "links": null, "usageKnown": false}
+            ],
+            "total": 2
+        }));
+        assert!(volumes[0].in_use());
+        assert_eq!(volumes[0].container_count(), 2);
+        assert!(!volumes[1].in_use());
+        assert_eq!(volumes[1].container_count(), 0);
+
+        // containers.stats.subscribe: samples[].Stats[0] do endpoint raw.
+        let sample = json!({
+            "Error": null,
+            "Stats": [{
+                "ContainerID": "c1",
+                "CPU": 1.5,
+                "MemUsage": 1048576,
+                "MemLimit": 10485760,
+                "MemPerc": 10.0,
+                "Network": {"eth0": {"RxBytes": 1000, "TxBytes": 2000}},
+                "BlockInput": 100,
+                "BlockOutput": 200
+            }]
+        });
+        let result = json!({"samples": [sample.clone()], "samplesCount": 1});
+        let stats = parse_stats_result(&result, None);
+        assert_eq!(stats.cpu_percent, 1.5);
+        assert_eq!(stats.mem_used_bytes, 1048576);
+        assert_eq!(stats.mem_limit_bytes, 10485760);
+        assert_eq!(stats.mem_percent(), 10.0);
+        assert_eq!(stats.net_rx_bytes, 1000);
+        assert_eq!(stats.net_tx_bytes, 2000);
+        assert_eq!(stats.disk_read_bytes, 100);
+        assert_eq!(stats.disk_write_bytes, 200);
+        // Também aceita o objeto direto e a forma {Stats:[...]}.
+        assert_eq!(parse_stats(&sample).cpu_percent, 1.5);
+        assert_eq!(parse_stats(&json!([sample])).mem_used_bytes, 1048576);
+        // E os pares NetInput/NetOutput do daemon system.
+        let flat = parse_stats(
+            &json!({"CPU": 2.0, "MemUsage": 10, "MemLimit": 20, "NetInput": 7, "NetOutput": 8}),
+        );
+        assert_eq!(flat.cpu_percent, 2.0);
+        assert_eq!(flat.net_rx_bytes, 7);
+        assert_eq!(flat.net_tx_bytes, 8);
+
+        // machines.snapshots.list: {id, name, sizeBytes, date}
+        let snapshots = parse_snapshots(&json!({
+            "items": [{
+                "id": "s1",
+                "name": "before",
+                "sizeBytes": 1024,
+                "date": "2026-12-24T12:00:00.000Z"
+            }]
+        }));
+        assert_eq!(snapshots.len(), 1);
+        assert_eq!(snapshots[0].name, "before");
+        assert_eq!(snapshots[0].size_bytes, Some(1024));
+        assert!(snapshots[0].created_at.is_some());
+
+        // machines.console.read: {id, data} vira linhas de log.
+        let lines = parse_logs(&json!({"id": "m1", "data": "boot ok\nlogin ready\n"}));
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].text, "boot ok");
+        assert_eq!(lines[1].text, "login ready");
     }
 
     #[test]

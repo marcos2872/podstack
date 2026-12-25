@@ -721,5 +721,12 @@
   "Verifique o serviço local e tente novamente.": "Verifique o serviço local e tente novamente.",
   "1 container usa esta imagem. Remover a imagem não remove o container; ele deixará de conseguir reiniciar.": "1 container usa esta imagem. Remover a imagem não remove o container; ele deixará de conseguir reiniciar.",
   "1 container usa esta imagem. Remover a imagem não remove o container.": "1 container usa esta imagem. Remover a imagem não remove o container.",
-  "%{count} containers usam esta imagem. Remover a imagem não remove os containers.": "%{count} containers usam esta imagem. Remover a imagem não remove os containers."
+  "%{count} containers usam esta imagem. Remover a imagem não remove os containers.": "%{count} containers usam esta imagem. Remover a imagem não remove os containers.",
+  "1 container": "1 container",
+  "%{count} containers": "%{count} containers",
+  "Falha ao puxar imagem": "Falha ao puxar imagem",
+  "/host/path:/container/path[:ro], separados por vírgula": "/host/path:/container/path[:ro], separados por vírgula",
+  "Volume inválido: use /host/path:/container/path[:ro]": "Volume inválido: use /host/path:/container/path[:ro]",
+  "projeto Compose não encontrado": "projeto Compose não encontrado",
+  "informe um diretório ou nome listado": "informe um diretório ou nome listado"
 }

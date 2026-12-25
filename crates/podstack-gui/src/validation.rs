@@ -150,8 +150,33 @@ pub fn parse_port_mapping(
     })
 }
 
-/// `origem:destino[:ro]` (mínimo dois segmentos, não vazios).
-pub fn validate_volume_spec(spec: &str) -> Result<(), FieldError> {
+fn expand_home_path(path: &str) -> String {
+    if path == "~" {
+        if let Some(home) = std::env::var_os("HOME").filter(|value| !value.is_empty()) {
+            return std::path::PathBuf::from(home)
+                .to_string_lossy()
+                .into_owned();
+        }
+    } else if let Some(rest) = path.strip_prefix("~/") {
+        if let Some(home) = std::env::var_os("HOME").filter(|value| !value.is_empty()) {
+            return std::path::PathBuf::from(home)
+                .join(rest)
+                .to_string_lossy()
+                .into_owned();
+        }
+    }
+    path.to_string()
+}
+
+fn has_parent_dir_segment(path: &str) -> bool {
+    path.split('/').any(|part| part == "..")
+}
+
+/// `origem:destino[:ro]` com a mesma forma aceita pelo engine: origem é um
+/// diretório absoluto existente no host (ou `~/...`, expandido para o HOME) e
+/// destino é um caminho absoluto dentro do container. Volumes nomeados não são
+/// suportados pelo engine; rejeite-os com `VolumeInvalid`.
+pub fn parse_volume_spec(spec: &str) -> Result<(String, String, bool), FieldError> {
     let s = spec.trim();
     if s.is_empty() {
         return Err(FieldError::Required);
@@ -160,10 +185,34 @@ pub fn validate_volume_spec(spec: &str) -> Result<(), FieldError> {
     if parts.len() < 2 || parts.len() > 3 || parts[0].is_empty() || parts[1].is_empty() {
         return Err(FieldError::VolumeInvalid);
     }
-    if parts.len() == 3 && !matches!(parts[2], "ro" | "rw" | "z" | "Z" | "ro,Z" | "ro,z") {
+    let read_only = if parts.len() == 3 {
+        let mode = parts[2];
+        if !matches!(mode, "ro" | "rw" | "z" | "Z" | "ro,Z" | "ro,z") {
+            return Err(FieldError::VolumeInvalid);
+        }
+        mode.to_ascii_lowercase().split(',').any(|m| m == "ro")
+    } else {
+        false
+    };
+    let source = expand_home_path(parts[0]);
+    let target = parts[1].to_string();
+    if !std::path::Path::new(&source).is_absolute()
+        || has_parent_dir_segment(&source)
+        || !std::path::Path::new(&source).is_dir()
+    {
         return Err(FieldError::VolumeInvalid);
     }
-    Ok(())
+    if !std::path::Path::new(&target).is_absolute()
+        || has_parent_dir_segment(&target)
+        || target == "/"
+    {
+        return Err(FieldError::VolumeInvalid);
+    }
+    Ok((source, target, read_only))
+}
+
+pub fn validate_volume_spec(spec: &str) -> Result<(), FieldError> {
+    parse_volume_spec(spec).map(|_| ())
 }
 
 /// `CHAVE=valor` não vazia.
@@ -374,16 +423,53 @@ mod tests {
 
     #[test]
     fn volumes_and_env() {
-        assert!(validate_volume_spec("pgdata:/var/lib/postgresql/data").is_ok());
-        assert!(validate_volume_spec("~/src:/src:ro").is_ok());
+        let dir = std::env::temp_dir().join(format!(
+            "podstack-volume-validation-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).expect("tempdir");
+        let source = dir.to_string_lossy();
+        assert!(validate_volume_spec(&format!("{source}:/var/lib/postgresql/data")).is_ok());
+        assert!(validate_volume_spec(&format!("{source}:/src:ro")).is_ok());
+        let parsed = parse_volume_spec(&format!("{source}:/src:ro")).unwrap();
+        assert_eq!(parsed.0, source);
+        assert_eq!(parsed.1, "/src");
+        assert!(parsed.2);
+        // O motor só aceita bind absoluto existente; nome de volume e `~`
+        // cru (sem existir no HOME) são rejeitados com erro acionável.
+        assert_eq!(
+            validate_volume_spec("pgdata:/var/lib/postgresql/data"),
+            Err(FieldError::VolumeInvalid)
+        );
+        assert_eq!(
+            validate_volume_spec("~/src:/src:ro"),
+            Err(FieldError::VolumeInvalid)
+        );
+        assert_eq!(
+            validate_volume_spec("relative:/data"),
+            Err(FieldError::VolumeInvalid)
+        );
+        assert_eq!(
+            validate_volume_spec(&format!("{source}:relative")),
+            Err(FieldError::VolumeInvalid)
+        );
+        assert_eq!(
+            validate_volume_spec(&format!("{source}:/data:bad")),
+            Err(FieldError::VolumeInvalid)
+        );
+        assert_eq!(
+            validate_volume_spec(&format!("{source}/../x:/data")),
+            Err(FieldError::VolumeInvalid)
+        );
         assert_eq!(
             validate_volume_spec("onlyone"),
             Err(FieldError::VolumeInvalid)
         );
-        assert_eq!(
-            validate_volume_spec("a:b:bad"),
-            Err(FieldError::VolumeInvalid)
-        );
+        let _ = std::fs::remove_dir_all(&dir);
         assert!(validate_env_spec("PORT=8080").is_ok());
         assert_eq!(validate_env_spec("SEMIGUAL"), Err(FieldError::Required));
     }

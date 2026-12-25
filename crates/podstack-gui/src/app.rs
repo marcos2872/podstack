@@ -360,7 +360,7 @@ pub enum DialogState {
     NewContainer(ContainerForm),
     PullImage {
         reference: String,
-        error: Option<FieldError>,
+        error: Option<String>,
         busy: bool,
     },
     NewVolume {
@@ -1495,6 +1495,9 @@ impl AppModel {
                         .map(|r| crate::i18n::safe_message(&r)),
                     ..error
                 };
+                if action.as_deref() == Some("image.pull") {
+                    apply_pull_error(&mut self.dialog, &safe_body);
+                }
                 self.add_recent(RecentKind::Danger, title.clone());
                 self.push_toast(ToastKind::Danger, title, Some(safe_body), None);
                 self.last_error = Some(safe_error);
@@ -2287,7 +2290,7 @@ impl AppModel {
             DialogState::PullImage { reference, .. } => {
                 if let Err(err) = validate_image_ref(&reference) {
                     if let Some(DialogState::PullImage { error, .. }) = self.dialog.as_mut() {
-                        *error = Some(err);
+                        *error = Some(crate::i18n::field_error_text(&err));
                     }
                     cx.notify();
                     return;
@@ -3707,12 +3710,14 @@ impl AppModel {
             }
             ContextMenuAction::NetworkRemove(id) => {
                 if let Some(net) = self.networks.iter().find(|n| n.id == id).cloned() {
+                    let in_use = net.in_use();
+                    let containers = net.connected_count();
                     self.open_confirm(
                         ConfirmAction::RemoveNetwork {
                             id: net.id,
                             name: net.name,
-                            in_use: !net.containers.is_empty(),
-                            containers: net.containers.len(),
+                            in_use,
+                            containers,
                         },
                         cx,
                     );
@@ -3974,12 +3979,14 @@ impl AppModel {
                                 None,
                             );
                         } else {
+                            let in_use = net.in_use();
+                            let containers = net.connected_count();
                             self.open_confirm(
                                 ConfirmAction::RemoveNetwork {
                                     id: net.id,
                                     name: net.name,
-                                    in_use: !net.containers.is_empty(),
-                                    containers: net.containers.len(),
+                                    in_use,
+                                    containers,
                                 },
                                 cx,
                             );
@@ -4823,6 +4830,15 @@ pub fn confirm_remove_image(image: &ImageVm) -> ConfirmAction {
     }
 }
 
+/// Destrava o diálogo de pull em caso de erro do backend (mantém o modal
+/// aberto com mensagem acionável para o usuário tentar de novo ou cancelar).
+pub fn apply_pull_error(dialog: &mut Option<DialogState>, message: &str) {
+    if let Some(DialogState::PullImage { busy, error, .. }) = dialog.as_mut() {
+        *busy = false;
+        *error = Some(message.to_string());
+    }
+}
+
 fn set_container_error(model: &mut AppModel, field: usize, err: FieldError) {
     if let Some(DialogState::NewContainer(f)) = model.dialog.as_mut() {
         f.error = Some(err);
@@ -5363,5 +5379,59 @@ mod tests {
         assert!(text.contains("Negada"));
         let jsonl = audit_export_jsonl(&[event]);
         assert!(!jsonl.contains("segredo123"));
+    }
+    #[test]
+    fn pull_dialog_error_clears_busy_and_shows_message() {
+        let mut dialog = Some(DialogState::PullImage {
+            reference: "nginx:1.27".into(),
+            error: None,
+            busy: true,
+        });
+        apply_pull_error(&mut dialog, "PODSTACK_TIMEOUT: pull demorou");
+        match dialog {
+            Some(DialogState::PullImage { busy, error, .. }) => {
+                assert!(!busy);
+                assert_eq!(error.as_deref(), Some("PODSTACK_TIMEOUT: pull demorou"));
+            }
+            other => panic!("diálogo inesperado: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn container_form_volumes_validate_and_convert_for_engine() {
+        let dir = std::env::temp_dir().join(format!(
+            "podstack-form-volume-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let source = dir.to_string_lossy().into_owned();
+        let mut form = ContainerForm {
+            image: "nginx:1.27".into(),
+            volumes: format!("{source}:/data:ro"),
+            ..ContainerForm::default()
+        };
+        assert!(validate_container_form(&form, &[]).is_ok());
+        let spec = container_spec_from_form(&form).expect("spec");
+        let params = spec.to_params();
+        assert_eq!(
+            params["mounts"][0],
+            json!({"source": source, "target": "/data", "readOnly": true})
+        );
+        // Formas que o engine recusa (volume nomeado e caminho inexistente).
+        form.volumes = "data:/data".into();
+        assert_eq!(
+            validate_container_form(&form, &[]),
+            Err((3, FieldError::VolumeInvalid))
+        );
+        form.volumes = "/nao/existe/mount:/data".into();
+        assert_eq!(
+            validate_container_form(&form, &[]),
+            Err((3, FieldError::VolumeInvalid))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

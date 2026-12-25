@@ -125,11 +125,18 @@ impl AppModel {
                     &t!("Volumes"),
                     err_text(3).as_deref(),
                     Some(
-                        t!("origem:destino[:ro], separados por vírgula")
+                        t!("/host/path:/container/path[:ro], separados por vírgula")
                             .to_string()
                             .as_str(),
                     ),
-                    field!(cx, 3, &form.volumes, "data:/data", true, err_field == 3),
+                    field!(
+                        cx,
+                        3,
+                        &form.volumes,
+                        "/home/user/src:/src",
+                        true,
+                        err_field == 3
+                    ),
                     None,
                 ));
                 grid = grid.child(field_shell(
@@ -255,7 +262,7 @@ impl AppModel {
                 body = body.child(field_shell(
                     theme,
                     &t!("Imagem"),
-                    error.as_ref().map(crate::i18n::field_error_text).as_deref(),
+                    error.as_deref(),
                     Some(t!("Formato nome:tag").to_string().as_str()),
                     field!(cx, 0, &reference, "nginx:1.27", true, error.is_some()),
                     None,
@@ -265,8 +272,8 @@ impl AppModel {
                         banner(
                             theme,
                             BannerKind::Danger,
-                            t!("Imagem inválida").to_string(),
-                            crate::i18n::field_error_text(&err),
+                            t!("Falha ao puxar imagem").to_string(),
+                            err.clone(),
                         )
                         .into_any_element(),
                     );

@@ -94,7 +94,9 @@ pub fn field_error_text(err: &FieldError) -> String {
         FieldError::PortConflict(port) => {
             t!("Porta %{port} já está em uso", port = port).to_string()
         }
-        FieldError::VolumeInvalid => t!("Volume inválido: use origem:destino[:ro]").to_string(),
+        FieldError::VolumeInvalid => {
+            t!("Volume inválido: use /host/path:/container/path[:ro]").to_string()
+        }
         FieldError::CidrInvalid => t!("CIDR inválido (ex.: 10.88.0.0/24)").to_string(),
         FieldError::GatewayInvalid => t!("Gateway inválido (IPv4)").to_string(),
         FieldError::CpuRange => t!("CPUs devem estar entre 1 e 256").to_string(),

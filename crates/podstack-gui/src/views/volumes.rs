@@ -277,7 +277,7 @@ impl AppModel {
                 let hover_id = name.clone();
                 let hover_id_leave = name.clone();
                 let ids_for_click = ids.clone();
-                let usage = volume_usage(&volume.containers);
+                let usage = volume_usage(volume);
                 let size = volume
                     .size_bytes
                     .map(|b| format_bytes(b, crate::i18n::is_pt_br()))
@@ -488,10 +488,10 @@ impl AppModel {
             .child(key_value_row(
                 theme,
                 &t!("Em uso por"),
-                &if volume.containers.is_empty() {
-                    "—".to_string()
+                &if volume.in_use() {
+                    volume_usage(&volume)
                 } else {
-                    volume_usage(&volume.containers)
+                    "—".to_string()
                 },
                 true,
             ))
@@ -525,9 +525,16 @@ impl AppModel {
     }
 }
 
-fn volume_usage(containers: &[String]) -> String {
+fn volume_usage(volume: &VolumeVm) -> String {
+    let containers = &volume.containers;
+    if containers.is_empty() {
+        return match volume.links {
+            0 => "—".to_string(),
+            1 => t!("1 container").to_string(),
+            n => t!("%{count} containers", count = n).to_string(),
+        };
+    }
     match containers.len() {
-        0 => "—".to_string(),
         1 => t!("1 container: %{names}", names = containers.join(", ")).to_string(),
         n => t!(
             "%{count} containers: %{names}",
@@ -546,10 +553,20 @@ mod tests {
     fn volume_usage_pluralizes() {
         let _guard = crate::i18n::locale_guard();
         crate::i18n::set_locale("pt-BR");
-        assert_eq!(volume_usage(&[]), "—");
-        assert_eq!(volume_usage(&["api".into()]), "1 container: api");
+        let volume = |containers: &[&str], links: usize| VolumeVm {
+            name: "v".into(),
+            driver: "local".into(),
+            size_bytes: None,
+            mountpoint: None,
+            containers: containers.iter().map(|s| (*s).to_string()).collect(),
+            links,
+            created_at: None,
+        };
+        assert_eq!(volume_usage(&volume(&[], 0)), "—");
+        assert_eq!(volume_usage(&volume(&[], 2)), "2 containers");
+        assert_eq!(volume_usage(&volume(&["api"], 0)), "1 container: api");
         assert_eq!(
-            volume_usage(&["api".into(), "db".into()]),
+            volume_usage(&volume(&["api", "db"], 0)),
             "2 containers: api, db"
         );
     }

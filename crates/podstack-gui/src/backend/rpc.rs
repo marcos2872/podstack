@@ -148,21 +148,13 @@ fn port_specs_to_params(specs: &[String]) -> Vec<Value> {
 fn volume_specs_to_mounts(specs: &[String]) -> Vec<Value> {
     specs
         .iter()
-        .map(|spec| {
-            let parts: Vec<&str> = spec.trim().split(':').collect();
-            if parts.len() >= 2 && !parts[0].is_empty() && !parts[1].is_empty() {
-                let read_only = parts
-                    .get(2)
-                    .map(|mode| mode.to_ascii_lowercase().split(',').any(|m| m == "ro"))
-                    .unwrap_or(false);
-                json!({
-                    "source": parts[0],
-                    "target": parts[1],
-                    "readOnly": read_only,
-                })
-            } else {
-                json!(spec)
-            }
+        .map(|spec| match crate::validation::parse_volume_spec(spec) {
+            Ok((source, target, read_only)) => json!({
+                "source": source,
+                "target": target,
+                "readOnly": read_only,
+            }),
+            Err(_) => json!(spec),
         })
         .collect()
 }
@@ -716,7 +708,9 @@ pub(crate) fn parse_engine_version(engine: &Value) -> Option<String> {
 
 async fn rpc_call(socket: &Path, method: &str, params: Value) -> Result<Value, RpcError> {
     let mut client = RpcClient::connect(socket).await?;
-    client = client.with_timeout(Some(Duration::from_secs(20)));
+    let timeout = podstack_protocol::operation_timeout(method, &params)
+        .unwrap_or_else(|| Duration::from_secs(20));
+    client = client.with_timeout(Some(timeout));
     client.call(method, params).await
 }
 
@@ -900,7 +894,7 @@ async fn execute_command(
                 &tx,
                 resource,
                 "machines.console.read",
-                json!({"id": id, "tail": 500}),
+                json!({"id": id, "tailBytes": 64 * 1024}),
             )
             .await
             {
@@ -1895,11 +1889,21 @@ mod tests {
 
     #[test]
     fn create_specs_build_rpc_params() {
+        let mount_dir = std::env::temp_dir().join(format!(
+            "podstack-gui-mount-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&mount_dir).expect("mount dir");
+        let mount_dir_str = mount_dir.to_string_lossy().into_owned();
         let spec = ContainerCreateSpec {
             image: "nginx:1.27".into(),
             name: "api".into(),
             ports: vec!["8080:80".into()],
-            volumes: vec!["data:/data".into()],
+            volumes: vec![format!("{mount_dir_str}:/data:ro")],
             env: vec!["PORT=8080".into()],
             command: Some("nginx -g daemon off;".into()),
             workdir: Some("/app".into()),
@@ -1917,8 +1921,9 @@ mod tests {
         );
         assert_eq!(
             params["mounts"][0],
-            json!({"source": "data", "target": "/data", "readOnly": false})
+            json!({"source": mount_dir_str, "target": "/data", "readOnly": true})
         );
+        let _ = std::fs::remove_dir_all(&mount_dir);
         assert_eq!(params["user"], Value::Null);
         let machine = MachineCreateSpec {
             name: "web-01".into(),
