@@ -59,3 +59,18 @@ What this change does: It hardens the machine cache lock and ports flow, moves m
 Verdict: fix 1 and 3 first.
 Lean: -8 lines possible.
 Not checked: pinned upstream image checksums/sizes were not validated against the network; tests, `clippy`, and GUI smoke were not run in this review (read-only review of commits `4b21046`, `6de5bf4`, `bbadb8c`, `8245c0a`, `26db9ad` on HEAD `346fc0c`).
+
+## Resolution — Review 2 (2c-3)
+
+Status dos 8 itens na branch `feat/rust-gpui-port`. Sem WONTFIX.
+
+| # | Status | Rationale |
+|---|---|---|
+| 1 Must | FIXED | `bf20d31` + teste 2c-3 — lock de imagem via `flock(LOCK_EX\|LOCK_NB)` no mesmo inode, sem unlink nem heurística de PID; lock antigo/truncado não é removido e waiters concorrentes são mutuamente exclusivos. Teste de corrida parte de conteúdo de lock obsoleto com 4 threads e garante que só um detém por vez. |
+| 2 Should | FIXED | `bf20d31` — `catch_unwind(AssertUnwindSafe(job))` em `spawn_machine_blocking` converte panic em erro e sempre acorda o `Waker`; teste de job que panica devolve erro sem ficar `Pending`. |
+| 3 Should | FIXED | `bf20d31` + ajuste 2c-3 — `Drop` de `FakeSetup` lê pidfiles de `data_dir/*/*.pid` e também varre `/proc` por processos `fake-qemu`/`fake-virtiofsd` sob o tempdir do teste (cobre pidfile removido ou mount em diretório externo), validando cmdline, `SIGTERM`, espera e `SIGKILL`. Teste novo mata fake sem pidfile no data_dir; suíte completa verificada sem leftovers `pgrep -af fake-qemu`. |
+| 4 Should | FIXED | `27365dd` + teste 2c-3 — `parse_volume_spec` aceita origem arquivo ou diretório existente e destino `/` como `parse_mounts`; teste novo no engine cobre diretório, arquivo, `/` como origem/destino, e rejeição de inexistente/relativo/volume nomeado/`..`. |
+| 5 Should | FIXED | `27365dd` + ajuste 2c-3 — teste usa caminho inexistente dentro do tempdir da fixture, sem `~/src` nem leitura de `HOME`. |
+| 6 Should | FIXED | `bf20d31` — `is_cached` exige sidecar válido + tamanho e re-hasheia checksum sempre que `mtimeNs` diverge do verificado; teste adultera cache com mesmo tamanho e confirma `cached:false` e recriação no `ensure`. |
+| 7 Should | FIXED | `bf20d31` — `ports.set` persiste candidato e só troca `meta` em sucesso; falha mantém portas antigas e reinicia com elas, e erro de restart é mesclado/exposto ao chamador; teste força falha de persistência + restart e valida portas antigas e mensagem. |
+| 8 Nice | FIXED | `8db4558` — `agent doctor` chama `doctor_report()` uma vez e reutiliza em JSON/texto via `doctor_with_report`; testes de saída e exit code 0/1. |
