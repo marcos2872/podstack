@@ -388,7 +388,7 @@ opcional e timeout.
 10. **Redaction e segredos:** nunca aceitar segredo em argv (`--password-stdin`/arquivo 0600; chaves,
     tokens e proxy URL fora de `ps` e histórico); redaction por chave/regex (`token|password|secret|
     authorization|key`) em logs, erros, audit e respostas de perfil agente; `inspect`/`env`/`files`
-    redigidos por padrão para MCP, com `--raw` só em TTY e auditado; nunca logar env herdado.
+    redigidos por padrão para MCP; `--raw` não é suportado no porte Rust (rejeitado com `PODSTACK_INVALID_PARAMS`, sem modo bruto TTY/auditado); nunca logar env herdado.
 11. **Auditoria:** daemon grava JSONL append-only `0600` (rotação/retensão) com `ts`, `uid`, `pid`,
     `peer`, `clientKind` (`gui|cli|mcp`), `sessionId`, comando/método, parâmetros redigidos,
     `resourceId`, classe de risco, decisão (`allowed|denied|approved`), `approvalId`, `resultCode`,
@@ -489,7 +489,7 @@ opcional e timeout.
 | D3 | Aprovação de operações destrutivas/privilegiadas | (a) só `--yes` no CLI; (b) daemon exige aprovação GUI/polkit; (c) token pré-aprovado com TTL | **(b)** para D/P, com **(c)** como opção de sessão headless; nunca só (a) |
 | D4 | Contrato do daemon | (a) manter JSON-RPC 2.0 + `apiVersion` 1 aditivo; (b) protocolo Rust novo/gRPC; (c) CLI fala Podman direto | **(a)**; MCP via CLI; (c) viola ADR-0001 e duplica regras |
 | D5 | Nomes do CLI | (a) noun-first + aliases legados; (b) manter top-level verbos 0.1.8 | **(a)** com aliases; congelar nomes após `schema` público |
-| D6 | Segredos e saída bruta | (a) redigir por padrão em todo CLI/MCP; (b) só MCP redige; (c) opt-in `--raw` livre | **(a)** com `--raw` somente TTY auditado; senha só stdin/arquivo |
+| D6 | Segredos e saída bruta | (a) redigir por padrão em todo CLI/MCP; (b) só MCP redige; (c) opt-in `--raw` livre | **(a)** sem `--raw` no porte Rust (redaction sempre ativa; senha só stdin/arquivo) |
 | D7 | Exit code de `exec`/`run` | (a) sempre 0/erro + `data.exitCode`; (b) passthrough 0–255 no modo humano e JSON sempre envelope | **(b)** documentado; MCP sempre lê `data.exitCode` |
 | D8 | Streams longos no MCP | (a) tools `follow` infinitas; (b) somente snapshots/tail limitado + `job wait` | **(b)**; follow contínuo só em CLI/TTY |
 | D9 | Escopo K8s/domínios/updates no CLI portado | (a) manter paridade com 0.1.8 + RPC existente; (b) cortar K8s/domínios no v1 | Depende de §6.1/§2 de `06-scope-proposal.md`; CLI pode expor só o que for mantido, marcando `capabilities` |

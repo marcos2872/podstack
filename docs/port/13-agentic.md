@@ -118,16 +118,21 @@ mutações bem-sucedidas por `método:chave` e devolve o mesmo resultado em retr
 
 - Default **in-process**: `podstack_cli::run_async(argv, &mut BufferIo)` com
   env `PODSTACK_CAPABILITY`, `PODSTACK_OUTPUT=json`, `PODSTACK_NO_INPUT=1`,
-  `PODSTACK_AGENT_TOKEN_FILE`/`PODSTACK_AGENT_TOKEN` (inline) e `PODSTACK_SOCKET`
-  (preferindo `agent.sock` quando há token de arquivo ou inline; `EnvGuard` restaura
-  o ambiente ao final). Um lock serializa chamadas in-process (o runner da CLI usa
-  env do processo).
+  `PODSTACK_AGENT_TOKEN_FILE`/`PODSTACK_AGENT_TOKEN` (inline), `PODSTACK_SOCKET`
+  (preferindo `agent.sock` quando há token de arquivo ou inline) e
+  `PODSTACK_MCP_CLIENT` (rótulo `--client`, propagado ao `agent.hello`/auditoria e
+  a `_meta.client`/`clientInfo.name`; nunca usado para autorização); `EnvGuard`
+  restaura o ambiente ao final. Um lock serializa chamadas in-process (o runner da
+  CLI usa env do processo).
 - Fallback `PODSTACK_MCP_EXEC=subprocess` (ou `--exec subprocess`) para
   diagnóstico/paridade: `env_clear()` + allowlist estrita (`HOME`, `USER`,
   `PATH` mínimo, `XDG_*`, `PODSTACK_AGENT_TOKEN_FILE`, `PODSTACK_SOCKET`,
   `PODSTACK_AGENT_SOCKET`, `PODSTACK_CONTROL_SOCKET`, `PODSTACK_PODMAN_SOCKET`,
-  `PODSTACK_LOG_LEVEL`), repassando `PODSTACK_AGENT_TOKEN` apenas quando é o token do
-  contexto (inline), nunca herdado do ambiente amplo; `kill_on_drop`. Nunca usa `sh -c`.
+  `PODSTACK_LOG_LEVEL`, `PODSTACK_MCP_CLIENT`), repassando `PODSTACK_AGENT_TOKEN` apenas
+  quando é o token do contexto (inline), nunca herdado do ambiente amplo;
+  `kill_on_drop`. O timeout do subprocesso vem de `PODSTACK_MCP_SUBPROCESS_TIMEOUT`
+  quando definido, senão do `operation_timeout` do RPC da tool (+30 s de margem;
+  pull/build/compose/export/etc. ficam bem acima de 60 s), senão 60 s. Nunca usa `sh -c`.
 - `podstack_cli` é a interface congelada (`run_async(Vec<String>, &mut dyn CliIo) -> i32`,
   `BufferIo`); a implementação completa dos comandos é do agente de CLI em
   paralelo. Neste worktree os comandos de domínio ainda respondem
@@ -237,12 +242,16 @@ Arquivos: `crates/podstack-daemon/src/{agent,admin,server}.rs`.
 - `uninstall`: remove entrada MCP (preservando o resto do arquivo, backup antes
   de remover arquivo vazio), skill e manifesto; revoga o token quando
   aplicável (uninstall de projeto preserva token de uma instalação de usuário).
-- `status --json`: por cliente `installed`, `tokenPresent`, `tokenMode`,
-  `skillVersion`, `skillOutdated`, `skillPresent`, `configDrift`,
-  `capabilitiesDigest`, além de `installations` e `agentSocket`.
+- `status --json`: por cliente `installed`, `scope` (`user`/`project`/null),
+  `tokenPresent`, `tokenMode`, `skillVersion`, `skillOutdated`, `skillPresent`,
+  `configDrift`, `scopes.user`/`scopes.project` (cada um com `installed`,
+  `configPath`, `skillPath`, `skillPresent`, `configDrift`, `skillVersion`,
+  `skillOutdated`), `capabilitiesDigest`, além de `installations` e `agentSocket`.
+  Os campos de topo refletem o escopo ativo (usuário se instalado; senão projeto).
 - `doctor --json`: checks de binário, versão/digest, `token_dir` (0700),
-  `token_file` (0600), `agent_socket` presente, config, skill e drift de
-  versão/digest do catálogo.
+  `token_file` (0600), `agent_socket` presente, e config/skill/drift validados
+  separadamente para cada escopo instalado (`user` e `project`, com o escopo no
+  `detail`); instalação só de projeto não gera warning falso de usuário.
 - **Skill gerada localmente** (sem download remoto, D19), formato Agent Skills
   com progressive disclosure: `SKILL.md` (frontmatter `name`/`description`/
   `license`/`compatibility`/`metadata` com versão e digest), `references/tools.md`

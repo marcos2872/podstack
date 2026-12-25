@@ -54,11 +54,11 @@ Aliases legados top-level: `version`, `status`, `doctor`, `report`, `ps`,
 | `--for DUR` | Limite de streams `--follow` (default 10 s) |
 | `--idempotency-key KEY` | Injetado como `idempotencyKey` em mutações; habilita retry seguro |
 | `--retries N` | Retry com backoff curto para erros `retryable`; mutações sem chave não são reenviadas |
-| `--max-output BYTES` | Corta saída com aviso e `meta.truncated=true` |
+| `--max-output BYTES` | Garante stdout total (incluindo `\n`) ≤ BYTES quando possível; trunca com aviso e `meta.truncated=true`; caps menores que o envelope canônico emitem JSON mínimo (ou vazio se não couber JSON válido) |
 | `--fields a,b` | Projeta campos de objetos/`items` |
 | `--cursor`, `--limit`, `--filter` | Paginação/filtro (containers/images/volumes/networks/machines); `cursor` numérico vira `offset`; `--sort` não é aceito |
 | `--verbose`, `--trace` | Diagnóstico mínimo em stderr (nunca loga tokens/params) |
-| `--raw`, `--color never\|auto\|always`, `--lang pt-BR\|en-US` | Saída bruta opt-in, cor e idioma de mensagens humanas |
+| `--color never\|auto\|always`, `--lang pt-BR\|en-US` | Cor e idioma de mensagens humanas; `--raw` é rejeitado com erro de uso (redaction sempre ativa) |
 | `--preserve-exit-code` | Aceito por compatibilidade (exec humano já devolve o exit remoto) |
 
 Ambiente: `PODSTACK_SOCKET`, `PODSTACK_CONTROL_SOCKET`, `PODSTACK_OUTPUT`,
@@ -91,7 +91,11 @@ amostra/linha e um `result` final.
 
 `--format table|text` renderiza tabelas alinhadas/`chave: valor`/linhas;
 `--quiet` imprime um ID/nome por linha; `--fields` projeta `items` ou o objeto
-de `data`; `--max-output` trunca com aviso e `meta.truncated`. Toda saída de
+de `data`; `--max-output` trunca em bytes UTF-8 válidos com aviso e
+`meta.truncated`, e o stdout total (incluindo o `\n` final) respeita o cap:
+quando o envelope canônico não cabe, emite um envelope JSON mínimo que caiba
+(`{"ok":true,"truncated":true}` ou menor; caps extremos sem JSON válido não
+emitem stdout). Toda saída de
 sucesso e detalhes de erro passam por `redact_json`/`redact_str` (segredos,
 tokens, `Authorization`, PEM, userinfo de URL); `config`/`schema`/`catalog`
 preservam o campo estrutural `key`. Respostas de exec one-shot em JSON
