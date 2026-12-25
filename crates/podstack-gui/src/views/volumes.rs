@@ -544,7 +544,7 @@ mod tests {
 
     #[test]
     fn volume_usage_pluralizes() {
-        let _ = crate::i18n::set_locale("pt-BR");
+        crate::i18n::set_locale("pt-BR");
         assert_eq!(volume_usage(&[]), "—");
         assert_eq!(volume_usage(&["api".into()]), "1 container: api");
         assert_eq!(
