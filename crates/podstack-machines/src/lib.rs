@@ -1079,6 +1079,7 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
+    use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
     static ENV_LOCK: Mutex<()> = Mutex::new(());
@@ -1313,6 +1314,36 @@ while True:
         text.contains("fake-qemu") || text.contains("fake-virtiofsd")
     }
 
+    fn fake_pids_under_root(root: &Path) -> Vec<i32> {
+        let marker = root.to_string_lossy();
+        let Ok(entries) = fs::read_dir("/proc") else {
+            return Vec::new();
+        };
+        let mut pids = Vec::new();
+        for entry in entries.flatten() {
+            let Some(pid) = entry
+                .file_name()
+                .to_str()
+                .and_then(|s| s.parse::<i32>().ok())
+            else {
+                continue;
+            };
+            if pid <= 1 || pid == std::process::id() as i32 {
+                continue;
+            }
+            let Ok(cmdline) = fs::read(entry.path().join("cmdline")) else {
+                continue;
+            };
+            let text = String::from_utf8_lossy(&cmdline);
+            if text.contains(marker.as_ref())
+                && (text.contains("fake-qemu") || text.contains("fake-virtiofsd"))
+            {
+                pids.push(pid);
+            }
+        }
+        pids
+    }
+
     impl Drop for FakeSetup {
         fn drop(&mut self) {
             let mut pids: Vec<i32> = Vec::new();
@@ -1339,6 +1370,9 @@ while True:
                     }
                 }
             }
+            // Cobre processos fake sem pidfile sob data_dir (ex.: mounts em
+            // diretório externo ou pidfile removido antes do teardown).
+            pids.extend(fake_pids_under_root(self.root.path()));
             pids.sort_unstable();
             pids.dedup();
             pids.retain(|pid| fake_process_matches(*pid));
@@ -2173,6 +2207,51 @@ while True:
         fn ssh_config_path(&self) -> PathBuf {
             self.root.path().join("ssh_config")
         }
+    }
+
+    #[test]
+    fn fake_setup_drop_kills_fake_process_without_data_dir_pidfile() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut env = EnvGuard::new();
+        let fakes = setup_fakes(&mut env);
+        let script = fakes.root.path().join("bin/fake-qemu");
+        let pidfile = fakes.root.path().join("orphan.pid");
+        let console = fakes.root.path().join("orphan.log");
+        let mut child = Command::new(&script)
+            .arg("-name")
+            .arg("podstack:orphan")
+            .arg("-pidfile")
+            .arg(&pidfile)
+            .arg("-serial")
+            .arg(format!("file:{}", console.display()))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn fake-qemu");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !pidfile.exists() {
+            assert!(Instant::now() < deadline, "fake-qemu não escreveu pidfile");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let pid = child.id() as i32;
+        assert!(fake_process_matches(pid));
+        drop(fakes);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while fake_process_matches(pid) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // Drop pode ter colhido o filho; nunca deixamos o teste pendurado.
+        if fake_process_matches(pid) {
+            unsafe {
+                libc::kill(pid, libc::SIGKILL);
+            }
+        }
+        let _ = child.try_wait();
+        assert!(
+            !fake_process_matches(pid),
+            "FakeSetup::drop deixou fake-qemu sem pidfile no data_dir vivo"
+        );
     }
 
     #[test]
