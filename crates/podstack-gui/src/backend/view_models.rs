@@ -2923,7 +2923,7 @@ mod tests {
             .find(|s| s.key == "agent.approval.timeoutSeconds")
             .unwrap();
         assert_eq!(timeout.value, json!(180));
-        assert!(timeout.restart_required == false);
+        assert!(!timeout.restart_required);
         // Categorias ordenadas (Geral antes de Aparência/Engine/Agentes).
         let cats: Vec<_> = settings.iter().map(|s| s.category).collect();
         let mut sorted = cats.clone();

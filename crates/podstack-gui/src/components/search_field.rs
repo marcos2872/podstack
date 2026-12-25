@@ -3,6 +3,7 @@
 
 use crate::components::focus_ring_visible;
 use crate::components::{ClickHandler, MouseDownHandler};
+use crate::icons::{icon, Icon};
 use crate::theme::tokens::{self, radius, size};
 use crate::theme::Theme;
 use gpui::prelude::*;
@@ -55,9 +56,7 @@ pub fn search_field(
     row = row.child(
         div()
             .flex_none()
-            .text_color(p.text_muted)
-            .text_size(px(tokens::size::ICON))
-            .child("⌕"),
+            .child(icon(Icon::Search, tokens::size::ICON, p.text_muted)),
     );
     if is_empty {
         row = row.child(
@@ -101,7 +100,7 @@ pub fn search_field(
                     .focus_visible(focus_ring_visible(focus_ring))
                     .hover(move |s| s.bg(p.bg_hover))
                     .on_click(move |ev, window, cx| cb(ev, window, cx))
-                    .child("×"),
+                    .child(icon(Icon::X, 14.0, p.text_secondary)),
             );
         }
     } else {

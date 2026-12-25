@@ -3,6 +3,7 @@
 
 use crate::components::focus_ring_visible;
 use crate::components::ClickHandler;
+use crate::icons::{icon, Icon};
 use crate::theme::tokens::{self, MONO_FONT, UI_FONT};
 use crate::theme::Theme;
 use gpui::prelude::*;
@@ -63,7 +64,7 @@ pub fn key_value_copy_row(
     let mut value_row = key_value_row(theme, label, value, mono);
     if let Some(cb) = on_copy {
         let btn_id = (row_id.clone(), "copy");
-        let copy_glyph = if copied { "✓" } else { "⧉" };
+        let copy_glyph = if copied { Icon::Check } else { Icon::Copy };
         let copy_color = if copied {
             p.success_text
         } else {
@@ -89,7 +90,7 @@ pub fn key_value_copy_row(
             .hover(move |s| s.bg(hover))
             .focus_visible(focus_ring_visible(focus))
             .on_click(move |ev, window, cx| cb(ev, window, cx))
-            .child(copy_glyph);
+            .child(icon(copy_glyph, tokens::size::ICON, copy_color));
         value_row = value_row.child(btn);
     }
     value_row

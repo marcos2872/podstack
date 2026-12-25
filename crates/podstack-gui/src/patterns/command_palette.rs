@@ -5,20 +5,31 @@ use crate::app::AppModel;
 use crate::components::fade::bottom_fade;
 use crate::components::focus_ring_visible_inner;
 use crate::components::input::input_box;
+use crate::components::scroll::scroll_indicator;
+use crate::icons::{icon, Icon};
 use crate::theme::tokens::{self, radius, size, UI_FONT};
 use crate::theme::Theme;
 use gpui::prelude::*;
 use gpui::{div, px, AnyElement, Context, IntoElement, MouseButton, ScrollHandle, Window};
 use rust_i18n::t;
+use std::cell::Cell;
 
-/// Altura estimada do cabeçalho de grupo (pt 8 + pb 4 + linha 15).
-const PALETTE_GROUP_H: f32 = 28.0;
+/// Altura do cabeçalho de grupo (pt 8 + pb 4 + linha 15).
+const PALETTE_GROUP_H: f32 = 27.0;
 /// Padding inferior (`pb SM`) da lista.
 const PALETTE_LIST_PAD: f32 = tokens::space::SM;
 
 // Handle persistente para manter o item ativo visível e o indicador de rolagem.
 thread_local! {
     static PALETTE_SCROLL: ScrollHandle = ScrollHandle::new();
+    static PALETTE_ANCHOR: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
+/// Reseta rolagem/âncora ao abrir, fechar ou filtrar a paleta (o handle é
+/// persistente entre frames para manter o thumb sincronizado).
+pub fn reset_palette_scroll() {
+    PALETTE_SCROLL.with(|handle| handle.set_offset(gpui::point(px(0.0), px(0.0))));
+    PALETTE_ANCHOR.with(|anchor| anchor.set(None));
 }
 
 /// Estima se a lista da paleta excede a altura máxima visível (para exibir o fade).
@@ -111,6 +122,7 @@ impl AppModel {
                         .pb(px(tokens::space::XS))
                         .text_color(p.text_muted)
                         .text_size(px(tokens::LABEL.size))
+                        .line_height(px(tokens::LABEL.line))
                         .font_weight(tokens::LABEL.weight)
                         .font_family(UI_FONT)
                         .child(entry.group.to_string()),
@@ -164,9 +176,14 @@ impl AppModel {
                     ),
             );
         }
-        // Mantém o item ativo visível com o mínimo de rolagem necessária.
+        // Mantém o item ativo visível, mas só quando o ativo muda: rolagem por
+        // roda do mouse não deve ser puxada de volta ao topo a cada render.
         if let Some(index) = active_child {
-            scroll_handle.scroll_to_item(index);
+            let anchor_changed = PALETTE_ANCHOR.with(|anchor| anchor.get() != Some(index));
+            if anchor_changed {
+                scroll_handle.scroll_to_item(index);
+                PALETTE_ANCHOR.with(|anchor| anchor.set(Some(index)));
+            }
         }
         let has_overflow = palette_list_overflows(count, group_count, max_list_h);
         let list = div()
@@ -176,7 +193,15 @@ impl AppModel {
             .child(list)
             .when(has_overflow, |el| {
                 el.child(bottom_fade(theme, p.bg_overlay, 28.0))
-            });
+            })
+            .child(
+                scroll_indicator(theme, scroll_handle, p.bg_active, p.border_strong)
+                    .absolute()
+                    .top(px(4.0))
+                    .bottom(px(4.0))
+                    .right(px(2.0))
+                    .w(px(4.0)),
+            );
 
         let card = div()
             .id("palette-card")
@@ -192,6 +217,7 @@ impl AppModel {
             .shadow_2xl()
             .overflow_hidden()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .flex()
@@ -201,12 +227,11 @@ impl AppModel {
                     .px(px(tokens::space::LG))
                     .border_b_1()
                     .border_color(p.border_subtle)
-                    .child(
-                        div()
-                            .text_color(p.text_muted)
-                            .text_size(px(tokens::size::ICON))
-                            .child("⌕"),
-                    )
+                    .child(div().flex_none().child(icon(
+                        Icon::Search,
+                        tokens::size::ICON,
+                        p.text_muted,
+                    )))
                     .child(input.flex_1()),
             )
             .child(list)
@@ -249,6 +274,7 @@ impl AppModel {
             .items_center()
             .pt(px(80.0))
             .bg(theme.scrim())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {

@@ -4,6 +4,7 @@
 use crate::backend::view_models::FileEntryVm;
 use crate::components::tooltip::with_tooltip;
 use crate::format::{format_bytes, format_log_time};
+use crate::icons::{icon, Icon};
 use crate::theme::tokens::{self, radius, size, UI_FONT};
 use crate::theme::Theme;
 use gpui::prelude::*;
@@ -60,7 +61,15 @@ pub fn file_list(theme: &Theme, entries: &[FileEntryVm], filter: &str) -> AnyEle
         );
     } else {
         for (idx, entry) in visible.into_iter().enumerate() {
-            let glyph = if entry.is_dir { "▸" } else { "·" };
+            let marker: AnyElement = if entry.is_dir {
+                icon(Icon::ChevronRight, 14.0, p.accent_text).into_any_element()
+            } else {
+                div()
+                    .size(px(4.0))
+                    .rounded_full()
+                    .bg(p.text_muted)
+                    .into_any_element()
+            };
             let name_tooltip = entry.name.clone();
             let name_cell = with_tooltip(
                 div()
@@ -87,12 +96,10 @@ pub fn file_list(theme: &Theme, entries: &[FileEntryVm], filter: &str) -> AnyEle
                         div()
                             .flex_none()
                             .w(px(16.0))
-                            .text_color(if entry.is_dir {
-                                p.accent_text
-                            } else {
-                                p.text_muted
-                            })
-                            .child(glyph),
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(marker),
                     )
                     .child(name_cell)
                     .when_some(entry.size_bytes, |el, bytes| {

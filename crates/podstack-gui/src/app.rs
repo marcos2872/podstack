@@ -2541,6 +2541,7 @@ impl AppModel {
         self.palette_open = true;
         self.palette_query.clear();
         self.palette_index = 0;
+        crate::patterns::command_palette::reset_palette_scroll();
         self.focus_request = Some(FocusTarget::Palette);
         cx.notify();
     }
@@ -2549,6 +2550,7 @@ impl AppModel {
         self.palette_open = false;
         self.palette_query.clear();
         self.palette_index = 0;
+        crate::patterns::command_palette::reset_palette_scroll();
         self.focus_request = Some(self.restore_focus_target());
         cx.notify();
     }
@@ -2983,6 +2985,7 @@ impl AppModel {
         }
         if let TextKeyOutcome::Edited = handle_text_key(event, &mut self.palette_query, cx) {
             self.palette_index = 0;
+            crate::patterns::command_palette::reset_palette_scroll();
             cx.notify();
         }
     }
@@ -4378,6 +4381,7 @@ impl AppModel {
         }
         if key == "f1" {
             cx.stop_propagation();
+            crate::views::first_run::reset_shortcuts_scroll();
             self.show_shortcuts = true;
             cx.notify();
             return;
@@ -5126,7 +5130,7 @@ mod tests {
 
     #[test]
     fn confirm_phrases_follow_locale() {
-        let _ = crate::i18n::set_locale("pt-BR");
+        crate::i18n::set_locale("pt-BR");
         assert_eq!(
             confirm_phrase_for(&ConfirmAction::SetPolicyTrusted).as_deref(),
             Some("LIBERAR TUDO")
@@ -5176,7 +5180,7 @@ mod tests {
 
     #[test]
     fn palette_entries_are_route_contextual() {
-        let _ = crate::i18n::set_locale("pt-BR");
+        crate::i18n::set_locale("pt-BR");
         assert!(palette_shows_container_actions(&Route::Containers));
         assert!(!palette_shows_container_actions(&Route::Settings));
         assert!(!palette_shows_container_actions(&Route::Home));
@@ -5275,7 +5279,7 @@ mod tests {
 
     #[test]
     fn audit_export_json_redacts_secrets() {
-        let _ = crate::i18n::set_locale("pt-BR");
+        crate::i18n::set_locale("pt-BR");
         let event = AuditEventVm {
             id: "ev_1".into(),
             seq: 1,

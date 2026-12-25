@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Banner (§4.14): info/warning/danger/permissão no topo do conteúdo.
 
+use crate::icons::{icon, Icon};
 use crate::theme::tokens::{self, radius};
 use crate::theme::Theme;
 use gpui::prelude::*;
@@ -14,13 +15,13 @@ pub enum BannerKind {
     Permission,
 }
 
-pub fn banner_colors(theme: &Theme, kind: BannerKind) -> (Rgba, Rgba, Rgba, &'static str) {
+pub fn banner_colors(theme: &Theme, kind: BannerKind) -> (Rgba, Rgba, Rgba, Icon) {
     let p = theme.palette;
     match kind {
-        BannerKind::Info => (p.info_soft, p.info_text, p.info_fg, "i"),
-        BannerKind::Warning => (p.warning_soft, p.warning_text, p.warning_fg, "!"),
-        BannerKind::Danger => (p.danger_soft, p.danger_text, p.danger_fg, "!"),
-        BannerKind::Permission => (p.warning_soft, p.warning_text, p.warning_fg, "⚿"),
+        BannerKind::Info => (p.info_soft, p.info_text, p.info_fg, Icon::Info),
+        BannerKind::Warning => (p.warning_soft, p.warning_text, p.warning_fg, Icon::Alert),
+        BannerKind::Danger => (p.danger_soft, p.danger_text, p.danger_fg, Icon::Alert),
+        BannerKind::Permission => (p.warning_soft, p.warning_text, p.warning_fg, Icon::Lock),
     }
 }
 
@@ -45,14 +46,11 @@ pub fn banner(
         .border_1()
         .border_color(fg.opacity(0.35))
         .bg(soft)
-        .child(
-            div()
-                .flex_none()
-                .text_color(fg)
-                .text_size(px(tokens::size::ICON))
-                .font_weight(tokens::BODY_MEDIUM.weight)
-                .child(glyph),
-        )
+        .child(div().flex_none().pt(px(tokens::space::TWO_XS)).child(icon(
+            glyph,
+            tokens::size::ICON,
+            fg,
+        )))
         .child(
             div()
                 .flex()

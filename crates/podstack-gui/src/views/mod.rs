@@ -20,6 +20,7 @@ use crate::app::{engine_summary, AppModel, DaemonStatus, PanelFocus, Route};
 use crate::components::banner::{banner, BannerKind};
 use crate::components::button::{button, ButtonSize, ButtonVariant};
 use crate::components::toast::toast_card;
+use crate::icons::{icon_action_button, Icon};
 use crate::patterns::announcer::render_announcer;
 use crate::patterns::app_shell::{content_area, main_column, shell_root, status_bar};
 use crate::theme::tokens::{self, radius, size, UI_FONT};
@@ -31,6 +32,19 @@ use rust_i18n::t;
 /// Callback de foco de campo de busca compartilhado pelas telas.
 pub type SearchFocusHandler =
     std::rc::Rc<dyn Fn(&gpui::MouseDownEvent, &mut Window, &mut gpui::App)>;
+
+/// Corpo conciso do banner offline: sem repetir a mensagem longa do socket
+/// entre parênteses; quando há snapshot, informa a hora dos dados mostrados.
+pub fn offline_banner_body(last_time: Option<&str>) -> String {
+    match last_time {
+        Some(time) => t!(
+            "Mostrando dados de %{time}. Verifique o serviço local e tente novamente.",
+            time = time
+        )
+        .to_string(),
+        None => t!("Verifique o serviço local e tente novamente.").to_string(),
+    }
+}
 
 pub fn render_root(
     model: &mut AppModel,
@@ -214,30 +228,15 @@ impl AppModel {
 
     fn render_top_banners(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let mut items: Vec<AnyElement> = Vec::new();
-        if let DaemonStatus::Offline { message, .. } = self.daemon.clone() {
+        if let DaemonStatus::Offline { .. } = self.daemon.clone() {
             let when = self
                 .last_success
-                .map(|ts| ts.with_timezone(&chrono::Local).format("%H:%M").to_string())
-                .unwrap_or_else(|| "—".to_string());
-            let safe = crate::i18n::safe_message(&message);
+                .map(|ts| ts.with_timezone(&chrono::Local).format("%H:%M").to_string());
             let mut row = banner(
                 theme,
                 BannerKind::Warning,
                 t!("Daemon indisponível").to_string(),
-                if self.last_success.is_some() {
-                    t!(
-                        "Não foi possível falar com o daemon (%{msg}). Mostrando dados de %{time}.",
-                        msg = safe,
-                        time = when
-                    )
-                    .to_string()
-                } else {
-                    t!(
-                        "Não foi possível falar com o daemon (%{msg}). O app continua aberto, mas não pode listar nem alterar recursos.",
-                        msg = safe
-                    )
-                    .to_string()
-                },
+                offline_banner_body(when.as_deref()),
             );
             row = row.child(
                 button(
@@ -297,15 +296,15 @@ impl AppModel {
                 })),
             )
             .child(
-                button(
+                icon_action_button(
                     theme,
                     "banner-error-close",
-                    "×".to_string(),
+                    Icon::X,
+                    t!("Fechar").to_string(),
+                    28.0,
                     ButtonVariant::Ghost,
-                    ButtonSize::Sm,
                     false,
                 )
-                .aria_label(t!("Fechar").to_string())
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.last_error = None;
                     cx.notify();
@@ -620,5 +619,22 @@ impl AppModel {
             return div().into_any_element();
         };
         self.render_menu_overlay(theme, &menu, cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offline_banner_body_is_concise_and_single_copy() {
+        crate::i18n::set_locale("pt-BR");
+        let plain = offline_banner_body(None);
+        assert_eq!(plain, "Verifique o serviço local e tente novamente.");
+        assert!(!plain.contains("Não foi possível falar"));
+        let with_time = offline_banner_body(Some("12:34"));
+        assert!(with_time.contains("12:34"));
+        assert!(with_time.contains("Verifique o serviço local"));
+        assert!(with_time.matches("Verifique o serviço local").count() == 1);
     }
 }

@@ -2,6 +2,7 @@
 //! `Select` (§4.7): gatilho com chevron e painel de opções ancorado.
 
 use crate::components::focus_ring_visible;
+use crate::icons::{icon, Icon};
 use crate::theme::tokens::{self, radius, size};
 use crate::theme::Theme;
 use gpui::prelude::*;
@@ -65,13 +66,15 @@ pub fn select_trigger(
                 .hover(move |s| s.bg(p.bg_hover).border_color(p.border_strong))
         })
         .child(div().flex_1().truncate().child(text))
-        .child(
-            div()
-                .flex_none()
-                .text_color(p.text_muted)
-                .text_size(px(tokens::SMALL.size))
-                .child(if open { "⌃" } else { "⌄" }),
-        )
+        .child(div().flex_none().child(icon(
+            if open {
+                Icon::ChevronUp
+            } else {
+                Icon::ChevronDown
+            },
+            tokens::size::ICON_SM,
+            p.text_muted,
+        )))
 }
 
 /// Painel de menu para as opções do Select (largura mínima do campo).
@@ -137,11 +140,10 @@ pub fn select_option(
         })
         .child(div().flex_1().truncate().child(label))
         .when(selected, |el| {
-            el.child(
-                div()
-                    .text_color(p.accent_text)
-                    .text_size(px(tokens::SMALL.size))
-                    .child("✓"),
-            )
+            el.child(div().flex_none().child(icon(
+                Icon::Check,
+                tokens::size::ICON_SM,
+                p.accent_text,
+            )))
         })
 }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `Breadcrumb` de detalhe (§4.16): ← + pai / atual.
 
+use crate::icons::{icon, Icon};
 use crate::theme::tokens::{self, radius, size};
 use crate::theme::Theme;
 use gpui::prelude::*;
@@ -30,7 +31,12 @@ pub fn breadcrumb_back(
         .font_family(tokens::UI_FONT)
         .cursor_pointer()
         .hover(move |s| s.bg(hover))
-        .child(format!("← {label}"))
+        .child(icon(
+            Icon::ChevronLeft,
+            tokens::size::ICON_SM,
+            p.text_secondary,
+        ))
+        .child(label)
 }
 
 pub fn breadcrumb_current(theme: &Theme, label: impl Into<SharedString>) -> Div {

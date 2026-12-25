@@ -19,6 +19,9 @@ pub fn scrim(theme: &Theme) -> Div {
         .items_center()
         .justify_center()
         .bg(theme.scrim())
+        // Modal bloqueia rolagem do fundo; o corpo rolável (se houver) está
+        // mais acima na árvore e consome o evento antes do scrim.
+        .on_scroll(|_, _, cx| cx.stop_propagation())
 }
 
 /// Card de diálogo (largura 440/520/680/840; altura máx. 78vh).

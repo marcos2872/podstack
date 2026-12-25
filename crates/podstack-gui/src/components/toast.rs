@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Toast (§4.14): canto inferior direito, máx. 3 empilhados.
 
+use crate::icons::{icon, Icon};
 use crate::theme::tokens::{self, radius, size};
 use crate::theme::Theme;
 use gpui::prelude::*;
@@ -35,14 +36,7 @@ pub fn toast_card(theme: &Theme, kind: ToastKind) -> Div {
         .bg(p.bg_overlay)
         .shadow_lg()
         .text_color(p.text_primary)
-        .child(
-            div()
-                .flex_none()
-                .text_color(fg)
-                .text_size(px(tokens::size::ICON))
-                .font_weight(tokens::BODY_MEDIUM.weight)
-                .child(glyph),
-        )
+        .child(div().flex_none().child(icon(glyph, tokens::size::ICON, fg)))
 }
 
 /// Variante com id/role para o cartão de toast (leitores de tela).
@@ -63,13 +57,13 @@ pub fn toast_card_accessible(
         .aria_label(label.into())
 }
 
-fn toast_tone(theme: &Theme, kind: ToastKind) -> (gpui::Rgba, &'static str) {
+fn toast_tone(theme: &Theme, kind: ToastKind) -> (gpui::Rgba, Icon) {
     let p = theme.palette;
     match kind {
-        ToastKind::Info => (p.info_fg, "i"),
-        ToastKind::Success => (p.success_fg, "✓"),
-        ToastKind::Warning => (p.warning_fg, "!"),
-        ToastKind::Danger => (p.danger_fg, "!"),
+        ToastKind::Info => (p.info_fg, Icon::Info),
+        ToastKind::Success => (p.success_fg, Icon::Check),
+        ToastKind::Warning => (p.warning_fg, Icon::Alert),
+        ToastKind::Danger => (p.danger_fg, Icon::Alert),
     }
 }
 

@@ -231,7 +231,7 @@ mod tests {
             + COL_GAP * 4.0
             + tokens::space::LG * 2.0;
         assert!(fixed < 480.0, "colunas fixas somam {fixed} px");
-        assert!(COL_FORWARD_W >= 100.0, "host → guest cabe em uma linha");
-        assert!(COL_ACTION_W >= size::TARGET_MIN);
+        const { assert!(COL_FORWARD_W >= 100.0, "host → guest cabe em uma linha") };
+        const { assert!(COL_ACTION_W >= size::TARGET_MIN) };
     }
 }

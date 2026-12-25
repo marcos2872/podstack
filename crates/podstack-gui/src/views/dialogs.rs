@@ -1460,7 +1460,7 @@ mod tests {
 
     #[test]
     fn dialog_hints_do_not_repeat_placeholders() {
-        let _ = crate::i18n::set_locale("pt-BR");
+        crate::i18n::set_locale("pt-BR");
         let pairs = [
             (t!("Obrigatória (nome:tag)").to_string(), "nginx:1.27"),
             (t!("Opcional, RFC 1123").to_string(), "api"),

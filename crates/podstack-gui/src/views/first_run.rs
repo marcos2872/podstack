@@ -4,12 +4,23 @@
 use crate::app::{AppModel, DaemonStatus};
 use crate::components::button::{button, dialog_button, ButtonSize, ButtonVariant};
 use crate::components::dialog::{dialog_body, dialog_card, dialog_footer, dialog_header, scrim};
+use crate::components::fade::bottom_fade;
 use crate::components::key_value::key_value_row;
+use crate::components::scroll::scroll_indicator;
 use crate::theme::tokens::{self, size, UI_FONT};
 use crate::theme::Theme;
 use gpui::prelude::*;
-use gpui::{div, px, AnyElement, Context, IntoElement, MouseButton};
+use gpui::{div, px, AnyElement, Context, IntoElement, MouseButton, ScrollHandle};
 use rust_i18n::t;
+
+thread_local! {
+    static SHORTCUTS_SCROLL: ScrollHandle = ScrollHandle::new();
+}
+
+/// Reseta a rolagem da folha F1 ao abrir.
+pub fn reset_shortcuts_scroll() {
+    SHORTCUTS_SCROLL.with(|handle| handle.set_offset(gpui::point(px(0.0), px(0.0))));
+}
 
 impl AppModel {
     pub fn render_first_run(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -179,8 +190,9 @@ impl AppModel {
             ("F1", t!("Esta folha de atalhos").to_string()),
             ("Ctrl+Q", t!("Sair do app").to_string()),
         ];
-        // Corpo rolável real (footer fica fixo fora do scroll) e sem linhas
-        // cortadas atrás do rodapé.
+        // Corpo rolável real (footer fica fixo fora do scroll), com fade e
+        // thumb próprio (GPUI 0.3 não pinta scrollbar nativo).
+        let scroll_handle = SHORTCUTS_SCROLL.with(|handle| handle.clone());
         let mut body = div()
             .id("shortcuts-body")
             .flex()
@@ -190,7 +202,8 @@ impl AppModel {
             .min_h(px(0.0))
             .px(px(tokens::space::XXL))
             .py(px(tokens::space::XL))
-            .overflow_y_scroll();
+            .overflow_y_scroll()
+            .track_scroll(&scroll_handle);
         for (key, desc) in rows {
             body = body.child(
                 div()
@@ -220,6 +233,22 @@ impl AppModel {
                     ),
             );
         }
+        let body_wrap = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.0))
+            .child(body)
+            .child(bottom_fade(theme, p.bg_overlay, 20.0))
+            .child(
+                scroll_indicator(theme, scroll_handle, p.bg_active, p.border_strong)
+                    .absolute()
+                    .top(px(4.0))
+                    .bottom(px(4.0))
+                    .right(px(4.0))
+                    .w(px(4.0)),
+            );
         scrim(theme)
             .child(
                 dialog_card(theme, size::DIALOG_MD)
@@ -227,8 +256,9 @@ impl AppModel {
                     .role(gpui::Role::Dialog)
                     .aria_label(t!("Atalhos de teclado").to_string())
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
                     .child(dialog_header(theme, t!("Atalhos de teclado").to_string()))
-                    .child(body)
+                    .child(body_wrap)
                     .child(
                         dialog_footer(theme).child(
                             dialog_button(
