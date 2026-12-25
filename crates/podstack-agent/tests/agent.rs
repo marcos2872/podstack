@@ -661,3 +661,98 @@ fn uninstall_preserves_shared_token_while_other_scope_exists() {
         "token deveria ser removido ao remover o projeto"
     );
 }
+
+#[test]
+fn project_scope_status_and_doctor_do_not_report_false_user_warnings() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let env = TestEnv::new();
+    // Socket presente para que o doctor fique saudável (ok:true) sem daemon.
+    let socket = podstack_core::Paths::from_env().agent_socket;
+    fs::create_dir_all(socket.parent().unwrap()).unwrap();
+    fs::write(&socket, b"").unwrap();
+
+    let project = env.dir.path().join("projeto-scope");
+    fs::create_dir_all(&project).unwrap();
+    std::env::set_current_dir(&project).unwrap();
+
+    agent::install("claude-code", true, false).expect("install project");
+    let cfg = project.join(".mcp.json");
+    let skill = project.join(".claude/skills/podstack");
+    assert!(cfg.is_file() && skill.join("SKILL.md").is_file());
+
+    let report = agent::status_report();
+    let claude = report["clients"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["client"] == "claude-code")
+        .unwrap();
+    assert_eq!(claude["installed"], true);
+    assert_eq!(claude["scope"], "project");
+    assert_eq!(claude["configDrift"], false);
+    assert_eq!(claude["skillPresent"], true);
+    assert_eq!(claude["configPath"], cfg.to_string_lossy().to_string());
+    assert_eq!(claude["skillPath"], skill.to_string_lossy().to_string());
+    assert_eq!(claude["scopes"]["project"]["installed"], true);
+    assert_eq!(claude["scopes"]["project"]["configDrift"], false);
+    assert_eq!(claude["scopes"]["user"]["installed"], false);
+
+    let doctor = agent::doctor_report();
+    assert_eq!(doctor["ok"], true, "doctor={doctor}");
+    let checks = doctor["checks"].as_array().unwrap();
+    assert!(checks.iter().any(|c| c["name"] == "config"
+        && c["ok"] == true
+        && c["detail"]
+            .as_str()
+            .unwrap()
+            .contains(&cfg.to_string_lossy().to_string())));
+    assert!(checks.iter().any(|c| c["name"] == "skill"
+        && c["ok"] == true
+        && c["detail"]
+            .as_str()
+            .unwrap()
+            .contains(&skill.to_string_lossy().to_string())));
+    // Nenhum warning falso para os caminhos de usuário.
+    let home_cfg = env.home().join(".claude.json");
+    assert!(
+        !checks.iter().any(|c| c["ok"] == false
+            && c["detail"]
+                .as_str()
+                .unwrap_or("")
+                .contains(&home_cfg.to_string_lossy().to_string())),
+        "doctor apontou config de usuário: {checks:?}"
+    );
+
+    // Drift no escopo projeto é detectado no config do projeto, não no de usuário.
+    fs::write(&cfg, "{}\n").unwrap();
+    let report = agent::status_report();
+    let claude = report["clients"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["client"] == "claude-code")
+        .unwrap();
+    assert_eq!(claude["configDrift"], true);
+    assert_eq!(claude["scopes"]["project"]["configDrift"], true);
+    assert_eq!(claude["scopes"]["user"]["configDrift"], false);
+    let doctor = agent::doctor_report();
+    assert!(doctor["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c["name"] == "config" && c["ok"] == false));
+
+    // Usuário + projeto instalados saudáveis: doctor valida os dois escopos.
+    agent::install("claude-code", true, false).expect("reinstall project");
+    agent::install("claude-code", false, false).expect("install user");
+    let doctor = agent::doctor_report();
+    let checks = doctor["checks"].as_array().unwrap();
+    let project_checks = checks
+        .iter()
+        .filter(|c| c["detail"].as_str().unwrap_or("").contains("[projeto]"))
+        .count();
+    assert!(project_checks >= 2, "checks projeto: {checks:?}");
+    assert_eq!(doctor["ok"], true, "doctor={doctor}");
+
+    std::env::set_current_dir(env.saved_cwd.clone()).unwrap();
+}

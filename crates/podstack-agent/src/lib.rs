@@ -1004,30 +1004,74 @@ pub fn status_report() -> Value {
             .flatten()
             .map(|text| !text.trim().is_empty())
             .unwrap_or(false);
-        let install = manifest_for(&manifest, client, "user");
-        let installed = install.is_some() || token_present;
-        let skill_version = manifest_for(&manifest, client, "user")
-            .and_then(|item| item.get("skillVersion"))
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        let skill_outdated =
-            !skill_version.is_empty() && skill_version != env!("CARGO_PKG_VERSION");
-        let skill_dir = skill_target(spec, false);
-        let config_file = config_target(spec, false);
+        let user_manifest = manifest_for(&manifest, client, "user");
+        let project_manifest = manifest_for(&manifest, client, "project");
+        let user_config_ok = config_contains_entry(spec, false, &token_file);
+        let project_config_ok = config_contains_entry(spec, true, &token_file);
+        let project_installed = project_manifest.is_some() || project_config_ok;
+        // Instalação legada só com token continua contando para o escopo
+        // usuário, exceto quando o token compartilhado pertence a um projeto.
+        let legacy_user_token = token_present && !project_installed;
+        let user_installed = user_manifest.is_some() || user_config_ok || legacy_user_token;
+        let describe = |project: bool, installed: bool, install: Option<&Value>| -> Value {
+            let skill_dir = skill_target(spec, project);
+            let config_file = config_target(spec, project);
+            let skill_version = install
+                .and_then(|item| item.get("skillVersion"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let skill_outdated =
+                !skill_version.is_empty() && skill_version != env!("CARGO_PKG_VERSION");
+            json!({
+                "installed": installed,
+                "skillPath": skill_dir.to_string_lossy(),
+                "skillVersion": skill_version,
+                "skillOutdated": skill_outdated,
+                "skillPresent": skill_dir.join("SKILL.md").exists(),
+                "configPath": config_file.to_string_lossy(),
+                "configDrift": installed && !config_contains_entry(spec, project, &token_file),
+            })
+        };
+        let user_scope = describe(false, user_installed, user_manifest);
+        let project_scope = describe(true, project_installed, project_manifest);
+        let active_scope = if user_installed || !project_installed {
+            &user_scope
+        } else {
+            &project_scope
+        };
+        let installed = user_installed || project_installed;
+        let scope = if !installed {
+            Value::Null
+        } else if user_installed {
+            json!("user")
+        } else {
+            json!("project")
+        };
+        let skill_path = active_scope["skillPath"].clone();
+        let skill_version = active_scope["skillVersion"].clone();
+        let skill_outdated = active_scope["skillOutdated"].clone();
+        let skill_present = active_scope["skillPresent"].clone();
+        let config_path = active_scope["configPath"].clone();
+        let config_drift = active_scope["configDrift"].clone();
         clients.push(json!({
             "client": client,
             "display": spec.display,
+            "scope": scope,
             "installed": installed,
             "tokenPresent": token_present,
             "tokenPath": token_file.to_string_lossy(),
             "tokenMode": token_file_mode(&token_file),
-            "skillPath": skill_dir.to_string_lossy(),
+            "skillPath": skill_path,
             "skillVersion": skill_version,
             "skillOutdated": skill_outdated,
-            "skillPresent": skill_dir.join("SKILL.md").exists(),
-            "configPath": config_file.to_string_lossy(),
-            "configDrift": installed && !config_contains_entry(spec, false, &token_file),
+            "skillPresent": skill_present,
+            "configPath": config_path,
+            "configDrift": config_drift,
+            "scopes": {
+                "user": user_scope,
+                "project": project_scope,
+            },
             "currentVersion": env!("CARGO_PKG_VERSION"),
             "capabilitiesDigest": catalog_digest(),
         }));
@@ -1068,7 +1112,12 @@ pub fn status() -> Result<()> {
                 } else {
                     ""
                 };
-                println!("  {client}: instalado · {token}{drift}{outdated}");
+                let scope = if item["scope"].as_str() == Some("project") {
+                    " (projeto)"
+                } else {
+                    ""
+                };
+                println!("  {client}: instalado{scope} · {token}{drift}{outdated}");
             } else {
                 println!("  {client}: não instalado");
             }
@@ -1180,55 +1229,75 @@ pub fn doctor_report() -> Value {
     for client in CLIENTS {
         let Ok(spec) = spec_for(client) else { continue };
         let token_file = token_path(&paths, client);
-        let install = manifest_for(&manifest, client, "user");
-        if install.is_none() && !token_file.exists() {
-            continue;
-        }
-        let config_ok = config_contains_entry(spec, false, &token_file);
-        push(
-            "config",
-            config_ok,
-            if config_ok { "info" } else { "warn" },
-            format!(
-                "{}: {} (esperado entrada podstack com PODSTACK_AGENT_TOKEN_FILE)",
-                client,
-                config_target(spec, false).display()
-            ),
-        );
-        let skill_dir = skill_target(spec, false);
-        let skill_ok = skill_dir.join("SKILL.md").exists();
-        push(
-            "skill",
-            skill_ok,
-            if skill_ok { "info" } else { "warn" },
-            format!("{}: {}", client, skill_dir.display()),
-        );
-        let installed_version = install
-            .and_then(|item| item.get("skillVersion"))
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        if !installed_version.is_empty() && installed_version != env!("CARGO_PKG_VERSION") {
+        let project_manifest = manifest_for(&manifest, client, "project");
+        let project_installed =
+            project_manifest.is_some() || config_contains_entry(spec, true, &token_file);
+        for project in [false, true] {
+            let install = if project {
+                project_manifest
+            } else {
+                manifest_for(&manifest, client, "user")
+            };
+            let installed = if project {
+                project_installed
+            } else {
+                install.is_some()
+                    || config_contains_entry(spec, false, &token_file)
+                    || (token_file.exists() && !project_installed)
+            };
+            if !installed {
+                continue;
+            }
+            let scope_label = if project { "projeto" } else { "usuário" };
+            let config_ok = config_contains_entry(spec, project, &token_file);
             push(
-                "skill_drift",
-                false,
-                "warn",
+                "config",
+                config_ok,
+                if config_ok { "info" } else { "warn" },
                 format!(
-                    "{client}: skill instalada {installed_version}, app {} — rode `podstack agent install --client {client} --update`",
-                    env!("CARGO_PKG_VERSION")
+                    "{} [{}]: {} (esperado entrada podstack com PODSTACK_AGENT_TOKEN_FILE)",
+                    client,
+                    scope_label,
+                    config_target(spec, project).display()
                 ),
             );
-        }
-        let installed_digest = install
-            .and_then(|item| item.get("capabilitiesDigest"))
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        if !installed_digest.is_empty() && installed_digest != catalog_digest() {
+            let skill_dir = skill_target(spec, project);
+            let skill_ok = skill_dir.join("SKILL.md").exists();
             push(
-                "catalog_drift",
-                false,
-                "warn",
-                format!("{client}: digest do catálogo instalado difere do atual; rode --update"),
+                "skill",
+                skill_ok,
+                if skill_ok { "info" } else { "warn" },
+                format!("{} [{}]: {}", client, scope_label, skill_dir.display()),
             );
+            let installed_version = install
+                .and_then(|item| item.get("skillVersion"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if !installed_version.is_empty() && installed_version != env!("CARGO_PKG_VERSION") {
+                push(
+                    "skill_drift",
+                    false,
+                    "warn",
+                    format!(
+                        "{client} [{scope_label}]: skill instalada {installed_version}, app {} — rode `podstack agent install --client {client} --update`",
+                        env!("CARGO_PKG_VERSION")
+                    ),
+                );
+            }
+            let installed_digest = install
+                .and_then(|item| item.get("capabilitiesDigest"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if !installed_digest.is_empty() && installed_digest != catalog_digest() {
+                push(
+                    "catalog_drift",
+                    false,
+                    "warn",
+                    format!(
+                        "{client} [{scope_label}]: digest do catálogo instalado difere do atual; rode --update"
+                    ),
+                );
+            }
         }
     }
     json!({
