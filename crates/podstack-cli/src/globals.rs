@@ -84,7 +84,6 @@ pub struct Globals {
     pub trace: bool,
     pub color: String,
     pub lang: Lang,
-    pub raw: bool,
     pub preserve_exit_code: bool,
     pub trace_id: String,
 }
@@ -120,7 +119,6 @@ impl Globals {
                 .ok()
                 .and_then(|v| Lang::parse(&v))
                 .unwrap_or(Lang::PtBr),
-            raw: false,
             preserve_exit_code: false,
             trace_id: podstack_protocol::new_trace_id(),
         }
@@ -412,8 +410,14 @@ pub fn extract_globals(argv: Vec<String>) -> Result<(Globals, Vec<String>, bool)
             continue;
         }
         if arg == "--raw" {
-            globals.raw = true;
-            continue;
+            return Err(usage(
+                globals.lang,
+                t(
+                    globals.lang,
+                    "--raw não é suportado: a redaction é sempre aplicada (o modo bruto TTY+auditado não foi implementado)",
+                    "--raw is not supported: redaction is always applied (the audited TTY+raw mode is not implemented)",
+                ),
+            ));
         }
         if arg == "--preserve-exit-code" {
             globals.preserve_exit_code = true;

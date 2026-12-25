@@ -57,11 +57,7 @@ impl RpcSession {
             .and_then(Value::as_str)
             .map(str::to_owned)
         {
-            let client_label = std::env::var("PODSTACK_MCP_CLIENT")
-                .ok()
-                .map(|value| value.trim().to_string())
-                .filter(|value| !value.is_empty())
-                .unwrap_or_else(|| "podstack-cli".to_string());
+            let client_label = client_label();
             let outcome = client
                 .call_with_meta(
                     "agent.hello",
@@ -164,18 +160,29 @@ impl RpcSession {
     pub async fn hello(&mut self) -> Result<Value, CliFailure> {
         self.call(
             "system.hello",
-            json!({"client": "podstack-cli", "version": env!("CARGO_PKG_VERSION"), "api": API_VERSION}),
+            json!({"client": client_label(), "version": env!("CARGO_PKG_VERSION"), "api": API_VERSION}),
             false,
         )
         .await
     }
 }
 
+/// Rótulo do cliente (`--client` do MCP chega via `PODSTACK_MCP_CLIENT`).
+/// É apenas identidade de auditoria; autorização continua sendo o token.
+fn client_label() -> String {
+    std::env::var("PODSTACK_MCP_CLIENT")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty() && value.len() <= 128)
+        .unwrap_or_else(|| "podstack-cli".to_string())
+}
+
 fn build_meta(trace_id: &str) -> Value {
+    let label = client_label();
     let mut meta = json!({
-        "client": "podstack-cli",
+        "client": label,
         "clientInfo": {
-            "name": "podstack-cli",
+            "name": label,
             "version": env!("CARGO_PKG_VERSION"),
         },
         "traceId": trace_id,

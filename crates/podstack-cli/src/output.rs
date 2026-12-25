@@ -465,12 +465,41 @@ fn meta_value(trace_id: &str, duration_ms: u64, warnings: &[String], truncated: 
     })
 }
 
+fn truncate_bytes_on_char_boundary(text: &str, max_bytes: usize) -> &str {
+    if max_bytes >= text.len() {
+        return text;
+    }
+    let mut cut = max_bytes;
+    while cut > 0 && !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    &text[..cut]
+}
+
+/// Menor envelope JSON possível para caps extremos (menores que o envelope
+/// canônico). Mantém `ok:true`/`truncated:true` quando couber.
+fn minimal_truncated_envelope(max_bytes: usize, original_bytes: usize) -> Option<Value> {
+    let candidates = [
+        json!({"ok": true, "truncated": true, "originalBytes": original_bytes}),
+        json!({"ok": true, "truncated": true}),
+        json!({"truncated": true}),
+        json!({}),
+    ];
+    candidates.into_iter().find(|candidate| {
+        serde_json::to_string(candidate)
+            .map(|text| text.len() <= max_bytes)
+            .unwrap_or(false)
+    })
+}
+
 fn truncate_envelope(envelope: Value, max_output: usize, warnings: &mut Vec<String>) -> Value {
+    // O cap cobre o stdout total, incluindo o `\n` final da linha.
+    let max_bytes = max_output.saturating_sub(1);
     let serialized = match serde_json::to_string(&envelope) {
         Ok(text) => text,
         Err(_) => return envelope,
     };
-    if serialized.len() <= max_output {
+    if serialized.len() <= max_bytes {
         return envelope;
     }
     let original_data = envelope.get("data").cloned().unwrap_or(Value::Null);
@@ -479,10 +508,10 @@ fn truncate_envelope(envelope: Value, max_output: usize, warnings: &mut Vec<Stri
     warnings.push(format!(
         "saída truncada de {original_bytes} para {max_output} bytes"
     ));
-    // Calcula o preview máximo cabível no envelope.
-    let mut budget = max_output.saturating_sub(128);
+    // Calcula o preview máximo cabível no envelope (em bytes UTF-8, não chars).
+    let mut budget = max_bytes.saturating_sub(128);
     loop {
-        let preview: String = data_text.chars().take(budget).collect();
+        let preview = truncate_bytes_on_char_boundary(&data_text, budget).to_string();
         let data = json!({
             "truncated": true,
             "originalBytes": original_bytes,
@@ -499,12 +528,17 @@ fn truncate_envelope(envelope: Value, max_output: usize, warnings: &mut Vec<Stri
         let len = serde_json::to_string(&candidate)
             .map(|s| s.len())
             .unwrap_or(usize::MAX);
-        if len <= max_output || budget == 0 {
+        if len <= max_bytes {
             return candidate;
         }
-        let overflow = len - max_output;
-        budget = budget.saturating_sub(overflow.saturating_add(4));
+        if budget == 0 {
+            break;
+        }
+        let overflow = len.saturating_sub(max_bytes);
+        budget = budget.saturating_sub(overflow.max(4));
     }
+    // Cap menor que o envelope canônico: devolve JSON mínimo que caiba no cap.
+    minimal_truncated_envelope(max_bytes, original_bytes).unwrap_or(Value::Null)
 }
 
 fn meta_value_with_warnings(
@@ -565,7 +599,14 @@ pub fn emit_success(
                 None => envelope,
             };
             if let Ok(text) = serde_json::to_string(&envelope) {
-                io.write_stdout(&format!("{text}\n"));
+                let line = format!("{text}\n");
+                if globals
+                    .max_output
+                    .map(|max| line.len() <= max)
+                    .unwrap_or(true)
+                {
+                    io.write_stdout(&line);
+                }
             }
         }
         OutputFormat::Jsonl => {
@@ -607,9 +648,9 @@ pub fn emit_success(
                     "meta": meta_value(trace_id, duration_ms, warnings, truncated),
                 })
             };
+            let mut result_obj = build_result(seq, &warnings, truncated, data.clone());
             let mut result_line =
-                serde_json::to_string(&build_result(seq, &warnings, truncated, data.clone()))
-                    .unwrap_or_else(|_| "{}".into());
+                serde_json::to_string(&result_obj).unwrap_or_else(|_| "{}".into());
             if let Some(max) = globals.max_output {
                 let total_len = |events: &[String], result: &str| -> usize {
                     events.iter().map(|e| e.len() + 1).sum::<usize>() + result.len() + 1
@@ -617,23 +658,13 @@ pub fn emit_success(
                 while !event_lines.is_empty() && total_len(&event_lines, &result_line) > max {
                     event_lines.pop();
                     truncated = true;
+                    result_obj = build_result(seq, &warnings, truncated, data.clone());
+                    result_line =
+                        serde_json::to_string(&result_obj).unwrap_or_else(|_| "{}".into());
                 }
                 if total_len(&event_lines, &result_line) > max {
-                    // Trunca o envelope de resultado (sem seq/type) usando o mesmo helper.
-                    let mut env = build_result(seq, &warnings, true, data.clone());
-                    env.as_object_mut().map(|o| o.remove("seq"));
-                    let truncated_env = truncate_envelope(env, max, &mut warnings);
-                    let mut result_obj = truncated_env;
-                    if let Some(obj) = result_obj.as_object_mut() {
-                        obj.insert("type".into(), json!("result"));
-                        obj.insert("seq".into(), json!(seq));
-                        obj.insert("ts".into(), json!(ts));
-                        obj.insert("ok".into(), json!(true));
-                    }
+                    result_obj = truncate_envelope(result_obj, max, &mut warnings);
                     result_line = serde_json::to_string(&result_obj).unwrap_or_default();
-                } else if truncated {
-                    result_line = serde_json::to_string(&build_result(seq, &warnings, true, data))
-                        .unwrap_or_else(|_| "{}".into());
                 }
             }
             let mut output = String::new();
@@ -643,6 +674,14 @@ pub fn emit_success(
             }
             output.push_str(&result_line);
             output.push('\n');
+            if globals
+                .max_output
+                .map(|max| output.len() > max)
+                .unwrap_or(false)
+            {
+                // Cap extremo menor que qualquer JSON válido: não emite nada.
+                output.clear();
+            }
             io.write_stdout(&output);
         }
         OutputFormat::Quiet => {

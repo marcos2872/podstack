@@ -2780,3 +2780,114 @@ async fn machine_create_user_data_agent_mode_enforces_allowed_roots() {
     assert_eq!(code, 2, "stderr={} stdout={}", io.stderr, io.stdout);
     assert!(server.calls().iter().all(|c| c.method != "machines.create"));
 }
+
+#[tokio::test]
+async fn raw_is_rejected_and_max_output_fits_small_caps_and_utf8() {
+    let server = MockServer::start(|method, _params, _meta| match method {
+        "containers.list" => Ok(json!({
+            "items": [
+                {"id": "ç-1", "name": "coração-ção-ação-".repeat(80)},
+                {"id": "ç-2", "name": "ação-".repeat(120)}
+            ],
+            "total": 2
+        })),
+        _ => Ok(json!({})),
+    })
+    .await;
+
+    // --raw não é mais aceito silenciosamente como no-op.
+    server.clear();
+    let (code, io) = run_sock(&server, &["container", "ls", "--raw", "--json"], &[]).await;
+    assert_eq!(code, 2, "stdout={} stderr={}", io.stdout, io.stderr);
+    let env = io.stdout_json().expect("json error envelope");
+    assert_eq!(env["ok"], json!(false));
+    assert_eq!(env["error"]["code"], json!("PODSTACK_INVALID_PARAMS"));
+    assert!(env["error"]["message"].as_str().unwrap().contains("--raw"));
+    assert!(server.calls().is_empty(), "não deve chamar o daemon");
+    let (code, io) = run_sock(&server, &["--raw", "container", "ls"], &[]).await;
+    assert_eq!(code, 2);
+    assert!(io.stderr.contains("--raw"), "stderr={}", io.stderr);
+    assert!(io.stdout.is_empty());
+
+    // caps pequenos: stdout total (incluindo \n) <= cap e JSON válido/UTF-8.
+    for (raw_cap, cap) in [("50", 50usize), ("100", 100), ("1KiB", 1024)] {
+        let (code, io) = run_sock(
+            &server,
+            &["--json", "--max-output", raw_cap, "container", "ls"],
+            &[],
+        )
+        .await;
+        assert_eq!(code, 0, "cap={raw_cap} stderr={}", io.stderr);
+        assert!(
+            io.stdout.len() <= cap,
+            "cap={cap} len={} stdout={}",
+            io.stdout.len(),
+            io.stdout
+        );
+        let env: Value = serde_json::from_str(io.stdout.trim()).expect("JSON válido no cap");
+        assert_eq!(env["ok"], json!(true), "cap={raw_cap} env={env}");
+        let truncated = env["truncated"] == json!(true)
+            || env["meta"]["truncated"] == json!(true)
+            || env["data"]["truncated"] == json!(true);
+        assert!(truncated, "cap={raw_cap} sem truncamento: {env}");
+        assert!(io.stdout.is_char_boundary(io.stdout.len()));
+    }
+
+    // JSONL com cap pequeno também respeita o limite total.
+    for (raw_cap, cap) in [("50", 50usize), ("100", 100), ("1KiB", 1024)] {
+        let (code, io) = run_sock(
+            &server,
+            &["--jsonl", "--max-output", raw_cap, "container", "ls"],
+            &[],
+        )
+        .await;
+        assert_eq!(code, 0, "jsonl cap={raw_cap} stderr={}", io.stderr);
+        assert!(
+            io.stdout.len() <= cap,
+            "jsonl cap={cap} len={} stdout={}",
+            io.stdout.len(),
+            io.stdout
+        );
+        for line in io.stdout.lines().filter(|line| !line.trim().is_empty()) {
+            let _: Value = serde_json::from_str(line).expect("linha JSONL válida");
+        }
+    }
+}
+
+#[tokio::test]
+async fn mcp_client_label_reaches_agent_hello_meta_and_audit_identity() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let _env = ENV_LOCK.write().await;
+    let _saved = EnvGuard::capture(&[
+        "PODSTACK_AGENT_TOKEN_FILE",
+        "PODSTACK_AGENT_TOKEN",
+        "PODSTACK_MCP_CLIENT",
+    ]);
+    let dir = tempfile::tempdir().unwrap();
+    let token_path = dir.path().join("token");
+    let token = "tok-label-secret";
+    std::fs::write(&token_path, format!("{token}\n")).unwrap();
+    std::fs::set_permissions(&token_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::env::set_var("PODSTACK_AGENT_TOKEN_FILE", &token_path);
+    std::env::remove_var("PODSTACK_AGENT_TOKEN");
+    std::env::set_var("PODSTACK_MCP_CLIENT", "claude-code");
+
+    let server = MockServer::start(|method, _params, _meta| match method {
+        "agent.hello" => Ok(json!({"clientId": "claude-code", "policy": {}})),
+        "system.status" => Ok(json!({"state": "ok"})),
+        _ => Ok(json!({})),
+    })
+    .await;
+
+    let (code, io) = run_sock_unlocked(&server, &["system", "status", "--json"], &[]).await;
+    assert_eq!(code, 0, "stderr={} stdout={}", io.stderr, io.stdout);
+    let calls = server.calls();
+    assert!(calls.len() >= 2);
+    assert_eq!(calls[0].method, "agent.hello");
+    assert_eq!(calls[0].params["client"], json!("claude-code"));
+    assert_eq!(calls[0].meta["client"], json!("claude-code"));
+    assert_eq!(calls[0].meta["clientInfo"]["name"], json!("claude-code"));
+    assert_eq!(calls[1].meta["client"], json!("claude-code"));
+    assert_eq!(calls[1].meta["clientInfo"]["name"], json!("claude-code"));
+}
