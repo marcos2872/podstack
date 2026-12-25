@@ -292,6 +292,22 @@ caixa alta).
 
 ## Validação
 
+Backends gráficos: `gpui_platform` 0.3.0 tem `default = ["multithreaded"]` e
+só compila o platform Linux com `features = ["wayland", "x11"]` (que habilitam
+`gpui_platform_linux/wayland` e `/x11`). Sem essas features o processo sobe
+headless: fica vivo, sem janela e sem log. `crates/podstack-gui/Cargo.toml`
+declara as duas features; o build exige `wayland-client`, `wayland-protocols`,
+`xkbcommon` e headers XCB (`xcb`, `xcb-xkb`).
+
+Para rodar a GUI (o `make run` sobe o daemon e o binário `target/debug/podstack-gui`):
+
+```bash
+make run
+# ou, em sessão Wayland (niri/Sway etc.):
+target/debug/podstack-gui
+niri msg windows | grep -A2 PodStack   # App ID esperado: dev.podstack.PodStack
+```
+
 ```bash
 # A GUI é pesada; validar isoladamente com poucos jobs e debug mínimo:
 export CARGO_BUILD_JOBS=2 CARGO_PROFILE_DEV_DEBUG=0
