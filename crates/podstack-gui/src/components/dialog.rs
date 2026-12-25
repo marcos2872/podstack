@@ -4,7 +4,7 @@
 use crate::theme::tokens::{self, radius, size};
 use crate::theme::Theme;
 use gpui::prelude::*;
-use gpui::{div, px, Div, SharedString, Stateful};
+use gpui::{div, px, relative, Div, SharedString, Stateful};
 
 /// Scrim em tela cheia que centraliza o diálogo. Use como último filho do
 /// contêiner raiz `relative()`.
@@ -28,7 +28,9 @@ pub fn dialog_card(theme: &Theme, width: f32) -> Div {
         .flex()
         .flex_col()
         .w(px(width))
-        .max_h(px(620.0))
+        .max_w(relative(0.96))
+        .max_h(relative(0.78))
+        .min_h(px(0.0))
         .rounded(px(radius::LG))
         .border_1()
         .border_color(p.border_default)
@@ -51,7 +53,7 @@ pub fn dialog_header(theme: &Theme, title: impl Into<SharedString>) -> Div {
         .text_size(px(16.0))
         .font_weight(tokens::TITLE_CARD.weight)
         .font_family(tokens::UI_FONT)
-        .child(title.into())
+        .child(div().flex_1().min_w(px(0.0)).truncate().child(title.into()))
 }
 
 pub fn dialog_body(theme: &Theme) -> Stateful<Div> {
@@ -64,7 +66,9 @@ pub fn dialog_body(theme: &Theme) -> Stateful<Div> {
         .px(px(tokens::space::XXL))
         .py(px(tokens::space::XL))
         .flex_1()
+        .min_h(px(0.0))
         .overflow_y_scroll()
+        .scrollbar_width(px(4.0))
         .text_color(p.text_primary)
         .text_size(px(tokens::BODY.size))
         .font_family(tokens::UI_FONT)

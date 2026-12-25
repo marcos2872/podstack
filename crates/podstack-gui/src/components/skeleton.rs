@@ -4,7 +4,10 @@
 use crate::theme::tokens::{self, radius};
 use crate::theme::Theme;
 use gpui::prelude::*;
-use gpui::{div, px, Animation, AnimationExt as _, AnyElement, ElementId, IntoElement};
+use gpui::{
+    div, px, Animation, AnimationExt as _, AnyElement, ElementId, IntoElement, SharedString,
+};
+use rust_i18n::t;
 
 pub fn skeleton_bar(
     theme: &Theme,
@@ -46,19 +49,17 @@ pub fn skeleton_row(theme: &Theme, id: impl Into<ElementId>, widths: &[f32]) -> 
 
 /// Bloco de 6 linhas esqueleto.
 pub fn skeleton_table(theme: &Theme, id: &'static str, widths: &[f32]) -> AnyElement {
-    let mut col = div().flex().flex_col().w_full().aria_busy_placeholder();
+    // GPUI 0.3 não expõe `aria-busy`; o contêiner anuncia "Carregando…" como
+    // região de status (o no-op anterior silenciava leitores de tela).
+    let mut col = div()
+        .id(SharedString::from(format!("{id}-loading")))
+        .role(gpui::Role::Status)
+        .aria_label(t!("Carregando…").to_string())
+        .flex()
+        .flex_col()
+        .w_full();
     for idx in 0..6usize {
         col = col.child(skeleton_row(theme, (id, idx), widths));
     }
     col.into_any_element()
-}
-
-trait SkeletonA11y: Sized {
-    fn aria_busy_placeholder(self) -> Self;
-}
-
-impl SkeletonA11y for gpui::Div {
-    fn aria_busy_placeholder(self) -> Self {
-        self
-    }
 }

@@ -34,9 +34,11 @@ pub fn banner(
     let p = theme.palette;
     div()
         .flex()
-        .items_center()
+        .items_start()
         .gap(px(tokens::space::LG))
         .w_full()
+        .min_w(px(0.0))
+        .overflow_hidden()
         .px(px(tokens::space::LG))
         .py(px(tokens::space::SM))
         .rounded(px(radius::SM))
@@ -57,8 +59,11 @@ pub fn banner(
                 .flex_col()
                 .gap(px(tokens::space::TWO_XS))
                 .flex_1()
+                .min_w(px(0.0))
                 .child(
                     div()
+                        .min_w(px(0.0))
+                        .whitespace_normal()
                         .text_color(text)
                         .text_size(px(tokens::BODY.size))
                         .font_weight(tokens::BODY_MEDIUM.weight)
@@ -67,6 +72,8 @@ pub fn banner(
                 )
                 .child(
                     div()
+                        .min_w(px(0.0))
+                        .whitespace_normal()
                         .text_color(p.text_secondary)
                         .text_size(px(tokens::SMALL.size))
                         .font_family(tokens::UI_FONT)

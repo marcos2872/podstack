@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `SearchField` (§4.7): ícone, placeholder contextual, limpar e dica `Ctrl+F`.
 
+use crate::components::focus_ring_visible;
+use crate::components::{ClickHandler, MouseDownHandler};
 use crate::theme::tokens::{self, radius, size};
 use crate::theme::Theme;
 use gpui::prelude::*;
-use gpui::{div, px, App, ClickEvent, Div, ElementId, FocusHandle, SharedString, Stateful, Window};
+use gpui::{div, px, Div, ElementId, FocusHandle, SharedString, Stateful};
 use rust_i18n::t;
-use std::rc::Rc;
 
 pub fn search_field(
     theme: &Theme,
@@ -14,8 +15,8 @@ pub fn search_field(
     query: &str,
     placeholder: &str,
     focus: &FocusHandle,
-    on_clear: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
-    on_click_focus: Option<Rc<dyn Fn(&gpui::MouseDownEvent, &mut Window, &mut App)>>,
+    on_clear: Option<ClickHandler>,
+    on_click_focus: Option<MouseDownHandler>,
 ) -> Stateful<Div> {
     let p = theme.palette;
     let is_empty = query.is_empty();
@@ -32,19 +33,28 @@ pub fn search_field(
         .gap(px(tokens::space::MD))
         .h(px(theme.control_h().as_f32()))
         .w(px(size::SEARCH_WIDTH))
+        .min_w(px(180.0))
         .px(px(tokens::space::LG))
         .rounded(px(radius::SM))
         .border_1()
         .border_color(p.border_control)
         .bg(p.bg_raised)
-        .focus_visible(move |s| s.border_color(focus_ring));
+        .focus_visible(move |s| {
+            let s = focus_ring_visible(focus_ring)(s);
+            s.border_color(focus_ring)
+        });
     if let Some(cb) = on_click_focus {
         row = row.on_mouse_down(gpui::MouseButton::Left, move |ev, window, cx| {
             cb(ev, window, cx)
         });
     }
+    let border_strong = p.border_strong;
+    row = row
+        .cursor_text()
+        .hover(move |s| s.border_color(border_strong));
     row = row.child(
         div()
+            .flex_none()
             .text_color(p.text_muted)
             .text_size(px(tokens::size::ICON))
             .child("⌕"),
@@ -86,6 +96,9 @@ pub fn search_field(
                     .rounded(px(radius::XS))
                     .text_color(p.text_secondary)
                     .cursor_pointer()
+                    .focusable()
+                    .tab_stop(true)
+                    .focus_visible(focus_ring_visible(focus_ring))
                     .hover(move |s| s.bg(p.bg_hover))
                     .on_click(move |ev, window, cx| cb(ev, window, cx))
                     .child("×"),
@@ -94,6 +107,8 @@ pub fn search_field(
     } else {
         row = row.child(
             div()
+                .id("search-hint")
+                .flex_none()
                 .px(px(tokens::space::XS))
                 .py(px(tokens::space::TWO_XS))
                 .rounded(px(radius::XS))
@@ -103,6 +118,7 @@ pub fn search_field(
                 .text_color(p.text_muted)
                 .text_size(px(tokens::MONO_SM.size))
                 .font_family(tokens::MONO_FONT)
+                .in_focus(|s| s.opacity(0.0))
                 .child("Ctrl+F"),
         );
     }
@@ -111,5 +127,5 @@ pub fn search_field(
 
 /// Placeholder de busca contextual por seção.
 pub fn search_placeholder(section: &str) -> SharedString {
-    SharedString::from(format!("Buscar {section}…"))
+    SharedString::from(t!("Buscar %{section}…", section = section).to_string())
 }

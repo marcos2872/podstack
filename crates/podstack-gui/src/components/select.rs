@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `Select` (§4.7): gatilho com chevron e painel de opções ancorado.
 
+use crate::components::focus_ring_visible;
 use crate::theme::tokens::{self, radius, size};
 use crate::theme::Theme;
 use gpui::prelude::*;
@@ -53,9 +54,15 @@ pub fn select_trigger(
         .text_size(px(tokens::BODY.size))
         .line_height(px(tokens::BODY.line))
         .font_family(tokens::UI_FONT)
-        .focus_visible(move |s| s.border_color(focus_ring))
+        .focus_visible(move |s| {
+            let s = focus_ring_visible(focus_ring)(s);
+            s.border_color(focus_ring)
+        })
         .when(!disabled, |el| {
-            el.cursor_pointer().hover(move |s| s.bg(p.bg_hover))
+            el.cursor_pointer()
+                .focusable()
+                .tab_stop(true)
+                .hover(move |s| s.bg(p.bg_hover).border_color(p.border_strong))
         })
         .child(div().flex_1().truncate().child(text))
         .child(
@@ -96,6 +103,7 @@ pub fn select_option(
     let p = theme.palette;
     let label = label.into();
     let hover = p.bg_hover;
+    let focus = p.focus_ring;
     div()
         .id(id)
         .role(gpui::Role::MenuItem)
@@ -120,8 +128,12 @@ pub fn select_option(
         })
         .text_size(px(tokens::BODY.size))
         .font_family(tokens::UI_FONT)
+        .focus_visible(focus_ring_visible(focus))
         .when(!disabled, |el| {
-            el.cursor_pointer().hover(move |s| s.bg(hover))
+            el.cursor_pointer()
+                .focusable()
+                .tab_stop(true)
+                .when(!selected, move |el| el.hover(move |s| s.bg(hover)))
         })
         .child(div().flex_1().truncate().child(label))
         .when(selected, |el| {

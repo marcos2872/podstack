@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `KeyValue` (§4.9): grade label 96 px / valor, cópia com check temporário.
 
+use crate::components::focus_ring_visible;
+use crate::components::ClickHandler;
 use crate::theme::tokens::{self, MONO_FONT, UI_FONT};
 use crate::theme::Theme;
 use gpui::prelude::*;
-use gpui::{div, px, App, ClickEvent, Div, ElementId, SharedString, Window};
+use gpui::{div, px, Div, ElementId, SharedString};
 use rust_i18n::t;
-use std::rc::Rc;
 
 pub fn key_value_row(theme: &Theme, label: &str, value: &str, mono: bool) -> Div {
     let p = theme.palette;
@@ -15,7 +16,7 @@ pub fn key_value_row(theme: &Theme, label: &str, value: &str, mono: bool) -> Div
         .items_start()
         .gap(px(tokens::space::LG))
         .w_full()
-        .py(px(tokens::space::SM))
+        .py(px(tokens::space::XS))
         .child(
             div()
                 .flex_none()
@@ -42,6 +43,7 @@ pub fn key_value_row(theme: &Theme, label: &str, value: &str, mono: bool) -> Div
                     tokens::BODY.line
                 }))
                 .font_family(if mono { MONO_FONT } else { UI_FONT })
+                .whitespace_normal()
                 .child(value.to_string()),
         )
 }
@@ -54,7 +56,7 @@ pub fn key_value_copy_row(
     value: &str,
     mono: bool,
     copied: bool,
-    on_copy: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
+    on_copy: Option<ClickHandler>,
 ) -> Div {
     let p = theme.palette;
     let row_id = id.into();
@@ -62,8 +64,13 @@ pub fn key_value_copy_row(
     if let Some(cb) = on_copy {
         let btn_id = (row_id.clone(), "copy");
         let copy_glyph = if copied { "✓" } else { "⧉" };
-        let copy_color = if copied { p.success_fg } else { p.text_muted };
+        let copy_color = if copied {
+            p.success_text
+        } else {
+            p.text_secondary
+        };
         let hover = p.bg_hover;
+        let focus = p.focus_ring;
         let btn = div()
             .id(btn_id)
             .role(gpui::Role::Button)
@@ -75,9 +82,12 @@ pub fn key_value_copy_row(
             .size(px(tokens::size::TARGET_MIN))
             .rounded(px(tokens::radius::XS))
             .text_color(copy_color)
-            .text_size(px(tokens::SMALL.size))
+            .text_size(px(tokens::size::ICON))
             .cursor_pointer()
+            .focusable()
+            .tab_stop(true)
             .hover(move |s| s.bg(hover))
+            .focus_visible(focus_ring_visible(focus))
             .on_click(move |ev, window, cx| cb(ev, window, cx))
             .child(copy_glyph);
         value_row = value_row.child(btn);
@@ -91,8 +101,9 @@ pub fn key_value_wrap(theme: &Theme, label: &str, value: impl Into<SharedString>
     div()
         .flex()
         .flex_col()
-        .gap(px(tokens::space::XS))
+        .gap(px(tokens::space::TWO_XS))
         .w_full()
+        .py(px(tokens::space::XS))
         .child(
             div()
                 .text_color(p.text_muted)
@@ -109,4 +120,14 @@ pub fn key_value_wrap(theme: &Theme, label: &str, value: impl Into<SharedString>
                 .font_family(MONO_FONT)
                 .child(value.into()),
         )
+}
+
+/// Contêiner compacto para blocos KeyValue (gap 2 entre linhas; o chamador
+/// separa seções com 20 px).
+pub fn key_value_list() -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(tokens::space::TWO_XS))
+        .w_full()
 }
