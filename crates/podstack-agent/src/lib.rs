@@ -1230,7 +1230,9 @@ fn list_token_files(paths: &Paths) -> Vec<(String, PathBuf)> {
 }
 
 /// Diagnóstico de instalação (binário, paths, socket, permissões, token).
-pub fn doctor() -> Result<()> {
+/// Devolve `Ok(true)` quando o relatório está saudável; `Ok(false)` quando há
+/// falhas/avisos (o binário converte em exit code 1).
+pub fn doctor() -> Result<bool> {
     let report = doctor_report();
     println!(
         "podstack agent doctor: versão {}",
@@ -1254,7 +1256,7 @@ pub fn doctor() -> Result<()> {
             );
         }
     }
-    Ok(())
+    Ok(report["ok"].as_bool().unwrap_or(false))
 }
 
 /// Imprime o snippet de configuração MCP (stdio) para `client`.
