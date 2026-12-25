@@ -179,6 +179,7 @@ pub enum DaemonStatus {
         engine_mode: String,
         engine_socket: String,
         engine_reachable: bool,
+        engine_version: Option<String>,
     },
     Offline {
         message: String,
@@ -1212,6 +1213,7 @@ impl AppModel {
                 engine_mode,
                 engine_socket,
                 engine_reachable,
+                engine_version,
                 rootful,
                 agent_policy,
                 agent_running,
@@ -1222,6 +1224,7 @@ impl AppModel {
                     engine_mode,
                     engine_socket,
                     engine_reachable,
+                    engine_version,
                 };
                 self.policy.rootful = rootful;
                 self.policy.server_running = agent_running;
@@ -5094,7 +5097,7 @@ pub fn engine_summary(daemon: &DaemonStatus) -> (String, String) {
     match daemon {
         DaemonStatus::Online {
             engine_mode,
-            version,
+            engine_version,
             engine_reachable,
             ..
         } => {
@@ -5103,6 +5106,11 @@ pub fn engine_summary(daemon: &DaemonStatus) -> (String, String) {
             } else {
                 "rootless"
             };
+            let version = engine_version
+                .as_deref()
+                .map(str::trim)
+                .filter(|version| !version.is_empty())
+                .unwrap_or("—");
             let suffix = if *engine_reachable {
                 String::new()
             } else {
@@ -5270,6 +5278,45 @@ mod tests {
         assert!(!inspector_visible(true, false));
         assert!(!inspector_visible(false, true));
         assert!(inspector_visible(true, true));
+    }
+
+    #[test]
+    fn engine_summary_uses_engine_version_not_daemon_version() {
+        crate::i18n::set_locale("pt-BR");
+        let online = DaemonStatus::Online {
+            version: "0.1.8".into(),
+            engine_mode: "rootless".into(),
+            engine_socket: "/tmp/podman.sock".into(),
+            engine_reachable: true,
+            engine_version: Some("6.2.1".into()),
+        };
+        assert_eq!(
+            engine_summary(&online),
+            ("Podman 6.2.1 · rootless".to_string(), String::new())
+        );
+        let without_version = DaemonStatus::Online {
+            version: "0.1.8".into(),
+            engine_mode: "rootless".into(),
+            engine_socket: "/tmp/podman.sock".into(),
+            engine_reachable: false,
+            engine_version: None,
+        };
+        assert_eq!(
+            engine_summary(&without_version),
+            (
+                "Podman — · rootless".to_string(),
+                " · aguardando engine".to_string()
+            )
+        );
+        crate::i18n::set_locale("en-US");
+        assert_eq!(
+            engine_summary(&without_version),
+            (
+                "Podman — · rootless".to_string(),
+                " · waiting for engine".to_string()
+            )
+        );
+        crate::i18n::set_locale("pt-BR");
     }
 
     #[test]

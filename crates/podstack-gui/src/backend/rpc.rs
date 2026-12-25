@@ -490,6 +490,7 @@ pub enum BackendEvent {
         engine_mode: String,
         engine_socket: String,
         engine_reachable: bool,
+        engine_version: Option<String>,
         rootful: bool,
         agent_policy: String,
         agent_running: bool,
@@ -631,6 +632,16 @@ impl BackendHandle {
     }
 }
 
+/// Extrai `engine.version` de `system.status`, ignorando nulos/vazios.
+pub(crate) fn parse_engine_version(engine: &Value) -> Option<String> {
+    engine
+        .get("version")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|version| !version.is_empty())
+        .map(str::to_string)
+}
+
 async fn rpc_call(socket: &Path, method: &str, params: Value) -> Result<Value, RpcError> {
     let mut client = RpcClient::connect(socket).await?;
     client = client.with_timeout(Some(Duration::from_secs(20)));
@@ -722,6 +733,7 @@ async fn execute_command(
                 .get("reachable")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            let engine_version = parse_engine_version(&engine);
             let agent_policy = agent
                 .get("policy")
                 .and_then(Value::as_str)
@@ -742,6 +754,7 @@ async fn execute_command(
                 engine_mode: engine_mode.clone(),
                 engine_socket,
                 engine_reachable,
+                engine_version,
                 rootful: engine_mode == "rootful",
                 agent_policy,
                 agent_running,
@@ -1773,6 +1786,17 @@ pub fn launch_terminal(argv: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_engine_version_from_status() {
+        assert_eq!(
+            parse_engine_version(&json!({"version": "6.2.1"})).as_deref(),
+            Some("6.2.1")
+        );
+        assert_eq!(parse_engine_version(&json!({"version": " "})), None);
+        assert_eq!(parse_engine_version(&json!({"version": null})), None);
+        assert_eq!(parse_engine_version(&json!({})), None);
+    }
 
     #[test]
     fn terminal_selection_prefers_env_then_xdg_then_xterm() {

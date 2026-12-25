@@ -27,22 +27,29 @@ impl AppModel {
         let p = theme.palette;
         let (engine_label, engine_ok) = match &self.daemon {
             DaemonStatus::Online {
-                version,
                 engine_reachable,
+                engine_version,
                 ..
-            } => (
-                t!(
-                    "Daemon online · Podman %{version} · engine %{state}",
-                    version = version,
-                    state = if *engine_reachable {
-                        t!("acessível").to_string()
-                    } else {
-                        t!("aguardando").to_string()
-                    }
+            } => {
+                let version = engine_version
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|version| !version.is_empty())
+                    .unwrap_or("—");
+                (
+                    t!(
+                        "Daemon online · Podman %{version} · engine %{state}",
+                        version = version,
+                        state = if *engine_reachable {
+                            t!("acessível").to_string()
+                        } else {
+                            t!("aguardando").to_string()
+                        }
+                    )
+                    .to_string(),
+                    *engine_reachable,
                 )
-                .to_string(),
-                *engine_reachable,
-            ),
+            }
             DaemonStatus::Offline { message, .. } => (
                 t!("Daemon offline — %{msg}", msg = message).to_string(),
                 false,
