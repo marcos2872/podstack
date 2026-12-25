@@ -193,3 +193,53 @@ GUI compila sem warnings, smoke CLI/MCP/agent OK e **B6 resolvido** com fluxo au
 `agent.sock`, aprovação destrutiva negável e auditoria hash-chain/redigida verificada. Restam
 apenas validações fora do escopo hermético (runtime GUI, Podman/QEMU reais, RPM/DEB) e ajustes
 menores de paridade de CLI.
+
+## Validação do Makefile (commit `c557cb3`)
+
+> **Data:** 2026-12-25 · branch `feat/rust-gpui-port`, mudança só no `Makefile`; `Cargo.lock`
+> sem diff. Comandos sequenciais com os limites de hardware usuais (`CARGO_BUILD_JOBS=2`,
+> `CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_TARGET_DIR=.../target`, `timeout`).
+
+### Matriz por alvo
+
+| Alvo | Resultado | Evidência |
+|---|---|---|
+| `make help` | **PASS** | lista alvos/variáveis; sockets default derivados de `XDG_RUNTIME_DIR` |
+| `make build-core` | **PASS** | 0,33 s incremental; gera `target/debug/{podstackd,podstack}` |
+| `make build` | **PASS** | 1m14s; gerou `target/debug/podstack-gui` (61 MB; antes ausente) |
+| `make test` | **FAIL** | 13/14 em `podstack-cli`; falha por export global (ver abaixo) |
+| `make test-gui` | **PASS** | **37/37** em 0,01 s |
+| `make check` | **PASS** | fmt + check + clippy `-D warnings` sem warnings |
+| `make check-gui` | **PASS** | 0,47 s, sem warnings |
+| `make daemon` + `make cli` | **PASS** | sockets temp `0600`/dir `0700`; `system status --json` exit 0 `{ok:true,state:"ok"}`; `container list --json` erro JSON estruturado `PODSTACK_ENGINE_UNAVAILABLE` (binário exit 7, make exit 2) |
+| `make -n build` / `make -n run` | **PASS** | comandos coerentes; revisão lógica do trap/reuse |
+| `cargo test ...` direto | **PASS** | **83/83** no mesmo HEAD (confirma que a falha é só do ambiente exportado pelo Makefile) |
+
+### Problema encontrado (corrigir; dono: cli/foundation)
+
+`Makefile:25-27` exporta globalmente `PODSTACK_CONTROL_SOCKET`, `PODSTACK_AGENT_SOCKET` e
+`PODSTACK_SOCKET := $(CONTROL_SOCKET)`. Todo filho do make — inclusive `cargo test` — herda
+esses overrides, que têm precedência sobre o contexto do CLI (`context use`). Resultado em
+`make test`: `context_local_commands_and_socket_selection` falha em
+`crates/podstack-cli/tests/cli.rs:2125` (exit 7 em `container ls` em vez de 0; stderr vazio).
+Sugestão: remover o `export` global e aplicar só nos alvos que precisam (`daemon`, `cli`, `run`),
+via export target-specific do GNU make (`cli: export PODSTACK_SOCKET = ...`) ou prefixo `env`
+nas receitas; `test`/`check`/`build` devem herdar o ambiente limpo do usuário.
+
+### Riscos e observações menores
+
+- `run` registra `trap cleanup EXIT INT TERM`, mas o `kill` do PID do `make` não é
+  necessariamente propagado ao `podstackd` filho (e `daemon` usa `@exec`); o grupo precisa ser
+  encerrado (`setsid`/kill de grupo) — no smoke matei o grupo e removi o temporário.
+- `cli`/`run` interpolam `$(ARGS)` sem aspas (necessário para dividir flags; documentar que
+  glob/shell metachar não são protegidos).
+- `make daemon` não cria o diretório dos sockets; `run` cria via `mkdir -p`, e o daemon cria o
+  diretório no startup (funcionou com runtime temp existente).
+- `make cli` devolve exit 2 do make quando o binário retorna 7; o JSON de erro permanece íntegro.
+
+### Não executado
+
+- `make clean` (revisado: apenas `cargo clean`, respeita `CARGO_TARGET_DIR`; não executado para
+  não descartar o target aquecido).
+- `make run` real (abre janela; revisado via `make -n run` e leitura do trap/reuse; sem teste de
+  runtime GUI).
