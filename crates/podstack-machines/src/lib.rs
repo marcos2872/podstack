@@ -2736,6 +2736,69 @@ while True:
     }
 
     #[test]
+    fn persist_failure_and_restart_failure_after_resize_marks_index_error() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut env = EnvGuard::new();
+        let fakes = setup_fakes(&mut env);
+        seed_image(&fakes.data_dir);
+        let service = MachinesService::with_data_dir(fakes.data_dir.to_string_lossy());
+        let machine = create_machine(&service, "dev", false);
+        let id = machine["id"].as_str().unwrap().to_string();
+        let disk_before = machine["diskBytes"].as_i64().unwrap();
+        let dir = fakes.data_dir.join(&id);
+        let config_path = dir.join("config.json");
+        // persist falha ao gravar config.json (diretório).
+        fs::remove_file(&config_path).unwrap();
+        fs::create_dir_all(&config_path).unwrap();
+        // e o restart também falha (binário QEMU recusa iniciar).
+        let bad_qemu = fakes.root.path().join("bin").join("bad-qemu");
+        write_exec(&bad_qemu, "#!/bin/sh\nexit 1\n");
+        env.set("PODSTACK_QEMU_BIN", &bad_qemu.to_string_lossy());
+
+        let err = service
+            .dispatch(
+                "machines.update",
+                json!({"id": "dev", "diskBytes": disk_before + 1024 * 1024 * 1024}),
+            )
+            .unwrap_err();
+        assert!(
+            err.message.contains("não reiniciou") || err.message.contains("metadados"),
+            "erro inesperado: {err:?}"
+        );
+
+        // A VM não está mais rodando.
+        let pid_path = dir.join("qemu.pid");
+        assert!(
+            !pid_path.exists(),
+            "restart falhou mas o pidfile ainda existe"
+        );
+
+        // Índice e get devem refletir estado de erro, não o running antigo.
+        let after = service
+            .dispatch("machines.get", json!({"id": "dev"}))
+            .unwrap();
+        assert_eq!(after["state"], "error", "{after}");
+        assert!(!after["error"].as_str().unwrap_or("").is_empty());
+        assert_eq!(after["diskBytes"].as_i64(), Some(disk_before));
+        assert_ne!(after["state"], "running");
+        assert_ne!(after["state"], "starting");
+        assert_ne!(after["state"], "stopping");
+
+        let index: Value = serde_json::from_str(
+            &fs::read_to_string(fakes.data_dir.join("machines.json")).unwrap(),
+        )
+        .unwrap();
+        let entry = index["machines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == id)
+            .expect("machine no índice");
+        assert_eq!(entry["state"], "error", "índice stale: {entry}");
+        assert_ne!(entry["state"], "running");
+    }
+
+    #[test]
     fn ports_set_persist_failure_keeps_old_ports_and_surfaces_restart_error() {
         let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut env = EnvGuard::new();

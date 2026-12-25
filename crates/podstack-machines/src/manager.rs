@@ -809,16 +809,36 @@ impl Manager {
         Ok(())
     }
 
+    /// Persiste o estado tentando `persist`; se a gravação de metadados falhar
+    /// (ex.: config.json indisponível), tenta ainda atualizar o índice para
+    /// que `machines list/get` não fique com o estado antigo.
+    fn persist_state_best_effort(&self, meta: &mut MachineMeta) {
+        match self.store.persist(meta) {
+            Ok(saved) => *meta = saved,
+            Err(_) => {
+                let _ = self.store.commit_index(None, meta);
+            }
+        }
+    }
+
     /// Persiste/transiciona para `starting` e inicia a VM; em falha, grava
     /// `state:"error"` e a mensagem para não deixar a VM presa em `starting`.
     fn persist_and_start_restart(&self, meta: &mut MachineMeta) -> Result<(), RpcError> {
         meta.state = "starting".into();
         meta.error.clear();
-        *meta = self.store.persist(meta)?;
+        match self.store.persist(meta) {
+            Ok(saved) => *meta = saved,
+            Err(e) => {
+                meta.state = "error".into();
+                meta.error = err_text(&e);
+                self.persist_state_best_effort(meta);
+                return Err(e);
+            }
+        }
         if let Err(e) = self.start_vm(meta) {
             meta.state = "error".into();
             meta.error = err_text(&e);
-            let _ = self.store.persist(meta);
+            self.persist_state_best_effort(meta);
             return Err(e);
         }
         Ok(())
@@ -838,14 +858,30 @@ impl Manager {
         let dir = self.machine_dir(&meta.id)?;
         let probe = self.probe_spec(meta, &dir);
         if !qemu::is_running(&probe) {
-            let (code, vars) = qemu::resolve_firmware(&meta.arch, &dir)?;
-            let mount_specs = virtiofs::start_mounts(meta, &dir)?;
+            let (code, vars) = match qemu::resolve_firmware(&meta.arch, &dir) {
+                Ok(value) => value,
+                Err(e) => {
+                    meta.state = "error".into();
+                    meta.error = err_text(&e);
+                    self.persist_state_best_effort(meta);
+                    return Err(e);
+                }
+            };
+            let mount_specs = match virtiofs::start_mounts(meta, &dir) {
+                Ok(value) => value,
+                Err(e) => {
+                    meta.state = "error".into();
+                    meta.error = err_text(&e);
+                    self.persist_state_best_effort(meta);
+                    return Err(e);
+                }
+            };
             let spec = QemuSpec::from_meta(meta, &dir, code, vars, mount_specs);
             if let Err(e) = qemu::start(&spec) {
                 let _ = virtiofs::stop_machine_virtiofs(&dir);
                 meta.state = "error".into();
                 meta.error = err_text(&e);
-                let _ = self.store.persist(meta);
+                self.persist_state_best_effort(meta);
                 return Err(e);
             }
         }
@@ -854,7 +890,7 @@ impl Manager {
         if meta.last_boot_at.is_empty() {
             meta.last_boot_at = now_iso();
         }
-        let _ = self.store.persist(meta);
+        self.persist_state_best_effort(meta);
         Ok(())
     }
 
