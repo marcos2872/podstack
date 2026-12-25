@@ -13,8 +13,9 @@ use crate::components::key_value::{key_value_copy_row, key_value_row, key_value_
 use crate::components::skeleton::{skeleton_bar, skeleton_table};
 use crate::components::status::{status_badge, StatusTone};
 use crate::components::tabs::{tab, tab_bar};
+use crate::components::tooltip::with_tooltip;
 use crate::filter::{compose_projects, container_status_counts, filter_containers, ContainerSort};
-use crate::format::{format_bytes, format_percent, format_relative_age, short_id};
+use crate::format::{format_bytes, format_percent_localized, format_relative_age, short_id};
 use crate::patterns::listener_cb;
 use crate::patterns::log_view::{external_terminal_panel, log_body, log_toolbar};
 use crate::patterns::page_header::page_header;
@@ -46,8 +47,13 @@ impl AppModel {
         } else {
             tokens::size::SIDEBAR
         };
+        let drawer_open = compact && self.inspector_open && self.selected_container_id.is_some();
         let inspector_w = if compact {
-            0.0
+            if drawer_open {
+                tokens::size::INSPECTOR
+            } else {
+                0.0
+            }
         } else if viewport_w >= tokens::size::WIDE_BREAKPOINT {
             tokens::size::INSPECTOR_WIDE
         } else {
@@ -217,6 +223,7 @@ impl AppModel {
             );
             empty.into_any_element()
         } else {
+            let scroll = self.container_scroll.clone();
             let mut rows = div()
                 .id("containers-list")
                 .role(gpui::Role::ListBox)
@@ -225,7 +232,8 @@ impl AppModel {
                 .flex_col()
                 .flex_1()
                 .min_h(px(0.0))
-                .overflow_y_scroll();
+                .overflow_y_scroll()
+                .track_scroll(&scroll);
             for (idx, container) in visible.iter().enumerate() {
                 rows = rows.child(self.render_container_row(
                     theme,
@@ -269,7 +277,11 @@ impl AppModel {
     fn render_batch_bar(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let p = theme.palette;
         let count = self.container_sel.len();
-        let label = t!("%{count} selecionados", count = count);
+        let label = if count == 1 {
+            t!("1 selecionado").to_string()
+        } else {
+            t!("%{count} selecionados", count = count).to_string()
+        };
         let bar = batch_bar(theme)
             .child(div().font_weight(tokens::BODY_MEDIUM.weight).child(label))
             .child(
@@ -336,7 +348,7 @@ impl AppModel {
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.container_sel.clear();
-                    this.announce("Seleção limpa".to_string());
+                    this.announce(t!("Seleção limpa").to_string());
                     cx.notify();
                 })),
             );
@@ -431,8 +443,13 @@ impl AppModel {
                     ButtonSize::Sm,
                     false,
                 )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.open_toolbar_menu(MenuKind::ProjectFilter, cx);
+                .on_click(cx.listener(|this, ev: &gpui::ClickEvent, _, cx| {
+                    this.open_toolbar_menu_at(
+                        MenuKind::ProjectFilter,
+                        ev.position().x.as_f32(),
+                        ev.position().y.as_f32() + 4.0,
+                        cx,
+                    );
                 })),
             );
         }
@@ -452,8 +469,13 @@ impl AppModel {
                 ButtonSize::Sm,
                 false,
             )
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.open_toolbar_menu(MenuKind::ContainerSort, cx);
+            .on_click(cx.listener(|this, ev: &gpui::ClickEvent, _, cx| {
+                this.open_toolbar_menu_at(
+                    MenuKind::ContainerSort,
+                    ev.position().x.as_f32(),
+                    ev.position().y.as_f32() + 4.0,
+                    cx,
+                );
             })),
         );
         bar = bar.child(spacer());
@@ -491,7 +513,7 @@ impl AppModel {
             row = row.child(header_cell(theme, &t!("PORTAS"), false, 110.0, true));
         }
         row = row.child(header_cell(theme, &t!("IDADE"), false, 76.0, true));
-        row = row.child(div().w(px(90.0)).flex_none());
+        row = row.child(div().w(px(100.0)).flex_none());
         let _ = p;
         row.into_any_element()
     }
@@ -511,8 +533,11 @@ impl AppModel {
         let image = container.image.clone();
         let row_id = id.clone();
         let selected = self.container_sel.is_selected(&id);
-        let focused = self.container_sel.focused == Some(idx)
-            || self.selected_container_id.as_deref() == Some(id.as_str());
+        let focused = self.container_sel.focused == Some(idx);
+        let hovered = self.hovered_row.as_deref() == Some(id.as_str());
+        let show_actions = selected || focused || hovered;
+        let hover_id = id.clone();
+        let hover_id_leave = id.clone();
         let tone = container_tone(container.state);
         let pending_label = self
             .pending_container_actions
@@ -578,6 +603,17 @@ impl AppModel {
                 );
             }),
         );
+        row = row.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+            if *hovered {
+                if this.hovered_row.as_deref() != Some(hover_id.as_str()) {
+                    this.hovered_row = Some(hover_id.clone());
+                    cx.notify();
+                }
+            } else if this.hovered_row.as_deref() == Some(hover_id_leave.as_str()) {
+                this.hovered_row = None;
+                cx.notify();
+            }
+        }));
         row = row.child(if !self.container_sel.is_empty() || focused || selected {
             row_checkbox(theme, selected)
         } else {
@@ -631,96 +667,110 @@ impl AppModel {
         let mut actions = div()
             .flex()
             .items_center()
+            .justify_end()
             .gap(px(tokens::space::XS))
             .flex_none()
-            .w(px(90.0));
-        let running = container.state.is_active();
-        let id_act = id.clone();
-        let name_act = name.clone();
-        actions = actions.child(if running {
-            icon_button(
-                theme,
-                ("row-stop", idx),
-                "■",
-                t!("Parar").to_string(),
-                26.0,
-                ButtonVariant::Ghost,
-                false,
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                cx.stop_propagation();
-                this.container_action(
-                    id_act.clone(),
-                    name_act.clone(),
-                    ContainerActionKind::Stop,
-                    cx,
-                );
-            }))
-        } else {
-            icon_button(
-                theme,
-                ("row-start", idx),
-                "▶",
-                t!("Iniciar").to_string(),
-                26.0,
-                ButtonVariant::Ghost,
-                false,
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                cx.stop_propagation();
-                this.container_action(
-                    id_act.clone(),
-                    name_act.clone(),
-                    ContainerActionKind::Start,
-                    cx,
-                );
-            }))
-        });
-        let id_logs = id.clone();
-        actions = actions.child(
-            icon_button(
-                theme,
-                ("row-logs", idx),
-                "≡",
+            .w(px(100.0));
+        if show_actions {
+            let running = container.state.is_active();
+            let id_act = id.clone();
+            let name_act = name.clone();
+            actions = actions.child(with_tooltip(
+                if running {
+                    icon_button(
+                        theme,
+                        ("row-stop", idx),
+                        "■",
+                        t!("Parar").to_string(),
+                        26.0,
+                        ButtonVariant::Ghost,
+                        false,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.container_action(
+                            id_act.clone(),
+                            name_act.clone(),
+                            ContainerActionKind::Stop,
+                            cx,
+                        );
+                    }))
+                } else {
+                    icon_button(
+                        theme,
+                        ("row-start", idx),
+                        "▶",
+                        t!("Iniciar").to_string(),
+                        26.0,
+                        ButtonVariant::Ghost,
+                        false,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.container_action(
+                            id_act.clone(),
+                            name_act.clone(),
+                            ContainerActionKind::Start,
+                            cx,
+                        );
+                    }))
+                },
+                if running {
+                    t!("Parar").to_string()
+                } else {
+                    t!("Iniciar").to_string()
+                },
+            ));
+            let id_logs = id.clone();
+            actions = actions.child(with_tooltip(
+                icon_button(
+                    theme,
+                    ("row-logs", idx),
+                    "▤",
+                    t!("Logs").to_string(),
+                    26.0,
+                    ButtonVariant::Ghost,
+                    false,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    let index = this
+                        .visible_container_ids()
+                        .iter()
+                        .position(|candidate| candidate == &id_logs)
+                        .unwrap_or(0);
+                    this.select_container(&id_logs, index, false, false, cx);
+                    this.inspector_open = true;
+                    this.set_inspector_tab(InspectorTab::Logs, cx);
+                })),
                 t!("Logs").to_string(),
-                26.0,
-                ButtonVariant::Ghost,
-                false,
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                cx.stop_propagation();
-                let index = this
-                    .visible_container_ids()
-                    .iter()
-                    .position(|candidate| candidate == &id_logs)
-                    .unwrap_or(0);
-                this.select_container(&id_logs, index, false, false, cx);
-                this.inspector_open = true;
-                this.set_inspector_tab(InspectorTab::Logs, cx);
-            })),
-        );
-        let id_menu = id.clone();
-        actions = actions.child(
-            icon_button(
-                theme,
-                ("row-more", idx),
-                "⋯",
+            ));
+            let id_menu = id.clone();
+            actions = actions.child(with_tooltip(
+                icon_button(
+                    theme,
+                    ("row-more", idx),
+                    "⋯",
+                    t!("Mais ações").to_string(),
+                    26.0,
+                    ButtonVariant::Ghost,
+                    false,
+                )
+                .on_click(cx.listener(
+                    move |this, ev: &gpui::ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.open_context_menu(
+                            ContextMenuTarget::Container(id_menu.clone()),
+                            MenuKind::Context,
+                            ev.position().x.as_f32(),
+                            ev.position().y.as_f32() + 4.0,
+                            cx,
+                        );
+                    },
+                )),
                 t!("Mais ações").to_string(),
-                26.0,
-                ButtonVariant::Ghost,
-                false,
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                cx.stop_propagation();
-                this.open_context_menu(
-                    ContextMenuTarget::Container(id_menu.clone()),
-                    MenuKind::Context,
-                    640.0,
-                    280.0,
-                    cx,
-                );
-            })),
-        );
+            ));
+        }
         row = row.child(actions);
         row.into_any_element()
     }
@@ -839,6 +889,9 @@ impl AppModel {
         };
 
         let mut panel = crate::patterns::inspector::inspector_panel(theme, width, drawer);
+        if self.active_panel == crate::app::PanelFocus::Inspector {
+            panel = panel.border_l_2().border_color(p.focus_ring);
+        }
         panel = panel.child(header).child(tabs).child(body);
         panel.into_any_element()
     }
@@ -876,13 +929,17 @@ impl AppModel {
         if let Some(err) = &self.container_inspect_error {
             body = body.child(crate::patterns::inspector::inspector_error_banner(
                 theme,
-                &format!("{} — {}", crate::i18n::error_title_for(err), err.message),
+                &format!(
+                    "{} — {}",
+                    crate::i18n::error_title_for(err),
+                    crate::i18n::safe_message(&err.message)
+                ),
             ));
         }
         let inspect = self.container_inspect.clone();
         body = body.child(crate::patterns::inspector::inspector_section(
             theme,
-            &t!("Containers"),
+            &t!("Containers").to_uppercase(),
         ));
         body = body.child(key_value_row(theme, &t!("IMAGEM"), &container.image, true));
         body = body.child(key_value_copy_row(
@@ -931,12 +988,12 @@ impl AppModel {
             body = body.child(key_value_row(theme, &t!("COMANDO"), command, true));
         }
         if let Some(health) = &container.health {
-            body = body.child(key_value_row(theme, &t!("SAÚDE"), health, false));
-        }
-        if let Some(raw) = container.raw_status.as_str().strip_prefix("") {
-            if !raw.is_empty() {
-                body = body.child(key_value_row(theme, &t!("Status do engine"), raw, true));
-            }
+            body = body.child(key_value_row(
+                theme,
+                &t!("SAÚDE"),
+                &health_label(health),
+                false,
+            ));
         }
         if let Some(inspect) = inspect {
             if inspect.env.is_empty() && inspect.mounts.is_empty() && inspect.raw_pretty.is_empty()
@@ -1010,7 +1067,20 @@ impl AppModel {
     ) -> AnyElement {
         let p = theme.palette;
         let id = container.id.clone();
-        let mut bar = log_toolbar(theme);
+        let mut bar = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(tokens::space::SM))
+            .min_h(px(32.0))
+            .flex_none()
+            .px(px(tokens::space::MD))
+            .py(px(tokens::space::XS))
+            .border_b_1()
+            .border_color(p.border_subtle)
+            .bg(p.bg_surface)
+            .text_size(px(tokens::SMALL.size))
+            .font_family(UI_FONT);
         bar = bar.child(
             button(
                 theme,
@@ -1018,7 +1088,7 @@ impl AppModel {
                 if self.container_logs_follow {
                     t!("Seguir").to_string()
                 } else {
-                    t!("Pausado").to_string()
+                    t!("Retomar").to_string()
                 },
                 if self.container_logs_follow {
                     ButtonVariant::Secondary
@@ -1084,7 +1154,8 @@ impl AppModel {
             false,
             true,
         )
-        .w(px(160.0))
+        .w(px(110.0))
+        .min_w(px(80.0))
         .on_mouse_down(MouseButton::Left, {
             let focus = log_focus.clone();
             move |_, window, cx| window.focus(&focus, cx)
@@ -1131,7 +1202,7 @@ impl AppModel {
             icon_button(
                 theme,
                 "logs-clear",
-                "⌫",
+                "×",
                 t!("Limpar buffer local").to_string(),
                 28.0,
                 ButtonVariant::Ghost,
@@ -1139,7 +1210,7 @@ impl AppModel {
             )
             .on_click(cx.listener(|this, _, _, cx| {
                 this.container_logs.clear();
-                this.announce("Buffer de logs limpo".to_string());
+                this.announce(t!("Buffer de logs limpo").to_string());
                 cx.notify();
             })),
         );
@@ -1175,6 +1246,14 @@ impl AppModel {
         let p = theme.palette;
         let id = container.id.clone();
         let stats = self.container_stats.clone().unwrap_or_default();
+        let disk_total = stats.disk_read_bytes.saturating_add(stats.disk_write_bytes);
+        let disk_samples: Vec<f32> = if !stats.disk_samples.is_empty() {
+            stats.disk_samples.clone()
+        } else if disk_total > 0 {
+            vec![disk_total as f32]
+        } else {
+            vec![0.0]
+        };
         let mut body = div()
             .id("inspector-stats")
             .flex()
@@ -1224,7 +1303,7 @@ impl AppModel {
                 .child(stat_card(
                     theme,
                     t!("CPU").to_string(),
-                    format_percent(stats.cpu_percent),
+                    format_percent_localized(stats.cpu_percent, crate::i18n::is_pt_br()),
                     None,
                     None,
                     &stats.cpu_samples,
@@ -1237,12 +1316,15 @@ impl AppModel {
                     format_bytes(stats.mem_used_bytes, crate::i18n::is_pt_br()),
                     (stats.mem_limit_bytes > 0)
                         .then(|| format_bytes(stats.mem_limit_bytes, crate::i18n::is_pt_br())),
-                    Some(format_percent(stats.mem_percent())),
+                    Some(format_percent_localized(
+                        stats.mem_percent(),
+                        crate::i18n::is_pt_br(),
+                    )),
                     &stats.mem_samples,
                     p.accent_brand,
                     Some(100.0),
                 ))
-                .child(stat_card(
+                .child(div().col_span(2).child(stat_card(
                     theme,
                     t!("Rede").to_string(),
                     format!(
@@ -1257,30 +1339,29 @@ impl AppModel {
                     &stats.net_samples,
                     p.running,
                     None,
-                ))
-                .child(stat_card(
+                )))
+                .child(div().col_span(2).child(stat_card(
                     theme,
                     t!("Disco").to_string(),
                     format!(
-                        "R {}",
+                        "↓ {}",
                         format_bytes(stats.disk_read_bytes, crate::i18n::is_pt_br())
                     ),
                     Some(format!(
-                        "W {}",
+                        "↑ {}",
                         format_bytes(stats.disk_write_bytes, crate::i18n::is_pt_br())
                     )),
                     None,
-                    &[],
+                    &disk_samples,
                     p.warning_fg,
                     None,
-                )),
+                ))),
         );
         body = body.child(
             div()
                 .flex()
                 .items_center()
                 .gap(px(tokens::space::MD))
-                .child(skeleton_bar(theme, "stats-line", 120.0, 8.0))
                 .child(
                     button(
                         theme,
@@ -1316,12 +1397,11 @@ impl AppModel {
         let id_copy = id.clone();
         let panel = external_terminal_panel(
             theme,
-            &t!("Terminal externo").to_string(),
+            &t!("Terminal externo"),
             &command,
             &t!(
                 "O V1 abre o terminal do desktop (D5). O terminal embutido em GPUI fica para uma fase futura."
-            )
-            .to_string(),
+            ),
         );
         div()
             .flex()
@@ -1422,7 +1502,7 @@ impl AppModel {
         if let Some(err) = &self.container_files_error {
             body = body.child(crate::patterns::inspector::inspector_error_banner(
                 theme,
-                &err.message,
+                &crate::i18n::safe_message(&err.message),
             ));
         }
         if !self.container_files_loaded && self.inflight.contains(&ResourceKind::Files) {
@@ -1469,9 +1549,19 @@ impl AppModel {
             .container_inspect
             .as_ref()
             .map(|i| i.raw_pretty.clone())
-            .unwrap_or_else(|| String::new());
+            .unwrap_or_default();
         let body = if raw.is_empty() {
-            skeleton_table(theme, "json-skeleton", &[240.0])
+            if self.container_inspect_loading {
+                skeleton_table(theme, "json-skeleton", &[240.0])
+            } else {
+                div()
+                    .p(px(tokens::space::XL))
+                    .text_color(p.text_secondary)
+                    .text_size(px(tokens::SMALL.size))
+                    .font_family(UI_FONT)
+                    .child(t!("Sem dados de inspect para exibir.").to_string())
+                    .into_any_element()
+            }
         } else {
             div()
                 .id("inspector-json")
@@ -1479,7 +1569,9 @@ impl AppModel {
                 .flex_col()
                 .flex_1()
                 .min_h(px(0.0))
+                .min_w(px(0.0))
                 .overflow_y_scroll()
+                .overflow_x_scroll()
                 .p(px(tokens::space::LG))
                 .bg(theme.code_bg())
                 .text_color(p.text_primary)
@@ -1517,6 +1609,15 @@ impl AppModel {
             )
             .child(body)
             .into_any_element()
+    }
+}
+
+fn health_label(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "healthy" => t!("Saudável").to_string(),
+        "unhealthy" => t!("Não saudável").to_string(),
+        "starting" => t!("Iniciando").to_string(),
+        other => other.to_string(),
     }
 }
 

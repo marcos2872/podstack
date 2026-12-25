@@ -102,7 +102,7 @@ impl AppModel {
                 theme,
                 &t!("Servidor MCP local"),
                 &t!("Agentes autorizados usam o PodStack via MCP/stdio. Tudo é auditado e pode ser revogado."),
-                true,
+                false,
             )
             .child(
                 div()
@@ -165,7 +165,7 @@ impl AppModel {
                         button(
                             theme,
                             "copy-mcp-command",
-                            "⧉".to_string(),
+                            t!("Copiar").to_string(),
                             ButtonVariant::Ghost,
                             ButtonSize::Sm,
                             false,
@@ -235,6 +235,7 @@ impl AppModel {
                 )))
                 .role(gpui::Role::RadioButton)
                 .aria_selected(selected)
+                .aria_toggled(selected.into())
                 .aria_label(title.clone())
                 .flex()
                 .items_start()
@@ -254,7 +255,7 @@ impl AppModel {
                     p.bg_surface
                 })
                 .cursor_pointer()
-                .hover(move |s| s.bg(hover))
+                .when(!selected, |el| el.hover(move |s| s.bg(hover)))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.request_policy_change(mode, cx);
                 }))
@@ -319,6 +320,25 @@ impl AppModel {
             }
             col = col.child(card);
         }
+
+        // Aviso "aprovar não é sandbox" junto à política (acima do fold).
+        col = col.child(
+            div()
+                .px(px(tokens::space::LG))
+                .py(px(tokens::space::MD))
+                .rounded(px(radius::SM))
+                .border_1()
+                .border_color(p.warning_fg.opacity(0.35))
+                .bg(p.warning_soft)
+                .text_color(p.warning_text)
+                .text_size(px(tokens::SMALL.size))
+                .line_height(px(tokens::SMALL.line))
+                .font_family(UI_FONT)
+                .child(
+                    t!("Aprovar não é sandbox: um agente com shell/usuário pode chamar a CLI direto. Para isolar de verdade, rode o agente em container/usuário separado.")
+                        .to_string(),
+                ),
+        );
 
         // Switches de capabilities
         let exec_enabled = self.policy.exec_enabled;
@@ -569,6 +589,7 @@ impl AppModel {
                             )
                             .child(
                                 div()
+                                    .truncate()
                                     .text_color(p.text_muted)
                                     .text_size(px(tokens::SMALL.size))
                                     .font_family(UI_FONT)
@@ -595,25 +616,6 @@ impl AppModel {
             );
         }
         col = col.child(conn_section);
-
-        // Aviso: aprovação não é sandbox
-        col = col.child(
-            div()
-                .px(px(tokens::space::LG))
-                .py(px(tokens::space::MD))
-                .rounded(px(radius::SM))
-                .border_1()
-                .border_color(p.warning_fg.opacity(0.35))
-                .bg(p.warning_soft)
-                .text_color(p.warning_text)
-                .text_size(px(tokens::SMALL.size))
-                .line_height(px(tokens::SMALL.line))
-                .font_family(UI_FONT)
-                .child(
-                    t!("Aprovar não é sandbox: um agente com shell/usuário pode chamar a CLI direto. Para isolar de verdade, rode o agente em container/usuário separado.")
-                        .to_string(),
-                ),
-        );
 
         col.into_any_element()
     }
