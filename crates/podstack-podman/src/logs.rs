@@ -13,6 +13,9 @@ use std::time::{Duration, Instant};
 pub const MAX_MAX_LINES: usize = 10_000;
 pub const MAX_LINE_BYTES: usize = 64 * 1024;
 pub const MAX_FOLLOW_SECONDS: f64 = 10.0;
+/// Teto de bytes coletados por stream/resposta, deixando margem para o frame
+/// NDJSON de 8 MiB (overhead de JSON/escape e campos auxiliares).
+pub const MAX_COLLECTED_BYTES: usize = 4 * 1024 * 1024;
 
 /// Linha de log já demultiplexada.
 #[derive(Debug, Clone)]
@@ -61,6 +64,8 @@ struct LineSink {
     truncated: bool,
     max_lines: usize,
     max_chars: usize,
+    used_bytes: usize,
+    max_total_bytes: usize,
 }
 
 impl LineSink {
@@ -84,6 +89,13 @@ impl LineSink {
             self.truncated = true;
             return;
         }
+        let cost = content.len() + ts.as_ref().map(|v| v.len()).unwrap_or(0);
+        if self.used_bytes.saturating_add(cost) > self.max_total_bytes {
+            self.dropped += 1;
+            self.truncated = true;
+            return;
+        }
+        self.used_bytes += cost;
         self.lines.push(LogLine {
             stream,
             ts,
@@ -310,6 +322,8 @@ async fn read_log_stream(
         truncated: false,
         max_lines,
         max_chars: MAX_LINE_BYTES,
+        used_bytes: 0,
+        max_total_bytes: MAX_COLLECTED_BYTES,
     };
     let mut demux = Demux::new();
     let deadline = Instant::now() + Duration::from_secs_f64(window.max(0.0));
@@ -436,6 +450,7 @@ pub async fn collect_json_lines(
     let mut events = Vec::new();
     let mut dropped = 0u64;
     let mut truncated = false;
+    let mut used_bytes = 0usize;
     let mut stream_error: Option<String> = None;
     let mut buffer: Vec<u8> = Vec::new();
     let deadline = Instant::now() + timeout;
@@ -444,7 +459,8 @@ pub async fn collect_json_lines(
                             lines: &mut Vec<String>,
                             events: &mut Vec<Value>,
                             dropped: &mut u64,
-                            truncated: &mut bool| {
+                            truncated: &mut bool,
+                            used_bytes: &mut usize| {
         let text = String::from_utf8_lossy(raw);
         let text = text.trim().to_string();
         if text.is_empty() {
@@ -470,16 +486,39 @@ pub async fn collect_json_lines(
                 }
             }
         }
+        let line_cost = serde_json::to_vec(&text)
+            .map(|b| b.len())
+            .unwrap_or(text.len());
+        let event_cost = match &parsed {
+            Some(Value::Object(_)) => serde_json::to_vec(parsed.as_ref().unwrap())
+                .map(|b| b.len())
+                .unwrap_or(0),
+            _ => 0,
+        };
+        if used_bytes
+            .saturating_add(line_cost)
+            .saturating_add(event_cost)
+            > MAX_COLLECTED_BYTES
+        {
+            *dropped += 1;
+            *truncated = true;
+            return;
+        }
         if lines.len() >= max_lines {
             *dropped += 1;
             *truncated = true;
         } else {
             lines.push(text.clone());
         }
-        if let Some(Value::Object(_)) = parsed {
-            if events.len() < max_lines {
-                events.push(parsed.unwrap_or(Value::Null));
+        if let Some(parsed) = parsed {
+            if matches!(parsed, Value::Object(_)) && events.len() < max_lines {
+                *used_bytes = used_bytes.saturating_add(line_cost + event_cost);
+                events.push(parsed);
+            } else {
+                *used_bytes = used_bytes.saturating_add(line_cost);
             }
+        } else {
+            *used_bytes = used_bytes.saturating_add(line_cost);
         }
     };
 
@@ -508,6 +547,7 @@ pub async fn collect_json_lines(
                         &mut events,
                         &mut dropped,
                         &mut truncated,
+                        &mut used_bytes,
                     );
                 }
             }
@@ -527,6 +567,7 @@ pub async fn collect_json_lines(
             &mut events,
             &mut dropped,
             &mut truncated,
+            &mut used_bytes,
         );
     }
     Ok(CollectedJsonStream {
@@ -536,4 +577,47 @@ pub async fn collect_json_lines(
         truncated,
         stream_error,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sink(max_lines: usize, max_chars: usize, max_total_bytes: usize) -> LineSink {
+        LineSink {
+            lines: Vec::new(),
+            dropped: 0,
+            truncated: false,
+            max_lines,
+            max_chars,
+            used_bytes: 0,
+            max_total_bytes,
+        }
+    }
+
+    #[test]
+    fn line_sink_caps_total_bytes_and_keeps_valid_utf8() {
+        let mut s = sink(100, 1024, 64);
+        for i in 0..10 {
+            s.push("stdout", format!("linha-{i}-çãõ").as_bytes(), false);
+        }
+        assert!(s.truncated);
+        assert!(s.dropped > 0);
+        assert!(s.used_bytes <= 64);
+        assert!(s
+            .lines
+            .iter()
+            .all(|line| std::str::from_utf8(line.line.as_bytes()).is_ok()));
+        assert!(s.lines.iter().any(|line| line.line.contains("çãõ")));
+    }
+
+    #[test]
+    fn line_sink_truncates_oversized_line_on_char_boundary() {
+        let mut s = sink(10, 5, 4096);
+        s.push("stderr", "áááááá".as_bytes(), false);
+        assert!(s.truncated);
+        let line = &s.lines[0].line;
+        assert_eq!(line.chars().count(), 5);
+        assert!(std::str::from_utf8(line.as_bytes()).is_ok());
+    }
 }

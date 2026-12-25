@@ -4,9 +4,9 @@
 
 use crate::logs::collect_json_lines;
 use crate::util::{
-    enc, internal_error, invalid_params, json_int_any, json_str_any, labels_from_inspect,
-    param_bool, param_i64, param_str, require_id, require_str, timestamp_from_value,
-    value_to_string, HandlerResult,
+    apply_list_params, enc, internal_error, invalid_params, json_int_any, json_str_any,
+    labels_from_inspect, param_bool, param_i64, param_str, require_id, require_str,
+    timestamp_from_value, value_to_string, HandlerResult,
 };
 use crate::Inner;
 use reqwest::Method;
@@ -56,7 +56,7 @@ pub async fn list(inner: &Arc<Inner>, params: &Value) -> HandlerResult<Value> {
             "labels": labels_from_inspect(&image),
         }));
     }
-    let total = items.len();
+    let (items, total) = apply_list_params(items, params);
     Ok(json!({"items": items, "total": total}))
 }
 

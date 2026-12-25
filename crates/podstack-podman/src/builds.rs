@@ -362,6 +362,7 @@ pub async fn start(inner: &Arc<Inner>, params: &Value) -> HandlerResult<Value> {
     let mut events: Vec<Value> = Vec::new();
     let mut dropped = 0u64;
     let mut truncated = false;
+    let mut used_bytes = 0usize;
     let mut image_id = String::new();
     let mut steps: Vec<BuildStepRecord> = Vec::new();
 
@@ -417,6 +418,7 @@ pub async fn start(inner: &Arc<Inner>, params: &Value) -> HandlerResult<Value> {
                             &log_path,
                             max_lines,
                             &started_at,
+                            &mut used_bytes,
                         );
                     }
                 }
@@ -443,6 +445,7 @@ pub async fn start(inner: &Arc<Inner>, params: &Value) -> HandlerResult<Value> {
                 &log_path,
                 max_lines,
                 &started_at,
+                &mut used_bytes,
             );
         }
     }
@@ -535,6 +538,7 @@ fn process_build_line(
     log_path: &str,
     max_lines: usize,
     started_at: &str,
+    used_bytes: &mut usize,
 ) {
     let raw_text = String::from_utf8_lossy(raw);
     let trimmed = raw_text.trim();
@@ -595,6 +599,24 @@ fn process_build_line(
         *truncated = true;
         return;
     }
+    let line_cost = serde_json::to_vec(&line_text)
+        .map(|b| b.len())
+        .unwrap_or(line_text.len());
+    let event_cost = parsed
+        .as_ref()
+        .filter(|value| value.is_object() && events.len() < max_lines)
+        .map(|value| serde_json::to_vec(value).map(|b| b.len()).unwrap_or(0))
+        .unwrap_or(0);
+    if used_bytes
+        .saturating_add(line_cost)
+        .saturating_add(event_cost)
+        > crate::logs::MAX_COLLECTED_BYTES
+    {
+        *dropped += 1;
+        *truncated = true;
+        return;
+    }
+    *used_bytes = used_bytes.saturating_add(line_cost + event_cost);
     lines.push(line_text);
     if let Some(value) = parsed {
         if value.is_object() && events.len() < max_lines {

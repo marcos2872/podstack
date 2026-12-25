@@ -18,6 +18,9 @@ use std::time::UNIX_EPOCH;
 
 pub const MAX_BUILD_CONTEXT_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_SINGLE_ARCHIVE_READ: u64 = 512 * 1024 * 1024;
+/// Limites de importação de volume (`.tar.zst`) contra zip-bombs.
+pub const MAX_IMPORT_ENTRIES: usize = 100_000;
+pub const MAX_IMPORT_TOTAL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 pub fn io_error(context: &str, err: io::Error) -> podstack_protocol::RpcError {
     coded_error(
@@ -480,6 +483,15 @@ fn ensure_safe_volume_dirs(root: &Path, components: &[&str]) -> HandlerResult<Pa
 /// symlinks/hardlinks e symlinks já existentes no volume; arquivos são
 /// gravados em temporário irmão e publicados com rename atômico.
 pub fn import_tar_zstd_into(root: &Path, source: &Path) -> HandlerResult<()> {
+    import_tar_zstd_into_limits(root, source, MAX_IMPORT_ENTRIES, MAX_IMPORT_TOTAL_BYTES)
+}
+
+pub(crate) fn import_tar_zstd_into_limits(
+    root: &Path,
+    source: &Path,
+    max_entries: usize,
+    max_total_bytes: u64,
+) -> HandlerResult<()> {
     let root = fs::canonicalize(root)
         .map_err(|err| io_error("Não foi possível resolver o mountpoint do volume.", err))?;
     let file = File::open(source).map_err(|err| {
@@ -499,9 +511,18 @@ pub fn import_tar_zstd_into(root: &Path, source: &Path) -> HandlerResult<()> {
         .entries()
         .map_err(|err| archive_error("Falha ao abrir o arquivo do volume.", err))?;
     static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+    let mut entry_count = 0usize;
+    let mut total_bytes = 0u64;
     for entry in entries {
         let mut entry =
             entry.map_err(|err| archive_error("Falha ao ler o arquivo do volume.", err))?;
+        entry_count += 1;
+        if entry_count > max_entries {
+            return Err(invalid_params_detail(
+                "O arquivo excede o limite de entradas da importação de volume.",
+                max_entries.to_string(),
+            ));
+        }
         let raw_path = entry
             .path()
             .map_err(|err| archive_error("Falha ao ler o arquivo do volume.", err))?
@@ -578,18 +599,44 @@ pub fn import_tar_zstd_into(root: &Path, source: &Path) -> HandlerResult<()> {
                 ));
             }
         }
+        let declared_size = entry.size();
+        if total_bytes.saturating_add(declared_size) > max_total_bytes {
+            return Err(invalid_params_detail(
+                "O arquivo excede o limite de bytes descompactados da importação de volume.",
+                max_total_bytes.to_string(),
+            ));
+        }
         let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
         let tmp = parent.join(format!(".podstack-import-{}-{seq}.tmp", std::process::id()));
+        let remaining_budget = max_total_bytes.saturating_sub(total_bytes);
+        let mut written = 0u64;
         let write_result: HandlerResult<()> = (|| {
+            use std::io::Write;
             let mut output = fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .mode(0o600)
                 .open(&tmp)
                 .map_err(|err| io_error("Não foi possível escrever o arquivo no volume.", err))?;
-            io::copy(&mut entry, &mut output)
-                .map_err(|err| archive_error("Falha ao extrair o volume.", err))?;
-            use std::io::Write;
+            let mut buf = vec![0u8; 64 * 1024];
+            loop {
+                let n = entry
+                    .read(&mut buf)
+                    .map_err(|err| archive_error("Falha ao extrair o volume.", err))?;
+                if n == 0 {
+                    break;
+                }
+                if (n as u64) > remaining_budget.saturating_sub(written) {
+                    return Err(invalid_params_detail(
+                        "O arquivo excede o limite de bytes descompactados da importação de volume.",
+                        max_total_bytes.to_string(),
+                    ));
+                }
+                output.write_all(&buf[..n]).map_err(|err| {
+                    io_error("Não foi possível escrever o arquivo no volume.", err)
+                })?;
+                written += n as u64;
+            }
             output
                 .flush()
                 .map_err(|err| io_error("Não foi possível finalizar o arquivo no volume.", err))?;
@@ -602,6 +649,7 @@ pub fn import_tar_zstd_into(root: &Path, source: &Path) -> HandlerResult<()> {
             let _ = fs::remove_file(&tmp);
             return Err(err);
         }
+        total_bytes = total_bytes.saturating_add(written);
         if let Err(err) = fs::rename(&tmp, &target) {
             let _ = fs::remove_file(&tmp);
             return Err(io_error(
@@ -787,5 +835,52 @@ mod tests {
         let err = import_tar_zstd_into(&root, &archive).unwrap_err();
         assert_eq!(err.error_code(), "PODSTACK_INVALID_PARAMS");
         assert_eq!(fs::read(root.join("file")).unwrap(), b"file");
+    }
+
+    #[test]
+    fn import_enforces_entry_and_uncompressed_byte_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("volume");
+        fs::create_dir_all(&root).unwrap();
+        let entries_archive = dir.path().join("many.tar.zst");
+        fs::write(
+            &entries_archive,
+            tar_zstd(&[
+                ("a.txt", tar::EntryType::Regular, b"a"),
+                ("b.txt", tar::EntryType::Regular, b"b"),
+            ]),
+        )
+        .unwrap();
+        let err = import_tar_zstd_into_limits(&root, &entries_archive, 1, 1024).unwrap_err();
+        assert_eq!(err.error_code(), "PODSTACK_INVALID_PARAMS");
+        assert!(
+            err.message.contains("limite de entradas"),
+            "{}",
+            err.message
+        );
+        assert!(!root.join("b.txt").exists());
+
+        let big_archive = dir.path().join("big.tar.zst");
+        let payload = vec![b'x'; 4096];
+        fs::write(
+            &big_archive,
+            tar_zstd(&[("big.bin", tar::EntryType::Regular, &payload)]),
+        )
+        .unwrap();
+        let err = import_tar_zstd_into_limits(&root, &big_archive, 10, 1024).unwrap_err();
+        assert_eq!(err.error_code(), "PODSTACK_INVALID_PARAMS");
+        assert!(err.message.contains("limite de bytes"), "{}", err.message);
+        assert!(!root.join("big.bin").exists());
+        let leftovers: Vec<_> = fs::read_dir(&root)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .contains("podstack-import")
+            })
+            .collect();
+        assert!(leftovers.is_empty(), "temporário vazou: {leftovers:?}");
     }
 }

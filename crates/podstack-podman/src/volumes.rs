@@ -6,9 +6,9 @@ use crate::archive::{
     copy_dir_contents, export_dir_tar_zstd, import_tar_zstd_into, validate_mountpoint,
 };
 use crate::util::{
-    conflict, enc, has_traversal, internal_error, invalid_params, json_int_any, json_str_any,
-    labels_from_inspect, labels_from_params, param_bool, param_str, require_id, require_str,
-    timestamp_from_value, HandlerResult,
+    apply_list_params, conflict, enc, has_traversal, internal_error, invalid_params, json_int_any,
+    json_str_any, labels_from_inspect, labels_from_params, param_bool, param_str, require_id,
+    require_str, timestamp_from_value, HandlerResult,
 };
 use crate::Inner;
 use podstack_protocol::codes;
@@ -101,14 +101,14 @@ fn volume_json(volume: &Value, usage: Option<&HashMap<String, (i64, i64, i64)>>)
     })
 }
 
-pub async fn list(inner: &Arc<Inner>, _params: &Value) -> HandlerResult<Value> {
+pub async fn list(inner: &Arc<Inner>, params: &Value) -> HandlerResult<Value> {
     let raw = raw_volumes(inner).await?;
     let usage = usage_from_df(inner).await.ok();
     let items: Vec<Value> = raw
         .iter()
         .map(|volume| volume_json(volume, usage.as_ref()))
         .collect();
-    let total = items.len();
+    let (items, total) = apply_list_params(items, params);
     Ok(json!({"items": items, "total": total}))
 }
 

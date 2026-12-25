@@ -2,9 +2,9 @@
 //! Handlers de redes Libpod: list/create/remove/connect/disconnect.
 
 use crate::util::{
-    enc, internal_error, json_bool_any, json_str_any, labels_from_inspect, labels_from_params,
-    param_bool, param_str, require_id, require_str, string_list_from_value, timestamp_from_value,
-    value_to_string, HandlerResult,
+    apply_list_params, enc, internal_error, json_bool_any, json_str_any, labels_from_inspect,
+    labels_from_params, param_bool, param_str, require_id, require_str, string_list_from_value,
+    timestamp_from_value, value_to_string, HandlerResult,
 };
 use crate::Inner;
 use reqwest::Method;
@@ -12,7 +12,7 @@ use serde_json::{json, Map, Value};
 use std::sync::Arc;
 use std::time::Duration;
 
-pub async fn list(inner: &Arc<Inner>, _params: &Value) -> HandlerResult<Value> {
+pub async fn list(inner: &Arc<Inner>, params: &Value) -> HandlerResult<Value> {
     let value = inner.client.get_json("/networks/json", &[]).await?;
     let raw = match value {
         Value::Array(items) => items,
@@ -74,7 +74,7 @@ pub async fn list(inner: &Arc<Inner>, _params: &Value) -> HandlerResult<Value> {
             "labels": labels,
         }));
     }
-    let total = items.len();
+    let (items, total) = apply_list_params(items, params);
     Ok(json!({"items": items, "total": total}))
 }
 

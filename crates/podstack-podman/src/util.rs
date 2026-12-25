@@ -459,3 +459,60 @@ pub fn params_object(params: &Value) -> Value {
         params.clone()
     }
 }
+
+fn json_value_matches(value: &Value, needle: &str) -> bool {
+    match value {
+        Value::String(text) => text.to_lowercase().contains(needle),
+        Value::Number(number) => number.to_string().contains(needle),
+        Value::Array(items) => items.iter().any(|item| json_value_matches(item, needle)),
+        Value::Object(map) => map.values().any(|item| json_value_matches(item, needle)),
+        _ => false,
+    }
+}
+
+/// Aplica `filter` textual, `offset` e `limit` (0 = ilimitado, teto 1000)
+/// sobre itens JSON de listagens, devolvendo `(itens_da_página, total_filtrado)`.
+pub fn apply_list_params(mut items: Vec<Value>, params: &Value) -> (Vec<Value>, usize) {
+    let filter = param_str(params, &["filter"])
+        .unwrap_or_default()
+        .trim()
+        .to_lowercase();
+    if !filter.is_empty() {
+        items.retain(|item| json_value_matches(item, &filter));
+    }
+    let total = items.len();
+    let limit = param_i64(params, &["limit"]).unwrap_or(0).max(0) as usize;
+    let offset = param_i64(params, &["offset"]).unwrap_or(0).max(0) as usize;
+    let page = items
+        .into_iter()
+        .skip(offset)
+        .take(if limit == 0 {
+            usize::MAX
+        } else {
+            limit.min(1000)
+        })
+        .collect();
+    (page, total)
+}
+
+#[cfg(test)]
+mod list_param_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn apply_list_params_filters_paginates_and_returns_total() {
+        let items = vec![
+            json!({"id": "a", "name": "web"}),
+            json!({"id": "b", "name": "db"}),
+            json!({"id": "c", "name": "web-2"}),
+        ];
+        let (page, total) = apply_list_params(items.clone(), &json!({"filter": "WEB", "limit": 1}));
+        assert_eq!(total, 2);
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0]["id"], json!("a"));
+        let (page2, total2) = apply_list_params(items, &json!({"offset": 1, "limit": 1}));
+        assert_eq!(total2, 3);
+        assert_eq!(page2[0]["id"], json!("b"));
+    }
+}
