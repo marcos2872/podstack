@@ -13,8 +13,9 @@ use std::time::{Duration, Instant};
 pub const MAX_MAX_LINES: usize = 10_000;
 pub const MAX_LINE_BYTES: usize = 64 * 1024;
 pub const MAX_FOLLOW_SECONDS: f64 = 10.0;
-/// Teto de bytes coletados por stream/resposta, deixando margem para o frame
-/// NDJSON de 8 MiB (overhead de JSON/escape e campos auxiliares).
+/// Teto de bytes coletados por stream/resposta, contando o tamanho **já
+/// escapado para JSON** de cada linha (aspas/controle/UTF-8). Deixa margem
+/// para o frame NDJSON de 8 MiB (overhead de campos/objetos auxiliares).
 pub const MAX_COLLECTED_BYTES: usize = 4 * 1024 * 1024;
 /// Teto total de bytes lidos de um stream por chamada (inclui linhas
 /// descartadas), evitando CPU/IO ilimitados em produtores abusivos.
@@ -61,6 +62,13 @@ fn sanitize_line(raw: &[u8], max_chars: usize) -> (String, bool) {
     }
 }
 
+/// Bytes que a string ocupa serializada como JSON (inclui aspas/escapes).
+fn json_string_bytes(text: &str) -> usize {
+    serde_json::to_vec(text)
+        .map(|bytes| bytes.len())
+        .unwrap_or(text.len())
+}
+
 struct LineSink {
     lines: Vec<LogLine>,
     dropped: u64,
@@ -92,7 +100,10 @@ impl LineSink {
             self.truncated = true;
             return;
         }
-        let cost = content.len() + ts.as_ref().map(|v| v.len()).unwrap_or(0);
+        let cost = json_string_bytes(&content)
+            + ts.as_ref()
+                .map(|value| json_string_bytes(value))
+                .unwrap_or(0);
         if self.used_bytes.saturating_add(cost) > self.max_total_bytes {
             self.dropped += 1;
             self.truncated = true;
@@ -744,5 +755,47 @@ mod tests {
         assert!(s2.truncated);
         chunked.feed(&multipart_frame(1, b"\nlinha-valida\n"), &mut s2, false);
         assert!(s2.lines.iter().any(|line| line.line == "linha-valida"));
+    }
+    #[test]
+    fn log_byte_budget_counts_json_escapes_and_fits_frame() {
+        let mut s = sink(10_000, MAX_LINE_BYTES, MAX_COLLECTED_BYTES);
+        let quote_line = vec![b'"'; MAX_LINE_BYTES];
+        let control_line: Vec<u8> = vec![b'\x01'; MAX_LINE_BYTES];
+        let utf8_line = "çãõ-\\\"\u{0001}ção-".repeat(4_000);
+        for index in 0..64 {
+            let raw: &[u8] = match index % 3 {
+                0 => &quote_line,
+                1 => &control_line,
+                _ => utf8_line.as_bytes(),
+            };
+            s.push("stdout", raw, false);
+        }
+        assert!(s.truncated);
+        assert!(s.dropped > 0);
+        assert!(s.used_bytes <= MAX_COLLECTED_BYTES);
+        // Sem contar escaping, 4 MiB de aspas produziriam ~8 MiB só de linhas.
+        let raw_collected: usize = s.lines.iter().map(|line| line.line.len()).sum();
+        assert!(raw_collected < MAX_COLLECTED_BYTES);
+        let lines: Vec<Value> = s.lines.iter().map(LogLine::to_json).collect();
+        let response = json!({
+            "subscriptionId": "logs_1",
+            "id": "c1",
+            "lines": lines,
+            "events": [],
+            "dropped": s.dropped,
+            "truncated": s.truncated,
+            "follow": false,
+        });
+        let bytes = serde_json::to_vec(&response).expect("serializar resposta");
+        assert!(
+            bytes.len() <= podstack_protocol::MAX_FRAME_BYTES,
+            "resposta de logs estouraria o frame: {} > {}",
+            bytes.len(),
+            podstack_protocol::MAX_FRAME_BYTES
+        );
+        assert!(s
+            .lines
+            .iter()
+            .all(|line| std::str::from_utf8(line.line.as_bytes()).is_ok()));
     }
 }
