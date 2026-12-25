@@ -588,8 +588,8 @@ interface MachineStats {
 ```
 
 Sem canal de notificações no transporte atual, `machines.stats` é a coleta one-shot (o
-`machine stats` do CLI chama `machines.stats` mesmo com `--interval`); não há mais
-`machines.stats.subscribe`/`unsubscribe` nem thread de polling.
+`machine stats` do CLI chama `machines.stats` e rejeita `--interval` como flag
+desconhecida); não há mais `machines.stats.subscribe`/`unsubscribe` nem thread de polling.
 Erros: `PODSTACK_CONFLICT` (machine não está `running`), `PODSTACK_UNSUPPORTED` (cliente SSH
 ausente), `PODSTACK_TIMEOUT`, `PODSTACK_IO_ERROR` (SSH/chave/resposta inválida) e os erros
 de resolução da machine. `PODSTACK_SSH_BINARY` sobrescreve o binário do SSH em dev/teste.

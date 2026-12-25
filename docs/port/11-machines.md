@@ -69,7 +69,7 @@ estão implementados (não restam stubs `NOT_IMPLEMENTED`).
 | `machines.usb.list/attach/detach` | shapes do contrato | Enumera `PODSTACK_SYSFS_USB` ou `/sys/bus/usb/devices` (sem hubs); unicidade global; restart |
 | `machines.audio.set` | `Machine` | Persiste `audioEnabled` e reinicia se rodando (`-audiodev pipewire` etc.) |
 | `machines.stats` | `MachineStats` | SSH one-shot fixo (`/proc/stat`, `meminfo`, `net/dev`, `diskstats`, `df`), timeout 6 s, machine precisa `running` |
-| `machines.stats` | `MachineStats` | Coleta one-shot via SSH (sem thread de polling; `machine stats --interval` usa uma amostra) |
+| `machines.stats` | `MachineStats` | Coleta one-shot via SSH (sem thread de polling; `machine stats --interval` é rejeitado como flag desconhecida) |
 
 ### Jobs e polling
 

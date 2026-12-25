@@ -321,7 +321,7 @@ do CLI é 0/erro; em modo humano `--preserve-exit-code` (ou default compatível)
 | `machine ssh [id] [-- cmd...]` | `podstack machine ssh dev -- uname -a` | `machines.ssh` | R/T | **Não** para TTY; one-shot `machine run` pode ser tool |
 | `machine run <id> [--user] [--workdir] [--shell] -- <cmd...>` | `podstack machine run dev -- uname -a` | **novo** `machines.run` (ou `machines.exec`) | M | Sim (não-TTY, timeout, cap) |
 | `machine files ls\|download\|upload` (aliases `pull`/`push`) | `podstack machine files download dev /var/log/app.log -o app.log` | `machines.files.*` | R/M | Sim com allowlist |
-| `machine stats <id> [--once] [--interval]` | `podstack machine stats dev --once --json` | `machines.stats(.subscribe)` | R/S | Sim (once/bounded) |
+| `machine stats <id> [--once]` | `podstack machine stats dev --once --json` | `machines.stats` | R | Sim (one-shot; `--interval` rejeitado) |
 | `machine port ls\|add\|rm` | `podstack machine port add dev --host 8080 --guest 80 --lan` | `machines.ports.list/set` | M/P | Sim; `--lan` = Aprovação |
 | `machine serial\|usb\|audio\|snapshot` | `podstack machine snapshot create dev antes-upgrade`; `snapshot restore/rm` | `machines.serial.*/usb.*/audio.set/snapshots.*` | M/D | Sim; attach/restart e restore/rm = D/Aprovação |
 | `machine export\|import` | `podstack machine export dev ~/dev-backup.tar.zst --force --wait` | `machines.export/import` | M/D | Sim (paths allowlist; arquivo contém chave SSH) |

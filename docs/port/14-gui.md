@@ -89,6 +89,11 @@ aplicados no `AppModel` com `cx.notify()`.
   `agent.approvals.list`) roda em **todas** as rotas a cada ciclo (uma única
   vez, sem duplicar na tela Agentes) e ao reconectar/abrir, para abrir o
   diálogo/cartão de aprovação e atualizar badge/sidebar/status em qualquer tela.
+  `Home` também consulta `system.status` no poll. Ao perceber retorno do daemon
+  (`Containers` com status `Offline`), a UI não fica em `Unknown`: pede
+  `system.status` e revalida todas as listas/settings/agentes/auditoria
+  (`recovery_commands`), limpando listas/aprovações stale no estado offline;
+  o `System` Ack define `Online` com versão/política reais e limpa o erro.
 - **Métodos usados**: `system.status`, `containers.list|inspect|start|stop|
   restart|pause|unpause|remove|create|logs.subscribe|stats.subscribe|
   files.list`, `images.list|pull|remove|prune`, `volumes.list|create|remove|
@@ -188,7 +193,10 @@ aplicados no `AppModel` com `cx.notify()`.
   exec/arquivos/trustDestructive, clientes (Claude Code, Codex CLI, pi, Cursor,
   opencode) com copiar comando de instalação e copiar configuração MCP,
   conexões ativas com revogação, link de auditoria e aviso de que aprovação não
-  é sandbox. Chaves restantes de `agent.*` usam a linha genérica.
+  é sandbox. A troca de política não é otimista: o modo exibido só muda após o
+  ACK do daemon (`settings.set` → `SettingsLoad`/`AgentsLoad`); em erro a UI
+  mantém a política real e, só no ACK de `read-only`, nega/limpa pendências.
+  Chaves restantes de `agent.*` usam a linha genérica.
 - **Agentes (`/agents`)**: header com pill de status MCP, chip de política e
   Configurar; banner de acesso total persistente; faixa de aprovações
   pendentes (contagem/sumário/countdown + Revisar/Negar/Negar todas); abas
@@ -211,6 +219,9 @@ aplicados no `AppModel` com `cx.notify()`.
   Editar máquina e Editar configuração. `Enter` no campo chama `submit_dialog`;
   validação inline com erro no campo + banner "Verifique o formulário" e foco
   no primeiro campo inválido.
+  O campo Comando do formulário Novo container usa split shell-like puro
+  (`shell_split`: aspas simples/duplas e escapes, sem invocar shell); aspas ou
+  escape sem fechamento viram erro inline no campo (`CommandInvalid`).
 - Confirmação destrutiva: título com verbo+objeto, corpo com consequência,
   Cancelar à esquerda (foco inicial), botão destrutivo `danger.fill` com
   verbo+contagem; frase apenas para `LIBERAR TUDO`/`remover tudo`.

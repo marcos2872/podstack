@@ -178,7 +178,7 @@ Sem Podman/QEMU reais.
   `system.df`, `system.doctor`, `system.report`, `system.logs`, `system.stats`,
   `system.disk`, `system.emulation`, `system.engineStart` e `builds.prune` têm
   handlers no daemon (`system.logs` lê `<state>/logs`; `machine stats` usa
-  `machines.stats` one-shot).
+  `machines.stats` one-shot e rejeita `--interval`).
 - `machine exec` aceita `--stdin` (lê o stdin do processo) ou `--stdin-text T` (texto
   direto no argv, usado pelo MCP) — ambos one-shot não-TTY; `machine port set` aceita
   `--port H:G[/proto][@lan]` repetível e `--label L` na mesma ordem; `compose up` aceita
