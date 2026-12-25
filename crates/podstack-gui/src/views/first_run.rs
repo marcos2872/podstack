@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Primeiro uso mínimo (§2.1, §5) e folha de atalhos (`F1`).
 
-use crate::app::{AppModel, DaemonStatus, FocusTarget};
+use crate::app::{AppModel, DaemonStatus};
 use crate::components::button::{button, dialog_button, ButtonSize, ButtonVariant};
 use crate::components::dialog::{dialog_body, dialog_card, dialog_footer, dialog_header, scrim};
 use crate::components::key_value::key_value_row;
@@ -95,9 +95,7 @@ impl AppModel {
             false,
         )
         .on_click(cx.listener(|this, _, _, cx| {
-            this.show_first_run = false;
-            this.focus_request = Some(FocusTarget::Root);
-            cx.notify();
+            this.dismiss_first_run(cx);
         }));
         let retry = button(
             theme,
@@ -145,6 +143,23 @@ impl AppModel {
             ("F6 / Shift+F6", t!("Próximo/anterior painel").to_string()),
             ("Ctrl+Shift+D", t!("Alternar densidade").to_string()),
             ("Ctrl+N", t!("Novo recurso do contexto").to_string()),
+            (
+                "↑ ↓ Home End PgUp PgDn",
+                t!("Mover foco na lista (sem alterar seleção)").to_string(),
+            ),
+            ("Space", t!("Alternar seleção da linha focada").to_string()),
+            (
+                "Shift+setas",
+                t!("Estender seleção a partir do foco").to_string(),
+            ),
+            (
+                "Ctrl+A",
+                t!("Selecionar todos os itens visíveis").to_string(),
+            ),
+            (
+                "Enter",
+                t!("Abrir inspetor/detalhe da linha focada").to_string(),
+            ),
             ("Ctrl+Enter", t!("Ação primária na linha").to_string()),
             ("Ctrl+Shift+L", t!("Abrir aba Logs").to_string()),
             ("Ctrl+Shift+T", t!("Abrir aba Terminal").to_string()),
@@ -161,7 +176,18 @@ impl AppModel {
             ("F1", t!("Esta folha de atalhos").to_string()),
             ("Ctrl+Q", t!("Sair do app").to_string()),
         ];
-        let mut body = dialog_body(theme);
+        // Corpo rolável real (footer fica fixo fora do scroll) e sem linhas
+        // cortadas atrás do rodapé.
+        let mut body = div()
+            .id("shortcuts-body")
+            .flex()
+            .flex_col()
+            .gap(px(tokens::space::SM))
+            .flex_1()
+            .min_h(px(0.0))
+            .px(px(tokens::space::XXL))
+            .py(px(tokens::space::XL))
+            .overflow_y_scroll();
         for (key, desc) in rows {
             body = body.child(
                 div()
@@ -211,7 +237,7 @@ impl AppModel {
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.show_shortcuts = false;
-                                this.focus_request = Some(FocusTarget::Root);
+                                this.focus_request = Some(this.restore_focus_target());
                                 cx.notify();
                             })),
                         ),

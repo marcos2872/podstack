@@ -27,13 +27,23 @@ use crate::validation::{
 };
 use chrono::{DateTime, Duration, Utc};
 use gpui::prelude::*;
-use gpui::{Context, FocusHandle, KeyDownEvent, Render, Window};
+use gpui::{Context, FocusHandle, KeyDownEvent, Render, ScrollHandle, Window};
 use podstack_core::paths::Paths;
 use podstack_core::policy::ApprovalDecision;
 use podstack_core::PolicyMode;
+use rust_i18n::t;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::io;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::Path;
 use std::time::{Duration as StdDuration, Instant};
+
+/// Tempo do check "Copiado"/"Aplicado" na UI (check temporário).
+pub const COPIED_FEEDBACK_TTL_MS: u64 = 1500;
+/// TTL do feedback "Aplicado" em Configurações.
+pub const APPLIED_FEEDBACK_TTL_MS: u64 = 1500;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Route {
@@ -152,6 +162,7 @@ pub enum PanelFocus {
     Sidebar,
     List,
     Inspector,
+    StatusBar,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -455,6 +466,9 @@ pub enum ContextMenuAction {
     MachineStop(String),
     MachineRestart(String),
     MachineSsh(String),
+    MachineClone(String),
+    MachineEdit(String),
+    MachinePorts(String),
     MachineDelete(String),
 }
 
@@ -620,19 +634,111 @@ pub struct AppModel {
     pub confirm_ok_focus: FocusHandle,
     pub confirm_phrase_focus: FocusHandle,
     pub focus_request: Option<FocusTarget>,
+    pub last_content_focus: FocusTarget,
+    pub viewport_w: f32,
+    pub viewport_h: f32,
+    pub copied_at: Option<Instant>,
+    pub menu_index: usize,
+    pub hovered_row: Option<String>,
+    pub container_scroll: ScrollHandle,
+    pub image_scroll: ScrollHandle,
+    pub volume_scroll: ScrollHandle,
+    pub network_scroll: ScrollHandle,
+    pub machine_scroll: ScrollHandle,
     pub now: DateTime<Utc>,
     pub poll_countdown: u32,
     pub poll_failures: u32,
+}
+
+/// Preferências locais da GUI (arquivo `0600` em `$XDG_STATE_HOME/podstack/gui.json`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GuiPrefs {
+    pub first_run_done: bool,
+    pub density: Option<String>,
+    pub reduced_motion: Option<bool>,
+    pub theme: Option<String>,
+}
+
+pub fn gui_prefs_path() -> std::path::PathBuf {
+    Paths::from_env().state_dir.join("gui.json")
+}
+
+pub fn load_gui_prefs(path: &Path) -> GuiPrefs {
+    let Ok(contents) = fs::read_to_string(path) else {
+        return GuiPrefs::default();
+    };
+    let Ok(value) = serde_json::from_str::<Value>(&contents) else {
+        return GuiPrefs::default();
+    };
+    GuiPrefs {
+        first_run_done: value
+            .get("firstRunDone")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        density: value
+            .get("density")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        reduced_motion: value.get("reducedMotion").and_then(Value::as_bool),
+        theme: value
+            .get("theme")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+    }
+}
+
+pub fn save_gui_prefs(path: &Path, prefs: &GuiPrefs) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+            fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?;
+        }
+    }
+    let payload = json!({
+        "firstRunDone": prefs.first_run_done,
+        "density": prefs.density,
+        "reducedMotion": prefs.reduced_motion,
+        "theme": prefs.theme,
+    });
+    let bytes = serde_json::to_vec_pretty(&payload).unwrap_or_else(|_| b"{}".to_vec());
+    let tmp = path.with_extension("json.tmp");
+    {
+        use std::io::Write;
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        file.write_all(&bytes)?;
+        file.write_all(b"\n")?;
+        file.flush()?;
+    }
+    fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
+    fs::rename(&tmp, path)?;
+    Ok(())
 }
 
 impl AppModel {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let locale = choose_initial_locale();
         crate::i18n::set_locale(&locale);
+        let prefs = load_gui_prefs(&gui_prefs_path());
+        let initial_theme = match prefs.theme.as_deref() {
+            Some("light") => ThemeMode::Light,
+            Some("dark") => ThemeMode::Dark,
+            _ => ThemeMode::System,
+        };
+        let initial_density = if prefs.density.as_deref() == Some("compact") {
+            Density::Compact
+        } else {
+            Density::Comfortable
+        };
+        let initial_reduced = prefs.reduced_motion.unwrap_or(false);
         let theme = Theme::resolve(
-            ThemeMode::System,
-            Density::Comfortable,
-            false,
+            initial_theme,
+            initial_density,
+            initial_reduced,
             window_appearance_dark(window),
         );
         crate::theme::install(cx, theme);
@@ -642,9 +748,9 @@ impl AppModel {
         let palette_focus = cx.focus_handle();
         let form_focus = (0..16).map(|_| cx.focus_handle()).collect();
         let mut model = Self {
-            theme_mode: ThemeMode::System,
-            density: Density::Comfortable,
-            reduced_motion: false,
+            theme_mode: initial_theme,
+            density: initial_density,
+            reduced_motion: initial_reduced,
             locale,
             backend,
             inflight: HashSet::new(),
@@ -665,7 +771,7 @@ impl AppModel {
             palette_query: String::new(),
             palette_index: 0,
             open_menu: None,
-            show_first_run: true,
+            show_first_run: !prefs.first_run_done,
             show_shortcuts: false,
             announcer_message: String::new(),
             containers: Vec::new(),
@@ -751,6 +857,17 @@ impl AppModel {
             confirm_ok_focus: cx.focus_handle(),
             confirm_phrase_focus: cx.focus_handle(),
             focus_request: None,
+            last_content_focus: FocusTarget::Root,
+            viewport_w: 1280.0,
+            viewport_h: 800.0,
+            copied_at: None,
+            menu_index: 0,
+            hovered_row: None,
+            container_scroll: ScrollHandle::new(),
+            image_scroll: ScrollHandle::new(),
+            volume_scroll: ScrollHandle::new(),
+            network_scroll: ScrollHandle::new(),
+            machine_scroll: ScrollHandle::new(),
             now: Utc::now(),
             poll_countdown: 2,
             poll_failures: 0,
@@ -779,6 +896,91 @@ impl AppModel {
         .detach();
         model.refresh_initial();
         model
+    }
+
+    pub fn prefs_snapshot(&self) -> GuiPrefs {
+        GuiPrefs {
+            first_run_done: !self.show_first_run,
+            density: Some(match self.density {
+                Density::Comfortable => "comfortable".to_string(),
+                Density::Compact => "compact".to_string(),
+            }),
+            reduced_motion: Some(self.reduced_motion),
+            theme: Some(match self.theme_mode {
+                ThemeMode::System => "system".to_string(),
+                ThemeMode::Dark => "dark".to_string(),
+                ThemeMode::Light => "light".to_string(),
+            }),
+        }
+    }
+
+    pub fn persist_gui_prefs(&self) {
+        let _ = save_gui_prefs(&gui_prefs_path(), &self.prefs_snapshot());
+    }
+
+    pub fn dismiss_first_run(&mut self, cx: &mut Context<Self>) {
+        self.show_first_run = false;
+        self.persist_gui_prefs();
+        self.focus_request = Some(self.restore_focus_target());
+        cx.notify();
+    }
+
+    pub fn restore_focus_target(&self) -> FocusTarget {
+        self.last_content_focus
+    }
+
+    pub fn set_density(&mut self, density: Density, cx: &mut Context<Self>) {
+        if self.density == density {
+            return;
+        }
+        self.density = density;
+        self.persist_gui_prefs();
+        if self.settings.iter().any(|s| s.key == "appearance.density") {
+            self.send(BackendCommand::SettingsSet {
+                key: "appearance.density".to_string(),
+                value: json!(match density {
+                    Density::Comfortable => "comfortable",
+                    Density::Compact => "compact",
+                }),
+            });
+        }
+        cx.notify();
+    }
+
+    pub fn set_reduced_motion(&mut self, reduced: bool, cx: &mut Context<Self>) {
+        if self.reduced_motion == reduced {
+            return;
+        }
+        self.reduced_motion = reduced;
+        self.persist_gui_prefs();
+        if self
+            .settings
+            .iter()
+            .any(|s| s.key == "appearance.reducedMotion")
+        {
+            self.send(BackendCommand::SettingsSet {
+                key: "appearance.reducedMotion".to_string(),
+                value: json!(reduced),
+            });
+        }
+        cx.notify();
+    }
+
+    pub fn set_theme_mode(&mut self, mode: ThemeMode, cx: &mut Context<Self>) {
+        self.theme_mode = mode;
+        self.persist_gui_prefs();
+        if self.settings.iter().any(|s| s.key == "appearance.theme") {
+            let value = match mode {
+                ThemeMode::Dark => "dark",
+                ThemeMode::Light => "light",
+                ThemeMode::System => "system",
+            };
+            self.send(BackendCommand::SettingsSet {
+                key: "appearance.theme".to_string(),
+                value: json!(value),
+            });
+        }
+        cx.notify();
     }
 
     pub fn request(&mut self, command: BackendCommand) -> bool {
@@ -896,8 +1098,14 @@ impl AppModel {
         self.toasts
             .retain(|t| t.expires_at.map(|e| e > now).unwrap_or(true));
         if let Some((_, at)) = &self.applied_at {
-            if at.elapsed() > StdDuration::from_millis(1500) {
+            if at.elapsed() > StdDuration::from_millis(APPLIED_FEEDBACK_TTL_MS) {
                 self.applied_at = None;
+            }
+        }
+        if let Some(at) = self.copied_at {
+            if at.elapsed() > StdDuration::from_millis(COPIED_FEEDBACK_TTL_MS) {
+                self.copied_key = None;
+                self.copied_at = None;
             }
         }
         let expired: Vec<String> = self
@@ -1094,7 +1302,7 @@ impl AppModel {
                 }
             }
             BackendEvent::MachineLogs { id, lines } => {
-                self.inflight.remove(&ResourceKind::Logs);
+                self.inflight.remove(&ResourceKind::MachineLogs);
                 if self.machine_detail_id.as_deref() == Some(id.as_str())
                     || matches!(&self.route, Route::MachineDetail(route_id) if route_id == &id)
                 {
@@ -1103,6 +1311,7 @@ impl AppModel {
                 }
             }
             BackendEvent::MachineSnapshots { id, snapshots } => {
+                self.inflight.remove(&ResourceKind::MachineSnapshots);
                 if let Some(detail) = self.machine_detail.as_mut() {
                     if detail.machine.effective_id() == id {
                         detail.snapshots = snapshots;
@@ -1110,6 +1319,7 @@ impl AppModel {
                 }
             }
             BackendEvent::MachinePorts { id, ports } => {
+                self.inflight.remove(&ResourceKind::MachinePorts);
                 if let Some(detail) = self.machine_detail.as_mut() {
                     if detail.machine.effective_id() == id {
                         detail.ports = ports;
@@ -1173,9 +1383,9 @@ impl AppModel {
                     self.approval_dialog_id = None;
                 }
                 if decision == ApprovalDecision::Deny {
-                    self.announce("Ação de agente negada".to_string());
+                    self.announce(t!("Ação de agente negada").to_string());
                 } else {
-                    self.announce("Ação de agente permitida".to_string());
+                    self.announce(t!("Ação de agente permitida").to_string());
                 }
                 self.request(BackendCommand::ApprovalsLoad);
                 self.request(BackendCommand::ConnectionsLoad);
@@ -1199,7 +1409,11 @@ impl AppModel {
                     });
                     self.add_recent(
                         RecentKind::Warning,
-                        format!("Recurso indisponível neste daemon: {method}"),
+                        t!(
+                            "Recurso indisponível neste daemon: %{method}",
+                            method = method
+                        )
+                        .to_string(),
                     );
                 }
             }
@@ -1207,16 +1421,14 @@ impl AppModel {
                 self.inflight.remove(&resource);
                 self.poll_failures = self.poll_failures.saturating_add(1);
                 let was_online = !self.daemon.is_offline();
+                let safe = crate::i18n::safe_message(&message);
                 self.daemon = DaemonStatus::Offline {
-                    message: message.clone(),
+                    message: safe.clone(),
                     since: self.now,
                 };
                 if was_online {
-                    self.add_recent(
-                        RecentKind::Danger,
-                        format!("Daemon indisponível: {message}"),
-                    );
-                    self.announce("Daemon offline".to_string());
+                    self.add_recent(RecentKind::Danger, t!("Daemon indisponível").to_string());
+                    self.announce(t!("Daemon offline").to_string());
                 }
             }
             BackendEvent::ActionError {
@@ -1226,8 +1438,9 @@ impl AppModel {
             } => {
                 self.inflight.remove(&resource);
                 if error.is_offline() {
+                    let safe = crate::i18n::safe_message(&error.message);
                     self.daemon = DaemonStatus::Offline {
-                        message: error.message.clone(),
+                        message: safe,
                         since: self.now,
                     };
                 }
@@ -1250,9 +1463,18 @@ impl AppModel {
                     });
                 }
                 let title = crate::i18n::error_title_for(&error);
+                let safe_body = crate::i18n::safe_message(&error.message);
+                let safe_error = ErrorInfo {
+                    message: safe_body.clone(),
+                    remediation: error
+                        .remediation
+                        .clone()
+                        .map(|r| crate::i18n::safe_message(&r)),
+                    ..error
+                };
                 self.add_recent(RecentKind::Danger, title.clone());
-                self.push_toast(ToastKind::Danger, title, Some(error.message.clone()), None);
-                self.last_error = Some(error);
+                self.push_toast(ToastKind::Danger, title, Some(safe_body), None);
+                self.last_error = Some(safe_error);
             }
         }
         cx.notify();
@@ -1358,7 +1580,9 @@ impl AppModel {
                 if first.is_destructive() && !typing {
                     self.approval_dialog_id = Some(first.id.clone());
                     self.focus_request = Some(FocusTarget::ApprovalDeny);
-                    self.announce(format!("Aprovação pendente: {}", first.title()));
+                    self.announce(
+                        t!("Aprovação pendente: %{title}", title = first.title()).to_string(),
+                    );
                 }
             }
         }
@@ -1578,7 +1802,7 @@ impl AppModel {
                     id: id.clone(),
                     tail: 500,
                 });
-                self.announce(format!("Logs conectados: {id}"));
+                self.announce(t!("Logs conectados: %{id}", id = id).to_string());
             }
             InspectorTab::Stats => {
                 self.inflight.remove(&ResourceKind::Stats);
@@ -1599,12 +1823,33 @@ impl AppModel {
         self.announcer_message = message;
     }
 
+    fn current_selection_len(&self) -> usize {
+        match self.route {
+            Route::Containers => self.container_sel.len(),
+            Route::Images => self.image_sel.len(),
+            Route::Volumes => self.volume_sel.len(),
+            Route::Networks => self.network_sel.len(),
+            Route::Machines => self.machine_sel.len(),
+            _ => 0,
+        }
+    }
+
+    fn has_inspector_selection(&self) -> bool {
+        match self.route {
+            Route::Containers => self.selected_container_id.is_some(),
+            Route::Images => !self.image_sel.is_empty(),
+            Route::Volumes => !self.volume_sel.is_empty(),
+            Route::Networks => !self.network_sel.is_empty(),
+            _ => false,
+        }
+    }
+
     fn announce_selection(&mut self) {
-        let n = self.container_sel.len();
+        let n = self.current_selection_len();
         let message = match n {
-            0 => "Seleção limpa".to_string(),
-            1 => "1 recurso selecionado".to_string(),
-            other => format!("{other} recursos selecionados"),
+            0 => t!("Seleção limpa").to_string(),
+            1 => t!("1 recurso selecionado").to_string(),
+            other => t!("%{count} recursos selecionados", count = other).to_string(),
         };
         self.announce(message);
     }
@@ -1617,14 +1862,13 @@ impl AppModel {
         cx: &mut Context<Self>,
     ) {
         let label = match action {
-            ContainerActionKind::Start => "Iniciando…",
-            ContainerActionKind::Stop => "Parando…",
-            ContainerActionKind::Restart => "Reiniciando…",
-            ContainerActionKind::Pause => "Pausando…",
-            ContainerActionKind::Unpause => "Retomando…",
+            ContainerActionKind::Start => t!("Iniciando…").to_string(),
+            ContainerActionKind::Stop => t!("Parando…").to_string(),
+            ContainerActionKind::Restart => t!("Reiniciando…").to_string(),
+            ContainerActionKind::Pause => t!("Pausando…").to_string(),
+            ContainerActionKind::Unpause => t!("Retomando…").to_string(),
         };
-        self.pending_container_actions
-            .insert(id.clone(), label.to_string());
+        self.pending_container_actions.insert(id.clone(), label);
         if let Some(c) = self.containers.iter_mut().find(|c| c.id == id) {
             c.state = match action {
                 ContainerActionKind::Start => ContainerState::Starting,
@@ -1649,18 +1893,14 @@ impl AppModel {
                 .map(|c| c.name.clone())
                 .unwrap_or_else(|| id.clone());
             self.pending_container_actions
-                .insert(id.clone(), "Aguarde…".to_string());
+                .insert(id.clone(), t!("Aguarde…").to_string());
             self.send(BackendCommand::ContainerAction { id, name, action });
         }
         cx.notify();
     }
 
     pub fn open_confirm(&mut self, action: ConfirmAction, cx: &mut Context<Self>) {
-        let phrase = match &action {
-            ConfirmAction::SetPolicyTrusted => Some("LIBERAR TUDO".to_string()),
-            ConfirmAction::PruneVolumes { .. } => Some("remover tudo".to_string()),
-            _ => None,
-        };
+        let phrase = confirm_phrase_for(&action);
         self.confirm = Some(ConfirmState {
             action,
             phrase,
@@ -1684,7 +1924,7 @@ impl AppModel {
 
     pub fn close_confirm(&mut self, cx: &mut Context<Self>) {
         self.confirm = None;
-        self.focus_request = Some(FocusTarget::Root);
+        self.focus_request = Some(self.restore_focus_target());
         cx.notify();
     }
 
@@ -1786,7 +2026,7 @@ impl AppModel {
             }
         }
         self.confirm = None;
-        self.focus_request = Some(FocusTarget::Root);
+        self.focus_request = Some(self.restore_focus_target());
         cx.notify();
     }
 
@@ -1798,7 +2038,7 @@ impl AppModel {
 
     pub fn close_dialog(&mut self, cx: &mut Context<Self>) {
         self.dialog = None;
-        self.focus_request = Some(FocusTarget::Root);
+        self.focus_request = Some(self.restore_focus_target());
         cx.notify();
     }
 
@@ -2101,7 +2341,7 @@ impl AppModel {
                 Ok(value) => {
                     self.send(BackendCommand::SettingsSet { key, value });
                     self.dialog = None;
-                    self.focus_request = Some(FocusTarget::Root);
+                    self.focus_request = Some(self.restore_focus_target());
                 }
                 Err(err) => {
                     if let Some(DialogState::EditSetting { error, .. }) = self.dialog.as_mut() {
@@ -2195,120 +2435,165 @@ impl AppModel {
         self.palette_open = false;
         self.palette_query.clear();
         self.palette_index = 0;
-        self.focus_request = Some(FocusTarget::Root);
+        self.focus_request = Some(self.restore_focus_target());
         cx.notify();
     }
 
     pub fn palette_entries(&self) -> Vec<PaletteEntry> {
         let mut out = Vec::new();
+        let group_actions = palette_group("Ações", "Actions");
+        let group_go = palette_group("Ir para", "Go to");
+        let on_containers = palette_shows_container_actions(&self.route);
         let has_selection = !self.container_sel.is_empty();
         let sel_id = self
             .selected_container_id
             .clone()
-            .or_else(|| self.container_sel.selected.iter().next().cloned());
-        if let Some(id) = sel_id {
-            let name = self
-                .containers
-                .iter()
-                .find(|c| c.id == id)
-                .map(|c| c.name.clone())
-                .unwrap_or_else(|| id.clone());
-            out.push(PaletteEntry {
-                group: "Ações",
-                label: "Iniciar selecionado".into(),
-                hint: "Ctrl+Enter".into(),
-                command: PaletteCommand::StartSelected,
+            .or_else(|| self.container_sel.selected.iter().next().cloned())
+            .or_else(|| {
+                self.container_sel
+                    .focused
+                    .and_then(|idx| self.visible_container_ids().get(idx).cloned())
             });
-            out.push(PaletteEntry {
-                group: "Ações",
-                label: "Parar selecionado".into(),
-                hint: String::new(),
-                command: PaletteCommand::StopSelected,
-            });
-            out.push(PaletteEntry {
-                group: "Ações",
-                label: "Reiniciar selecionado".into(),
-                hint: String::new(),
-                command: PaletteCommand::RestartSelected,
-            });
-            out.push(PaletteEntry {
-                group: "Ações",
-                label: format!("Abrir logs de {name}"),
-                hint: "Ctrl+Shift+L".into(),
-                command: PaletteCommand::OpenLogs,
-            });
-            out.push(PaletteEntry {
-                group: "Ações",
-                label: format!("Abrir terminal de {name}"),
-                hint: "Ctrl+Shift+T".into(),
-                command: PaletteCommand::OpenTerminal,
-            });
-            if has_selection {
+        if on_containers {
+            if let Some(id) = sel_id {
+                let name = self
+                    .containers
+                    .iter()
+                    .find(|c| c.id == id)
+                    .map(|c| c.name.clone())
+                    .unwrap_or_else(|| id.clone());
                 out.push(PaletteEntry {
-                    group: "Ações",
-                    label: "Remover selecionado…".into(),
-                    hint: "Delete".into(),
-                    command: PaletteCommand::RemoveSelected,
+                    group: group_actions,
+                    label: t!("Iniciar selecionado").to_string(),
+                    hint: "Ctrl+Enter".into(),
+                    command: PaletteCommand::StartSelected,
                 });
+                out.push(PaletteEntry {
+                    group: group_actions,
+                    label: t!("Parar selecionado").to_string(),
+                    hint: String::new(),
+                    command: PaletteCommand::StopSelected,
+                });
+                out.push(PaletteEntry {
+                    group: group_actions,
+                    label: t!("Reiniciar selecionado").to_string(),
+                    hint: String::new(),
+                    command: PaletteCommand::RestartSelected,
+                });
+                out.push(PaletteEntry {
+                    group: group_actions,
+                    label: t!("Abrir logs de %{name}", name = name).to_string(),
+                    hint: "Ctrl+Shift+L".into(),
+                    command: PaletteCommand::OpenLogs,
+                });
+                out.push(PaletteEntry {
+                    group: group_actions,
+                    label: t!("Abrir terminal de %{name}", name = name).to_string(),
+                    hint: "Ctrl+Shift+T".into(),
+                    command: PaletteCommand::OpenTerminal,
+                });
+                if has_selection {
+                    out.push(PaletteEntry {
+                        group: group_actions,
+                        label: t!("Remover selecionado…").to_string(),
+                        hint: "Delete".into(),
+                        command: PaletteCommand::RemoveSelected,
+                    });
+                }
             }
         }
         for (label, hint, command) in [
-            ("Novo container", "Ctrl+N", PaletteCommand::NewContainer),
-            ("Nova máquina", "", PaletteCommand::NewMachine),
-            ("Puxar imagem", "", PaletteCommand::PullImage),
-            ("Criar volume", "", PaletteCommand::CreateVolume),
-            ("Criar rede", "", PaletteCommand::CreateNetwork),
-            ("Alternar tema", "", PaletteCommand::ToggleTheme),
-            ("Recolher sidebar", "Ctrl+B", PaletteCommand::ToggleSidebar),
+            (
+                t!("Novo container").to_string(),
+                "Ctrl+N",
+                PaletteCommand::NewContainer,
+            ),
+            (
+                t!("Nova máquina").to_string(),
+                "",
+                PaletteCommand::NewMachine,
+            ),
+            (
+                t!("Puxar imagem").to_string(),
+                "",
+                PaletteCommand::PullImage,
+            ),
+            (
+                t!("Criar volume").to_string(),
+                "",
+                PaletteCommand::CreateVolume,
+            ),
+            (
+                t!("Criar rede").to_string(),
+                "",
+                PaletteCommand::CreateNetwork,
+            ),
+            (
+                t!("Alternar tema").to_string(),
+                "",
+                PaletteCommand::ToggleTheme,
+            ),
+            (
+                if self.sidebar_collapsed {
+                    t!("Expandir sidebar").to_string()
+                } else {
+                    t!("Recolher sidebar").to_string()
+                },
+                "Ctrl+B",
+                PaletteCommand::ToggleSidebar,
+            ),
         ] {
             out.push(PaletteEntry {
-                group: "Ações",
-                label: label.to_string(),
+                group: group_actions,
+                label,
                 hint: hint.to_string(),
                 command,
             });
         }
         if !self.approvals.is_empty() {
             out.push(PaletteEntry {
-                group: "Ações",
-                label: "Revisar aprovação pendente…".into(),
+                group: group_actions,
+                label: t!("Revisar aprovação pendente…").to_string(),
                 hint: String::new(),
                 command: PaletteCommand::ReviewApproval,
             });
         }
         for (route, label) in [
-            (Route::Home, "Início"),
-            (Route::Containers, "Containers"),
-            (Route::Images, "Imagens"),
-            (Route::Volumes, "Volumes"),
-            (Route::Networks, "Redes"),
-            (Route::Machines, "Máquinas"),
-            (Route::Agents, "Agentes"),
-            (Route::Settings, "Configurações"),
+            (Route::Home, t!("Início").to_string()),
+            (Route::Containers, t!("Containers").to_string()),
+            (Route::Images, t!("Imagens").to_string()),
+            (Route::Volumes, t!("Volumes").to_string()),
+            (Route::Networks, t!("Redes").to_string()),
+            (Route::Machines, t!("Máquinas").to_string()),
+            (Route::Agents, t!("Agentes").to_string()),
+            (Route::Settings, t!("Configurações").to_string()),
         ] {
             out.push(PaletteEntry {
-                group: "Ir para",
-                label: label.into(),
+                group: group_go,
+                label,
                 hint: String::new(),
                 command: PaletteCommand::Navigate(route),
             });
         }
         out.push(PaletteEntry {
-            group: "Ir para",
-            label: "Abrir Agentes".into(),
+            group: group_go,
+            label: t!("Abrir Agentes").to_string(),
             hint: "Alt+7".into(),
             command: PaletteCommand::OpenAgents,
         });
         out.push(PaletteEntry {
-            group: "Ir para",
-            label: "Abrir Auditoria".into(),
+            group: group_go,
+            label: t!("Abrir Auditoria").to_string(),
             hint: String::new(),
             command: PaletteCommand::OpenAudit,
         });
         if self.daemon.is_online() || !self.containers.is_empty() {
+            let containers_group = palette_group("Containers", "Containers");
+            let images_group = palette_group("Imagens", "Images");
+            let machines_group = palette_group("Máquinas", "Machines");
             for c in self.containers.iter().take(30) {
                 out.push(PaletteEntry {
-                    group: "Containers",
+                    group: containers_group,
                     label: c.name.clone(),
                     hint: c.image.clone(),
                     command: PaletteCommand::FocusContainer(c.id.clone()),
@@ -2316,7 +2601,7 @@ impl AppModel {
             }
             for i in self.images.iter().take(20) {
                 out.push(PaletteEntry {
-                    group: "Imagens",
+                    group: images_group,
                     label: i.repo_tag(),
                     hint: String::new(),
                     command: PaletteCommand::FocusImage(i.id.clone()),
@@ -2324,7 +2609,7 @@ impl AppModel {
             }
             for m in self.machines.iter().take(20) {
                 out.push(PaletteEntry {
-                    group: "Máquinas",
+                    group: machines_group,
                     label: m.name.clone(),
                     hint: m.distro.clone(),
                     command: PaletteCommand::FocusMachine(m.effective_id().to_string()),
@@ -2355,7 +2640,7 @@ impl AppModel {
 
     pub fn execute_palette(&mut self, command: PaletteCommand, cx: &mut Context<Self>) {
         self.palette_open = false;
-        self.focus_request = Some(FocusTarget::Root);
+        self.focus_request = Some(self.restore_focus_target());
         match command {
             PaletteCommand::NewContainer => {
                 self.open_dialog(DialogState::NewContainer(ContainerForm::default()), cx);
@@ -2419,12 +2704,13 @@ impl AppModel {
                 }
             }
             PaletteCommand::ToggleTheme => {
-                self.theme_mode = match self.theme_mode {
+                let next = match self.theme_mode {
                     ThemeMode::Dark => ThemeMode::Light,
                     ThemeMode::Light => ThemeMode::System,
                     ThemeMode::System => ThemeMode::Dark,
                 };
-                self.announce("Tema alterado".to_string());
+                self.set_theme_mode(next, cx);
+                self.announce(t!("Tema alterado").to_string());
             }
             PaletteCommand::ToggleSidebar => {
                 self.sidebar_collapsed = !self.sidebar_collapsed;
@@ -2480,7 +2766,9 @@ impl AppModel {
         cx: &mut Context<Self>,
     ) {
         let key = event.keystroke.key.as_str();
+        let shift = event.keystroke.modifiers.shift;
         let entries = self.filtered_palette();
+        let count = entries.len();
         match key {
             "escape" => {
                 cx.stop_propagation();
@@ -2489,16 +2777,44 @@ impl AppModel {
             }
             "down" => {
                 cx.stop_propagation();
-                if !entries.is_empty() {
-                    self.palette_index = (self.palette_index + 1) % entries.len();
+                if count > 0 {
+                    self.palette_index = (self.palette_index + 1) % count;
                 }
                 cx.notify();
                 return;
             }
             "up" => {
                 cx.stop_propagation();
-                if !entries.is_empty() {
-                    self.palette_index = self.palette_index.saturating_sub(1);
+                if count > 0 {
+                    self.palette_index = (self.palette_index + count - 1) % count;
+                }
+                cx.notify();
+                return;
+            }
+            "home" => {
+                cx.stop_propagation();
+                self.palette_index = 0;
+                cx.notify();
+                return;
+            }
+            "end" => {
+                cx.stop_propagation();
+                if count > 0 {
+                    self.palette_index = count - 1;
+                }
+                cx.notify();
+                return;
+            }
+            "pageup" => {
+                cx.stop_propagation();
+                self.palette_index = self.palette_index.saturating_sub(10);
+                cx.notify();
+                return;
+            }
+            "pagedown" => {
+                cx.stop_propagation();
+                if count > 0 {
+                    self.palette_index = (self.palette_index + 10).min(count - 1);
                 }
                 cx.notify();
                 return;
@@ -2513,8 +2829,30 @@ impl AppModel {
             }
             "tab" => {
                 cx.stop_propagation();
-                if !entries.is_empty() {
-                    self.palette_index = (self.palette_index + 1) % entries.len();
+                if count > 0 {
+                    let current_group = entries
+                        .get(self.palette_index)
+                        .map(|e| e.group)
+                        .unwrap_or("");
+                    let mut found = None;
+                    for offset in 1..=count {
+                        let idx = if shift {
+                            (self.palette_index + count - (offset % count)) % count
+                        } else {
+                            (self.palette_index + offset) % count
+                        };
+                        if entries[idx].group != current_group {
+                            found = Some(idx);
+                            break;
+                        }
+                    }
+                    self.palette_index = found.unwrap_or_else(|| {
+                        if shift {
+                            (self.palette_index + count - 1) % count
+                        } else {
+                            (self.palette_index + 1) % count
+                        }
+                    });
                 }
                 cx.notify();
                 return;
@@ -2547,7 +2885,7 @@ impl AppModel {
             && self.approval_dialog_id.as_deref() == Some(id.as_str())
         {
             self.approval_dialog_id = None;
-            self.focus_request = Some(FocusTarget::Root);
+            self.focus_request = Some(self.restore_focus_target());
         }
         cx.notify();
     }
@@ -2560,7 +2898,7 @@ impl AppModel {
             });
         }
         self.approval_dialog_id = None;
-        self.focus_request = Some(FocusTarget::Root);
+        self.focus_request = Some(self.restore_focus_target());
         cx.notify();
     }
 
@@ -2575,38 +2913,18 @@ impl AppModel {
     }
 
     pub fn export_audit_clipboard(&mut self, cx: &mut Context<Self>) {
-        let events: Vec<Value> = crate::filter::filter_audit(
+        let filtered = crate::filter::filter_audit(
             &self.audit,
             &self.search_query,
             self.audit_filter,
             self.audit_client.as_deref(),
-        )
-        .iter()
-        .map(|e| {
-            json!({
-                "id": e.id,
-                "ts": e.ts.map(|t| t.to_rfc3339()),
-                "client": e.client,
-                "session": e.session,
-                "action": e.capability,
-                "resource": e.resource,
-                "result": e.result.label_key(),
-                "policy": e.policy,
-                "args": e.args_redacted,
-                "durationMs": e.duration_ms,
-            })
-        })
-        .collect();
-        let jsonl = events
-            .iter()
-            .map(|v| v.to_string())
-            .collect::<Vec<_>>()
-            .join("\n");
+        );
+        let jsonl = audit_export_jsonl(&filtered.iter().map(|e| (*e).clone()).collect::<Vec<_>>());
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(jsonl));
         self.push_toast(
             ToastKind::Success,
-            "Auditoria copiada".to_string(),
-            Some("JSONL redigido no clipboard".to_string()),
+            t!("Auditoria copiada").to_string(),
+            Some(t!("JSONL redigido no clipboard").to_string()),
             None,
         );
         cx.notify();
@@ -2620,11 +2938,9 @@ impl AppModel {
         action: Option<ToastAction>,
     ) {
         self.toast_seq += 1;
-        let ttl = match kind {
-            ToastKind::Danger => 8,
-            _ => 4,
-        };
-        let expires_at = if action.is_some() {
+        let ttl = 4;
+        let expires_at = if action.is_some() || kind == ToastKind::Danger {
+            // Erro/danger fica persistente até o usuário fechar.
             None
         } else {
             Some(self.now + Duration::seconds(ttl))
@@ -2662,24 +2978,145 @@ impl AppModel {
     }
 
     pub fn copy_to_clipboard(&mut self, key: String, value: String, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string(value));
+        let safe = crate::backend::view_models::redact_ui_text(&value);
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(safe));
         self.copied_key = Some(key);
-        self.announce("Copiado".to_string());
+        self.copied_at = Some(Instant::now());
+        self.announce(t!("Copiado").to_string());
         cx.notify();
     }
 
     pub fn take_focus_handle(&mut self, target: FocusTarget) -> Option<FocusHandle> {
-        match target {
-            FocusTarget::Root => Some(self.root_focus.clone()),
-            FocusTarget::Search => Some(self.search_focus.clone()),
+        match &target {
+            FocusTarget::Root => {
+                self.last_content_focus = FocusTarget::Root;
+                Some(self.root_focus.clone())
+            }
+            FocusTarget::Search => {
+                self.last_content_focus = FocusTarget::Search;
+                Some(self.search_focus.clone())
+            }
             FocusTarget::Palette => Some(self.palette_focus.clone()),
-            FocusTarget::DialogField(idx) => self.form_focus.get(idx).cloned(),
+            FocusTarget::DialogField(idx) => self.form_focus.get(*idx).cloned(),
             FocusTarget::ApprovalDeny => Some(self.approval_deny_focus.clone()),
             FocusTarget::ApprovalAllow => Some(self.approval_allow_focus.clone()),
             FocusTarget::ConfirmCancel => Some(self.confirm_cancel_focus.clone()),
             FocusTarget::ConfirmOk => Some(self.confirm_ok_focus.clone()),
             FocusTarget::ConfirmPhrase => Some(self.confirm_phrase_focus.clone()),
         }
+    }
+
+    pub fn focus_is(&self, target: &FocusTarget, window: &Window) -> bool {
+        match target {
+            FocusTarget::Root => self.root_focus.is_focused(window),
+            FocusTarget::Search => self.search_focus.is_focused(window),
+            FocusTarget::Palette => self.palette_focus.is_focused(window),
+            FocusTarget::DialogField(idx) => self
+                .form_focus
+                .get(*idx)
+                .map(|h| h.is_focused(window))
+                .unwrap_or(false),
+            FocusTarget::ApprovalDeny => self.approval_deny_focus.is_focused(window),
+            FocusTarget::ApprovalAllow => self.approval_allow_focus.is_focused(window),
+            FocusTarget::ConfirmCancel => self.confirm_cancel_focus.is_focused(window),
+            FocusTarget::ConfirmOk => self.confirm_ok_focus.is_focused(window),
+            FocusTarget::ConfirmPhrase => self.confirm_phrase_focus.is_focused(window),
+        }
+    }
+
+    pub fn dialog_field_count(&self) -> usize {
+        match &self.dialog {
+            Some(DialogState::NewContainer(f)) => {
+                if f.show_more {
+                    11
+                } else {
+                    5
+                }
+            }
+            Some(DialogState::PullImage { .. }) => 1,
+            Some(DialogState::NewVolume { .. }) => 1,
+            Some(DialogState::NewNetwork { .. }) => 4,
+            Some(DialogState::NewMachine(_)) => 7,
+            Some(DialogState::CreateSnapshot { .. }) => 1,
+            Some(DialogState::AddPort { .. }) => 4,
+            Some(DialogState::CloneMachine { .. }) => 1,
+            Some(DialogState::EditMachine { .. }) => 3,
+            Some(DialogState::EditSetting { .. }) => 1,
+            None => 0,
+        }
+    }
+
+    fn confirm_focus_order(&self) -> Vec<FocusTarget> {
+        confirm_focus_order_for(
+            self.confirm
+                .as_ref()
+                .and_then(|c| c.phrase.as_ref())
+                .is_some(),
+        )
+    }
+
+    pub fn list_mode(&self) -> bool {
+        matches!(
+            self.route,
+            Route::Containers | Route::Images | Route::Volumes | Route::Networks | Route::Machines
+        )
+    }
+
+    pub fn scroll_focused_into_view(&self, index: usize) {
+        match self.route {
+            Route::Containers => self.container_scroll.scroll_to_item(index),
+            Route::Images => self.image_scroll.scroll_to_item(index),
+            Route::Volumes => self.volume_scroll.scroll_to_item(index),
+            Route::Networks => self.network_scroll.scroll_to_item(index),
+            Route::Machines => self.machine_scroll.scroll_to_item(index),
+            _ => {}
+        }
+    }
+
+    fn open_context_for_focused(&mut self, cx: &mut Context<Self>) {
+        let visible = match self.route {
+            Route::Containers => self.visible_container_ids(),
+            Route::Images => self.visible_image_ids(),
+            Route::Volumes => self.visible_volume_ids(),
+            Route::Networks => self.visible_network_ids(),
+            Route::Machines => self.visible_machine_ids(),
+            _ => Vec::new(),
+        };
+        let sel = match self.route {
+            Route::Containers => &self.container_sel,
+            Route::Images => &self.image_sel,
+            Route::Volumes => &self.volume_sel,
+            Route::Networks => &self.network_sel,
+            Route::Machines => &self.machine_sel,
+            _ => return,
+        };
+        let index = sel.focused.or_else(|| {
+            sel.selected
+                .iter()
+                .find_map(|id| visible.iter().position(|v| v == id))
+        });
+        let Some(index) = index else {
+            return;
+        };
+        let Some(id) = visible.get(index).cloned() else {
+            return;
+        };
+        let target = match self.route {
+            Route::Containers => ContextMenuTarget::Container(id),
+            Route::Images => ContextMenuTarget::Image(id),
+            Route::Volumes => ContextMenuTarget::Volume(id),
+            Route::Networks => ContextMenuTarget::Network(id),
+            Route::Machines => ContextMenuTarget::Machine(id),
+            _ => return,
+        };
+        let vw = if self.viewport_w > 0.0 {
+            self.viewport_w
+        } else {
+            1280.0
+        };
+        let x = (vw - tokens::size::MENU_MAX_W - 24.0).max(8.0);
+        let y = 132.0 + index as f32 * 36.0;
+        self.open_context_menu(target, MenuKind::Context, x, y, cx);
     }
 
     pub fn approval_dialog_open(&self) -> bool {
@@ -2692,7 +3129,11 @@ impl AppModel {
                 return Some(id.clone());
             }
         }
-        visible.first().cloned()
+        self.machine_sel
+            .selected
+            .iter()
+            .find(|id| visible.iter().any(|v| v == *id))
+            .cloned()
     }
 
     pub fn selected_machine(&self) -> Option<&MachineVm> {
@@ -2754,6 +3195,29 @@ impl AppModel {
         }
     }
 
+    pub fn clamp_menu_position(&self, x: f32, y: f32) -> (f32, f32) {
+        let vw = if self.viewport_w > 0.0 {
+            self.viewport_w
+        } else {
+            1280.0
+        };
+        let vh = if self.viewport_h > 0.0 {
+            self.viewport_h
+        } else {
+            800.0
+        };
+        let max_x = (vw - tokens::size::MENU_MAX_W - 8.0).max(8.0);
+        let max_y = (vh - 160.0).max(8.0);
+        (x.clamp(8.0, max_x), y.clamp(8.0, max_y))
+    }
+
+    pub fn close_menu(&mut self, cx: &mut Context<Self>) {
+        self.open_menu = None;
+        self.menu_index = 0;
+        self.focus_request = Some(self.restore_focus_target());
+        cx.notify();
+    }
+
     pub fn open_context_menu(
         &mut self,
         target: ContextMenuTarget,
@@ -2762,25 +3226,276 @@ impl AppModel {
         y: f32,
         cx: &mut Context<Self>,
     ) {
+        let (x, y) = self.clamp_menu_position(x, y);
         self.open_menu = Some(OpenMenu {
             target: Some(target),
             x,
             y,
             kind,
         });
+        self.menu_index = 0;
         cx.notify();
     }
 
     pub fn open_toolbar_menu(&mut self, kind: MenuKind, cx: &mut Context<Self>) {
-        let window_w = 1200.0_f32;
+        let window_w = if self.viewport_w > 0.0 {
+            self.viewport_w
+        } else {
+            1280.0
+        };
         let width = tokens::size::MENU_MAX_W;
+        self.open_toolbar_menu_at(kind, (window_w - width - 24.0).max(8.0), 108.0, cx);
+    }
+
+    pub fn open_toolbar_menu_at(&mut self, kind: MenuKind, x: f32, y: f32, cx: &mut Context<Self>) {
+        let (x, y) = self.clamp_menu_position(x, y);
         self.open_menu = Some(OpenMenu {
             target: None,
-            x: (window_w - width - 24.0).max(0.0),
-            y: 108.0,
+            x,
+            y,
             kind,
         });
+        self.menu_index = 0;
         cx.notify();
+    }
+
+    fn audit_clients(&self) -> Vec<String> {
+        let mut clients: Vec<String> = self
+            .audit
+            .iter()
+            .map(|e| e.client.clone())
+            .filter(|c| !c.is_empty() && c != "—")
+            .collect();
+        clients.sort();
+        clients.dedup();
+        clients
+    }
+
+    pub fn menu_option_count(&self) -> usize {
+        let Some(menu) = self.open_menu.as_ref() else {
+            return 0;
+        };
+        match menu.kind {
+            MenuKind::Context => match menu.target.as_ref() {
+                Some(ContextMenuTarget::Container(id)) => {
+                    let running = self
+                        .containers
+                        .iter()
+                        .find(|c| &c.id == id)
+                        .map(|c| c.state.is_active())
+                        .unwrap_or(false);
+                    if running {
+                        6
+                    } else {
+                        5
+                    }
+                }
+                Some(ContextMenuTarget::Image(_)) => 2,
+                Some(ContextMenuTarget::Volume(_)) => 1,
+                Some(ContextMenuTarget::Network(_)) => 1,
+                Some(ContextMenuTarget::Machine(id)) => {
+                    let running = self
+                        .machines
+                        .iter()
+                        .find(|m| m.effective_id() == id)
+                        .map(|m| m.state.is_running())
+                        .unwrap_or(false);
+                    if running {
+                        5
+                    } else {
+                        4
+                    }
+                }
+                None => 0,
+            },
+            MenuKind::ContainerSort => 4,
+            MenuKind::ImageSort => 3,
+            MenuKind::MachineSort => 3,
+            MenuKind::ProjectFilter => 1 + crate::filter::compose_projects(&self.containers).len(),
+            MenuKind::AuditClient => 1 + self.audit_clients().len(),
+            MenuKind::MachineOverflow => 4,
+        }
+    }
+
+    pub fn menu_move(&mut self, key: &str, cx: &mut Context<Self>) {
+        let count = self.menu_option_count();
+        if count == 0 {
+            return;
+        }
+        let next = match key {
+            "up" => (self.menu_index + count - 1) % count,
+            "down" => (self.menu_index + 1) % count,
+            "home" => 0,
+            "end" => count - 1,
+            _ => self.menu_index,
+        };
+        if next != self.menu_index {
+            self.menu_index = next;
+            cx.notify();
+        }
+    }
+
+    pub fn activate_menu_index(&mut self, idx: usize, cx: &mut Context<Self>) {
+        let Some(menu) = self.open_menu.clone() else {
+            return;
+        };
+        if idx >= self.menu_option_count() {
+            return;
+        }
+        match menu.kind {
+            MenuKind::Context => match menu.target.clone() {
+                Some(ContextMenuTarget::Container(id)) => {
+                    let running = self
+                        .containers
+                        .iter()
+                        .find(|c| c.id == id)
+                        .map(|c| c.state.is_active())
+                        .unwrap_or(false);
+                    let mut actions = Vec::new();
+                    if running {
+                        actions.push(ContextMenuAction::ContainerStop(id.clone()));
+                        actions.push(ContextMenuAction::ContainerRestart(id.clone()));
+                    } else {
+                        actions.push(ContextMenuAction::ContainerStart(id.clone()));
+                    }
+                    actions.push(ContextMenuAction::ContainerLogs(id.clone()));
+                    actions.push(ContextMenuAction::ContainerTerminal(id.clone()));
+                    actions.push(ContextMenuAction::ContainerJson(id.clone()));
+                    actions.push(ContextMenuAction::ContainerRemove(id.clone()));
+                    if let Some(action) = actions.get(idx).cloned() {
+                        self.execute_context_action(action, cx);
+                    }
+                }
+                Some(ContextMenuTarget::Image(id)) => {
+                    let action = if idx == 0 {
+                        ContextMenuAction::ImageRun(id)
+                    } else {
+                        ContextMenuAction::ImageRemove(id)
+                    };
+                    self.execute_context_action(action, cx);
+                }
+                Some(ContextMenuTarget::Volume(name)) => {
+                    self.execute_context_action(ContextMenuAction::VolumeRemove(name), cx);
+                }
+                Some(ContextMenuTarget::Network(id)) => {
+                    if let Some(net) = self.networks.iter().find(|n| n.id == id) {
+                        if !net.is_default {
+                            self.execute_context_action(ContextMenuAction::NetworkRemove(id), cx);
+                        }
+                    }
+                }
+                Some(ContextMenuTarget::Machine(id)) => {
+                    let running = self
+                        .machines
+                        .iter()
+                        .find(|m| m.effective_id() == id)
+                        .map(|m| m.state.is_running())
+                        .unwrap_or(false);
+                    let mut actions = vec![ContextMenuAction::MachineOpen(id.clone())];
+                    if running {
+                        actions.push(ContextMenuAction::MachineStop(id.clone()));
+                        actions.push(ContextMenuAction::MachineRestart(id.clone()));
+                    } else {
+                        actions.push(ContextMenuAction::MachineStart(id.clone()));
+                    }
+                    actions.push(ContextMenuAction::MachineSsh(id.clone()));
+                    actions.push(ContextMenuAction::MachineDelete(id.clone()));
+                    if let Some(action) = actions.get(idx).cloned() {
+                        self.execute_context_action(action, cx);
+                    }
+                }
+                None => {}
+            },
+            MenuKind::MachineOverflow => {
+                if let Some(ContextMenuTarget::Machine(id)) = menu.target.clone() {
+                    let action = match idx {
+                        0 => ContextMenuAction::MachineClone(id),
+                        1 => ContextMenuAction::MachineEdit(id),
+                        2 => ContextMenuAction::MachinePorts(id),
+                        _ => ContextMenuAction::MachineDelete(id),
+                    };
+                    self.execute_context_action(action, cx);
+                }
+            }
+            MenuKind::ContainerSort => {
+                let Some(key) = crate::filter::ContainerSort::all().get(idx).copied() else {
+                    return;
+                };
+                let order = if self.container_sort.key == key {
+                    self.container_sort.order.toggle()
+                } else {
+                    crate::filter::SortOrder::Asc
+                };
+                self.container_sort.key = key;
+                self.container_sort.order = order;
+                self.container_sel.clear();
+                self.open_menu = None;
+                self.focus_request = Some(self.restore_focus_target());
+                cx.notify();
+            }
+            MenuKind::ImageSort => {
+                let key = match idx {
+                    0 => crate::filter::ImageSort::Name,
+                    1 => crate::filter::ImageSort::Size,
+                    _ => crate::filter::ImageSort::Usage,
+                };
+                let order = if self.image_sort.key == key {
+                    self.image_sort.order.toggle()
+                } else {
+                    crate::filter::SortOrder::Asc
+                };
+                self.image_sort.key = key;
+                self.image_sort.order = order;
+                self.open_menu = None;
+                self.focus_request = Some(self.restore_focus_target());
+                cx.notify();
+            }
+            MenuKind::MachineSort => {
+                let key = match idx {
+                    0 => crate::filter::MachineSort::Name,
+                    1 => crate::filter::MachineSort::State,
+                    _ => crate::filter::MachineSort::Created,
+                };
+                let order = if self.machine_sort.key == key {
+                    self.machine_sort.order.toggle()
+                } else {
+                    crate::filter::SortOrder::Asc
+                };
+                self.machine_sort.key = key;
+                self.machine_sort.order = order;
+                self.open_menu = None;
+                self.focus_request = Some(self.restore_focus_target());
+                cx.notify();
+            }
+            MenuKind::ProjectFilter => {
+                let projects = crate::filter::compose_projects(&self.containers);
+                self.container_project = if idx == 0 {
+                    None
+                } else {
+                    projects.get(idx - 1).cloned()
+                };
+                self.container_sel.clear();
+                self.open_menu = None;
+                self.focus_request = Some(self.restore_focus_target());
+                cx.notify();
+            }
+            MenuKind::AuditClient => {
+                let clients = self.audit_clients();
+                self.audit_client = if idx == 0 {
+                    None
+                } else {
+                    clients.get(idx - 1).cloned()
+                };
+                self.request(BackendCommand::AuditQuery {
+                    since: None,
+                    actor: self.audit_client.clone(),
+                    result: None,
+                });
+                self.open_menu = None;
+                self.focus_request = Some(self.restore_focus_target());
+                cx.notify();
+            }
+        }
     }
 
     pub fn execute_context_action(&mut self, action: ContextMenuAction, cx: &mut Context<Self>) {
@@ -2846,8 +3561,10 @@ impl AppModel {
             }
             ContextMenuAction::ImageRun(id) => {
                 if let Some(img) = self.images.iter().find(|i| i.id == id).cloned() {
-                    let mut form = ContainerForm::default();
-                    form.image = img.repo_tag();
+                    let form = ContainerForm {
+                        image: img.repo_tag(),
+                        ..ContainerForm::default()
+                    };
                     self.open_dialog(DialogState::NewContainer(form), cx);
                 }
             }
@@ -2945,6 +3662,54 @@ impl AppModel {
                     });
                 }
             }
+            ContextMenuAction::MachineClone(id) => {
+                if let Some(m) = self
+                    .machines
+                    .iter()
+                    .find(|m| m.effective_id() == id)
+                    .cloned()
+                {
+                    let src = m.name.clone();
+                    self.open_dialog(
+                        DialogState::CloneMachine {
+                            machine_id: m.effective_id().to_string(),
+                            source_name: src.clone(),
+                            name: format!("{src}-copy"),
+                            error: None,
+                        },
+                        cx,
+                    );
+                }
+            }
+            ContextMenuAction::MachineEdit(id) => {
+                if let Some(m) = self
+                    .machines
+                    .iter()
+                    .find(|m| m.effective_id() == id)
+                    .cloned()
+                {
+                    self.open_dialog(
+                        DialogState::EditMachine {
+                            machine_id: m.effective_id().to_string(),
+                            name: m.name.clone(),
+                            cpus: m.cpus.to_string(),
+                            memory_gib: (m.memory_mib / 1024).to_string(),
+                            disk_gib: m.disk_gib.to_string(),
+                            error: None,
+                            error_field: 0,
+                        },
+                        cx,
+                    );
+                }
+            }
+            ContextMenuAction::MachinePorts(id) => {
+                self.navigate(Route::MachineDetail(id), cx);
+                self.machine_tab = MachineTab::Ports;
+                if let Some(detail_id) = self.machine_detail_id.clone() {
+                    self.inflight.remove(&ResourceKind::MachinePorts);
+                    self.request(BackendCommand::MachinePorts { id: detail_id });
+                }
+            }
             ContextMenuAction::MachineDelete(id) => {
                 if let Some(m) = self
                     .machines
@@ -2962,7 +3727,14 @@ impl AppModel {
                 }
             }
         }
-        self.focus_request = Some(FocusTarget::Root);
+        self.menu_index = 0;
+        if self.dialog.is_none() && self.confirm.is_none() && self.open_menu.is_none() {
+            // Ação direta (sem modal): devolve foco ao conteúdo.
+            self.focus_request = Some(self.restore_focus_target());
+        } else if self.open_menu.is_some() {
+            self.open_menu = None;
+            self.focus_request = Some(self.restore_focus_target());
+        }
         cx.notify();
     }
 
@@ -2974,11 +3746,11 @@ impl AppModel {
         cx: &mut Context<Self>,
     ) {
         let label = match action {
-            MachineActionKind::Start => "Iniciando…",
-            MachineActionKind::Stop => "Parando…",
-            MachineActionKind::Restart => "Reiniciando…",
+            MachineActionKind::Start => t!("Iniciando…").to_string(),
+            MachineActionKind::Stop => t!("Parando…").to_string(),
+            MachineActionKind::Restart => t!("Reiniciando…").to_string(),
         };
-        self.machine_pending.insert(id.clone(), label.to_string());
+        self.machine_pending.insert(id.clone(), label);
         self.send(BackendCommand::MachineAction { id, name, action });
         cx.notify();
     }
@@ -3077,21 +3849,31 @@ impl AppModel {
                 let ids = self.network_sel.selected_ids(&visible);
                 if let Some(id) = ids.first() {
                     if let Some(net) = self.networks.iter().find(|n| &n.id == id).cloned() {
-                        self.open_confirm(
-                            ConfirmAction::RemoveNetwork {
-                                id: net.id,
-                                name: net.name,
-                                in_use: !net.containers.is_empty(),
-                                containers: net.containers.len(),
-                            },
-                            cx,
-                        );
+                        if net.is_default {
+                            self.push_toast(
+                                ToastKind::Info,
+                                t!("Rede padrão não pode ser removida").to_string(),
+                                None,
+                                None,
+                            );
+                        } else {
+                            self.open_confirm(
+                                ConfirmAction::RemoveNetwork {
+                                    id: net.id,
+                                    name: net.name,
+                                    in_use: !net.containers.is_empty(),
+                                    containers: net.containers.len(),
+                                },
+                                cx,
+                            );
+                        }
                     }
                 }
             }
             Route::Machines => {
                 let visible = self.visible_machine_ids();
-                if let Some(id) = self.selected_machine_id(&visible) {
+                let ids = self.machine_sel.selected_ids(&visible);
+                if let Some(id) = ids.first() {
                     if let Some(machine) = self
                         .machines
                         .iter()
@@ -3117,7 +3899,12 @@ impl AppModel {
     }
 
     pub fn cycle_panel(&mut self, forward: bool) {
-        let order = [PanelFocus::Sidebar, PanelFocus::List, PanelFocus::Inspector];
+        let order = [
+            PanelFocus::Sidebar,
+            PanelFocus::List,
+            PanelFocus::Inspector,
+            PanelFocus::StatusBar,
+        ];
         let current = order
             .iter()
             .position(|p| *p == self.active_panel)
@@ -3128,6 +3915,31 @@ impl AppModel {
             (current + order.len() - 1) % order.len()
         };
         self.active_panel = order[next];
+        if self.active_panel == PanelFocus::List {
+            let is_list = matches!(
+                self.route,
+                Route::Containers
+                    | Route::Images
+                    | Route::Volumes
+                    | Route::Networks
+                    | Route::Machines
+            );
+            if is_list {
+                let count = match self.route {
+                    Route::Containers => self.visible_container_ids().len(),
+                    Route::Images => self.visible_image_ids().len(),
+                    Route::Volumes => self.visible_volume_ids().len(),
+                    Route::Networks => self.visible_network_ids().len(),
+                    Route::Machines => self.visible_machine_ids().len(),
+                    _ => 0,
+                };
+                let sel = self.current_selection_mut();
+                if count > 0 && sel.focused.is_none() {
+                    sel.focused = Some(0);
+                    sel.anchor = Some(0);
+                }
+            }
+        }
     }
 
     fn current_selection_mut(&mut self) -> &mut Selection {
@@ -3163,12 +3975,17 @@ impl AppModel {
         let alt = ks.modifiers.alt;
         let shift = ks.modifiers.shift;
 
+        // Ctrl+Q fecha o app mesmo com overlays abertos.
+        if ctrl && key.eq_ignore_ascii_case("q") {
+            cx.stop_propagation();
+            cx.quit();
+            return;
+        }
+
         if self.show_first_run {
             if key == "escape" || key == "enter" || key == "return" {
                 cx.stop_propagation();
-                self.show_first_run = false;
-                self.focus_request = Some(FocusTarget::Root);
-                cx.notify();
+                self.dismiss_first_run(cx);
             }
             return;
         }
@@ -3176,7 +3993,7 @@ impl AppModel {
             if key == "escape" || key == "f1" {
                 cx.stop_propagation();
                 self.show_shortcuts = false;
-                self.focus_request = Some(FocusTarget::Root);
+                self.focus_request = Some(self.restore_focus_target());
                 cx.notify();
             }
             return;
@@ -3190,7 +4007,33 @@ impl AppModel {
                 return;
             }
             if key == "tab" {
-                window.focus_next(cx);
+                cx.stop_propagation();
+                let next = if shift {
+                    if self.focus_is(&FocusTarget::ApprovalDeny, window) {
+                        FocusTarget::ApprovalAllow
+                    } else {
+                        FocusTarget::ApprovalDeny
+                    }
+                } else if self.focus_is(&FocusTarget::ApprovalAllow, window) {
+                    FocusTarget::ApprovalDeny
+                } else {
+                    FocusTarget::ApprovalAllow
+                };
+                self.focus_request = Some(next);
+                cx.notify();
+                return;
+            }
+            if key == "enter" || key == "return" {
+                cx.stop_propagation();
+                if let Some(id) = self.approval_dialog_id.clone() {
+                    let decision = if self.focus_is(&FocusTarget::ApprovalAllow, window) {
+                        ApprovalDecision::AllowOnce
+                    } else {
+                        ApprovalDecision::Deny
+                    };
+                    self.decide_approval(id, decision, cx);
+                }
+                return;
             }
             return;
         }
@@ -3201,7 +4044,31 @@ impl AppModel {
                 return;
             }
             if key == "tab" {
-                window.focus_next(cx);
+                cx.stop_propagation();
+                let order = self.confirm_focus_order();
+                if !order.is_empty() {
+                    let cur = order
+                        .iter()
+                        .position(|t| self.focus_is(t, window))
+                        .unwrap_or(0);
+                    let next = if shift {
+                        (cur + order.len() - 1) % order.len()
+                    } else {
+                        (cur + 1) % order.len()
+                    };
+                    self.focus_request = Some(order[next]);
+                    cx.notify();
+                }
+                return;
+            }
+            if key == "enter" || key == "return" {
+                cx.stop_propagation();
+                if self.focus_is(&FocusTarget::ConfirmCancel, window) {
+                    self.close_confirm(cx);
+                } else {
+                    self.confirm_execute(cx);
+                }
+                return;
             }
             return;
         }
@@ -3209,6 +4076,21 @@ impl AppModel {
             if key == "escape" {
                 cx.stop_propagation();
                 self.close_dialog(cx);
+                return;
+            }
+            if key == "tab" {
+                cx.stop_propagation();
+                let count = self.dialog_field_count().max(1);
+                let cur = (0..count)
+                    .find(|i| self.focus_is(&FocusTarget::DialogField(*i), window))
+                    .unwrap_or(0);
+                let next = if shift {
+                    (cur + count - 1) % count
+                } else {
+                    (cur + 1) % count
+                };
+                self.focus_request = Some(FocusTarget::DialogField(next));
+                cx.notify();
                 return;
             }
             if key == "enter" || key == "return" {
@@ -3219,14 +4101,42 @@ impl AppModel {
             return;
         }
         if self.palette_open {
+            if key == "escape"
+                || matches!(
+                    key,
+                    "up" | "down"
+                        | "home"
+                        | "end"
+                        | "pageup"
+                        | "pagedown"
+                        | "tab"
+                        | "enter"
+                        | "return"
+                )
+            {
+                self.on_palette_key(event, window, cx);
+            }
             return;
         }
         if self.open_menu.is_some() {
             if key == "escape" {
                 cx.stop_propagation();
-                self.open_menu = None;
-                self.focus_request = Some(FocusTarget::Root);
-                cx.notify();
+                self.close_menu(cx);
+                return;
+            }
+            if matches!(key, "up" | "down" | "home" | "end") {
+                cx.stop_propagation();
+                self.menu_move(key, cx);
+                return;
+            }
+            if matches!(key, "enter" | "return" | "space") {
+                cx.stop_propagation();
+                let idx = self.menu_index;
+                self.activate_menu_index(idx, cx);
+                return;
+            }
+            if key == "tab" {
+                cx.stop_propagation();
             }
             return;
         }
@@ -3242,15 +4152,15 @@ impl AppModel {
             self.navigate(Route::Settings, cx);
             return;
         }
-        if ctrl && key.eq_ignore_ascii_case("b") && !shift {
-            cx.stop_propagation();
-            self.sidebar_collapsed = !self.sidebar_collapsed;
-            cx.notify();
-            return;
-        }
         if ctrl && shift && key.eq_ignore_ascii_case("b") {
             cx.stop_propagation();
             self.inspector_open = !self.inspector_open;
+            cx.notify();
+            return;
+        }
+        if ctrl && key.eq_ignore_ascii_case("b") && !shift {
+            cx.stop_propagation();
+            self.sidebar_collapsed = !self.sidebar_collapsed;
             cx.notify();
             return;
         }
@@ -3262,11 +4172,11 @@ impl AppModel {
         }
         if ctrl && shift && key.eq_ignore_ascii_case("d") {
             cx.stop_propagation();
-            self.density = match self.density {
+            let next = match self.density {
                 Density::Comfortable => Density::Compact,
                 Density::Compact => Density::Comfortable,
             };
-            cx.notify();
+            self.set_density(next, cx);
             return;
         }
         if ctrl && shift && key.eq_ignore_ascii_case("l") {
@@ -3274,6 +4184,14 @@ impl AppModel {
             if self.route == Route::Containers {
                 self.inspector_open = true;
                 self.set_inspector_tab(InspectorTab::Logs, cx);
+            } else if matches!(self.route, Route::MachineDetail(_)) {
+                self.machine_tab = MachineTab::Logs;
+                self.machine_logs_loading = true;
+                if let Some(id) = self.machine_detail_id.clone() {
+                    self.inflight.remove(&ResourceKind::MachineLogs);
+                    self.request(BackendCommand::MachineLogs { id });
+                }
+                cx.notify();
             }
             return;
         }
@@ -3282,12 +4200,10 @@ impl AppModel {
             if self.route == Route::Containers {
                 self.inspector_open = true;
                 self.set_inspector_tab(InspectorTab::Terminal, cx);
+            } else if matches!(self.route, Route::MachineDetail(_)) {
+                self.machine_tab = MachineTab::Terminal;
+                cx.notify();
             }
-            return;
-        }
-        if ctrl && key.eq_ignore_ascii_case("q") {
-            cx.stop_propagation();
-            cx.quit();
             return;
         }
         if ctrl && key.eq_ignore_ascii_case("n") {
@@ -3368,6 +4284,13 @@ impl AppModel {
         if key == "f6" {
             cx.stop_propagation();
             self.cycle_panel(!shift);
+            if self.active_panel == PanelFocus::List && self.list_mode() {
+                let focused = self.current_selection_mut().focused;
+                if let Some(idx) = focused {
+                    self.scroll_focused_into_view(idx);
+                }
+            }
+            self.focus_request = Some(FocusTarget::Root);
             cx.notify();
             return;
         }
@@ -3399,34 +4322,47 @@ impl AppModel {
         }
         if key == "escape" {
             cx.stop_propagation();
-            if self.approval_dialog_id.is_some() {
-                self.approval_dialog_id = None;
-            } else if !self.selection_is_empty() {
-                self.clear_selections();
-                self.announce("Seleção limpa".to_string());
-            } else if matches!(self.route, Route::MachineDetail(_)) {
+            if matches!(self.route, Route::MachineDetail(_)) {
                 self.navigate(Route::Machines, cx);
                 return;
-            } else if self.route == Route::Agents && self.selected_audit.is_some() {
-                self.selected_audit = None;
-            } else if self.route == Route::Agents && self.selected_connection.is_some() {
-                self.selected_connection = None;
-            } else if self.route == Route::Containers && self.inspector_open {
-                if self.inspector_is_drawer(window) {
+            }
+            if self.list_mode() {
+                let drawer_open = self.inspector_is_drawer(window)
+                    && self.inspector_open
+                    && self.has_inspector_selection();
+                if drawer_open {
                     self.inspector_open = false;
-                } else {
+                    cx.notify();
+                    return;
+                }
+                if !self.selection_is_empty() {
+                    self.clear_selections();
+                    self.announce(t!("Seleção limpa").to_string());
+                    cx.notify();
+                    return;
+                }
+                if self.route == Route::Containers && self.selected_container_id.is_some() {
                     self.selected_container_id = None;
+                    self.container_inspect = None;
+                    cx.notify();
+                    return;
+                }
+            }
+            if self.route == Route::Agents {
+                if self.selected_audit.take().is_some() {
+                    cx.notify();
+                    return;
+                }
+                if self.selected_connection.take().is_some() {
+                    cx.notify();
+                    return;
                 }
             }
             cx.notify();
             return;
         }
 
-        let list_mode = matches!(
-            self.route,
-            Route::Containers | Route::Images | Route::Volumes | Route::Networks | Route::Machines
-        );
-        if !list_mode {
+        if !self.list_mode() {
             return;
         }
         let visible = match self.route {
@@ -3453,6 +4389,11 @@ impl AppModel {
             }
             return;
         }
+        if (key == "f10" && shift) || key == "menu" || key == "contextmenu" {
+            cx.stop_propagation();
+            self.open_context_for_focused(cx);
+            return;
+        }
         if count == 0 {
             return;
         }
@@ -3473,19 +4414,10 @@ impl AppModel {
                     };
                     sel.move_focus(delta, count, shift, &visible);
                 }
-                let focused = self.current_selection_mut().focused;
-                if self.route == Route::Containers {
-                    if let Some(index) = focused {
-                        if let Some(id) = visible.get(index).cloned() {
-                            self.select_container(&id, index, false, shift, cx);
-                        }
-                    }
-                } else if self.route == Route::Machines {
-                    if let Some(index) = focused {
-                        if let Some(id) = visible.get(index).cloned() {
-                            self.machine_sel.anchor = Some(index);
-                            let _ = id;
-                        }
+                if let Some(index) = self.current_selection_mut().focused {
+                    self.scroll_focused_into_view(index);
+                    if shift {
+                        self.announce_selection();
                     }
                 }
                 cx.notify();
@@ -3493,6 +4425,17 @@ impl AppModel {
             "space" => {
                 cx.stop_propagation();
                 self.current_selection_mut().toggle_focused(&visible);
+                if self.route == Route::Containers {
+                    if let Some(index) = self.container_sel.focused {
+                        if let Some(id) = visible.get(index).cloned() {
+                            if self.container_sel.is_selected(&id) {
+                                self.selected_container_id = Some(id);
+                            } else if self.selected_container_id.as_deref() == Some(id.as_str()) {
+                                self.selected_container_id = None;
+                            }
+                        }
+                    }
+                }
                 self.announce_selection();
                 cx.notify();
             }
@@ -3535,17 +4478,61 @@ impl AppModel {
             }
             "enter" | "return" => {
                 cx.stop_propagation();
-                if self.route == Route::Containers {
-                    self.inspector_open = true;
-                    self.focus_request = Some(FocusTarget::Root);
-                } else if self.route == Route::Machines {
-                    if let Some(id) = self.selected_machine_id(&visible) {
-                        self.navigate(Route::MachineDetail(id), cx);
+                match self.route {
+                    Route::Containers => {
+                        if let Some(index) = self.container_sel.focused {
+                            if let Some(id) = visible.get(index).cloned() {
+                                self.select_container(&id, index, false, false, cx);
+                                return;
+                            }
+                        }
+                        if self.selected_container_id.is_some() {
+                            self.inspector_open = true;
+                            cx.notify();
+                        }
                     }
+                    Route::Images => {
+                        if let Some(index) = self.image_sel.focused {
+                            if let Some(id) = visible.get(index).cloned() {
+                                self.image_sel.click(&id, index, &visible, false, false);
+                                self.inspector_open = true;
+                                self.announce_selection();
+                                cx.notify();
+                            }
+                        }
+                    }
+                    Route::Volumes => {
+                        if let Some(index) = self.volume_sel.focused {
+                            if let Some(id) = visible.get(index).cloned() {
+                                self.volume_sel.click(&id, index, &visible, false, false);
+                                self.inspector_open = true;
+                                self.announce_selection();
+                                cx.notify();
+                            }
+                        }
+                    }
+                    Route::Networks => {
+                        if let Some(index) = self.network_sel.focused {
+                            if let Some(id) = visible.get(index).cloned() {
+                                self.network_sel.click(&id, index, &visible, false, false);
+                                self.inspector_open = true;
+                                self.announce_selection();
+                                cx.notify();
+                            }
+                        }
+                    }
+                    Route::Machines => {
+                        if let Some(index) = self.machine_sel.focused {
+                            if let Some(id) = visible.get(index).cloned() {
+                                self.machine_sel.click(&id, index, &visible, false, false);
+                                self.open_machine_detail(id, cx);
+                            }
+                        }
+                    }
+                    _ => {}
                 }
-                cx.notify();
             }
-            "delete" | "backspace" if !ctrl && !shift => {
+            "delete" => {
                 cx.stop_propagation();
                 self.open_remove_selected_confirm(cx);
             }
@@ -3556,6 +4543,9 @@ impl AppModel {
 
 impl Render for AppModel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let viewport = window.viewport_size();
+        self.viewport_w = viewport.width.as_f32();
+        self.viewport_h = viewport.height.as_f32();
         let theme = Theme::resolve(
             self.theme_mode,
             self.density,
@@ -3574,6 +4564,66 @@ impl Render for AppModel {
             });
         }
         crate::views::render_root(self, &theme, window, cx)
+    }
+}
+
+/// Evento de auditoria serializado para copiar/exportar, já redigido no cliente.
+pub fn audit_event_export_json(event: &AuditEventVm) -> Value {
+    let payload = json!({
+        "id": event.id,
+        "ts": event.ts.map(|t| t.to_rfc3339()),
+        "client": event.client,
+        "session": event.session,
+        "origin": event.origin,
+        "action": event.capability,
+        "resource": event.resource,
+        "result": crate::i18n::audit_result_label(event.result),
+        "policy": event.policy,
+        "decision": event.decision,
+        "command": event.command,
+        "args": event.args_redacted,
+        "durationMs": event.duration_ms,
+        "exitCode": event.exit_code,
+        "traceId": event.trace_id,
+        "approvalId": event.approval_id,
+    });
+    crate::backend::view_models::redact_ui_json(&payload)
+}
+
+pub fn audit_export_jsonl(events: &[AuditEventVm]) -> String {
+    events
+        .iter()
+        .map(|e| audit_event_export_json(e).to_string())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub fn confirm_focus_order_for(has_phrase: bool) -> Vec<FocusTarget> {
+    let mut order = vec![FocusTarget::ConfirmCancel];
+    if has_phrase {
+        order.push(FocusTarget::ConfirmPhrase);
+    }
+    order.push(FocusTarget::ConfirmOk);
+    order
+}
+
+pub fn palette_shows_container_actions(route: &Route) -> bool {
+    matches!(route, Route::Containers)
+}
+
+fn palette_group(pt: &'static str, en: &'static str) -> &'static str {
+    if crate::i18n::is_pt_br() {
+        pt
+    } else {
+        en
+    }
+}
+
+pub fn confirm_phrase_for(action: &ConfirmAction) -> Option<String> {
+    match action {
+        ConfirmAction::SetPolicyTrusted => Some(t!("LIBERAR TUDO").to_string()),
+        ConfirmAction::PruneVolumes { .. } => Some(t!("remover tudo").to_string()),
+        _ => None,
     }
 }
 
@@ -3605,7 +4655,21 @@ fn set_edit_machine_error(model: &mut AppModel, field: usize, err: FieldError) {
 }
 
 pub fn choose_initial_locale() -> String {
-    "pt-BR".to_string()
+    let config_locale = fs::read_to_string(Paths::from_env().config_file)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|value| {
+            value
+                .get("general.language")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        });
+    let env_locale = std::env::var("LC_ALL")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .or_else(|| std::env::var("LC_MESSAGES").ok().filter(|v| !v.is_empty()))
+        .or_else(|| std::env::var("LANG").ok().filter(|v| !v.is_empty()));
+    crate::i18n::resolve_locale(config_locale.as_deref(), env_locale.as_deref())
 }
 
 pub fn window_appearance_dark(window: &Window) -> bool {
@@ -3849,11 +4913,140 @@ pub fn engine_summary(daemon: &DaemonStatus) -> (String, String) {
             let suffix = if *engine_reachable {
                 String::new()
             } else {
-                " · aguardando engine".to_string()
+                format!(" · {}", t!("aguardando engine"))
             };
-            (format!("Podman {version} · {mode}"), suffix)
+            (
+                t!(
+                    "Podman %{version} · %{mode}",
+                    version = version,
+                    mode = mode
+                )
+                .to_string(),
+                suffix,
+            )
         }
-        DaemonStatus::Offline { .. } => ("Daemon offline".to_string(), String::new()),
-        DaemonStatus::Unknown => ("Conectando ao daemon…".to_string(), String::new()),
+        DaemonStatus::Offline { .. } => (t!("Daemon offline").to_string(), String::new()),
+        DaemonStatus::Unknown => (t!("Conectando ao daemon…").to_string(), String::new()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::view_models::{AuditEventVm, AuditResult};
+
+    #[test]
+    fn confirm_phrases_follow_locale() {
+        let _ = crate::i18n::set_locale("pt-BR");
+        assert_eq!(
+            confirm_phrase_for(&ConfirmAction::SetPolicyTrusted).as_deref(),
+            Some("LIBERAR TUDO")
+        );
+        assert_eq!(
+            confirm_phrase_for(&ConfirmAction::PruneVolumes { count: 2 }).as_deref(),
+            Some("remover tudo")
+        );
+        assert_eq!(
+            confirm_phrase_for(&ConfirmAction::RevokeAllConnections),
+            None
+        );
+        crate::i18n::set_locale("en-US");
+        assert_eq!(
+            confirm_phrase_for(&ConfirmAction::SetPolicyTrusted).as_deref(),
+            Some("ALLOW EVERYTHING")
+        );
+        assert_eq!(
+            confirm_phrase_for(&ConfirmAction::PruneVolumes { count: 2 }).as_deref(),
+            Some("remove all")
+        );
+        crate::i18n::set_locale("pt-BR");
+    }
+
+    #[test]
+    fn gui_prefs_roundtrip_and_permissions() {
+        let dir = std::env::temp_dir().join(format!(
+            "podstack-gui-prefs-{}-{}",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let path = dir.join("gui.json");
+        let prefs = GuiPrefs {
+            first_run_done: true,
+            density: Some("compact".into()),
+            reduced_motion: Some(true),
+            theme: Some("light".into()),
+        };
+        save_gui_prefs(&path, &prefs).unwrap();
+        let loaded = load_gui_prefs(&path);
+        assert_eq!(loaded, prefs);
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn palette_entries_are_route_contextual() {
+        let _ = crate::i18n::set_locale("pt-BR");
+        assert!(palette_shows_container_actions(&Route::Containers));
+        assert!(!palette_shows_container_actions(&Route::Settings));
+        assert!(!palette_shows_container_actions(&Route::Home));
+        assert!(!palette_shows_container_actions(&Route::Agents));
+        assert!(Route::Settings.nav_index().is_none());
+        assert_eq!(Route::Containers.nav_index(), Some(2));
+    }
+
+    #[test]
+    fn confirm_focus_trap_order_is_safe_and_contained() {
+        assert_eq!(
+            confirm_focus_order_for(false),
+            vec![FocusTarget::ConfirmCancel, FocusTarget::ConfirmOk]
+        );
+        assert_eq!(
+            confirm_focus_order_for(true),
+            vec![
+                FocusTarget::ConfirmCancel,
+                FocusTarget::ConfirmPhrase,
+                FocusTarget::ConfirmOk
+            ]
+        );
+        // A ordem nunca sai do modal: primeiro foco é sempre Cancelar.
+        assert_eq!(confirm_focus_order_for(true)[0], FocusTarget::ConfirmCancel);
+    }
+
+    #[test]
+    fn first_run_prefs_default_not_done() {
+        assert!(!GuiPrefs::default().first_run_done);
+    }
+
+    #[test]
+    fn audit_export_json_redacts_secrets() {
+        let _ = crate::i18n::set_locale("pt-BR");
+        let event = AuditEventVm {
+            id: "ev_1".into(),
+            seq: 1,
+            ts: None,
+            client: "Claude Code".into(),
+            session: "7f3a".into(),
+            origin: "MCP".into(),
+            capability: "containers.remove".into(),
+            action_label: "remover um container".into(),
+            resource: "api".into(),
+            result: AuditResult::DeniedUser,
+            policy: "ask".into(),
+            decision: "user".into(),
+            command: Some("curl -H 'Authorization: Bearer segredo123'".into()),
+            args_redacted: "{\"token\":\"segredo123\"}".into(),
+            duration_ms: Some(10),
+            exit_code: None,
+            trace_id: None,
+            approval_id: None,
+        };
+        let value = audit_event_export_json(&event);
+        let text = value.to_string();
+        assert!(!text.contains("segredo123"));
+        assert!(text.contains("Negada"));
+        let jsonl = audit_export_jsonl(&[event]);
+        assert!(!jsonl.contains("segredo123"));
     }
 }
