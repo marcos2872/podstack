@@ -108,7 +108,7 @@ interface Subscription { subscriptionId: string }
 | `system.engineStart` | `{}` | `{started, socket}` — ativa o `podman.socket` rootless (`systemctl --user start`) e refaz o ping; no modo rootful retorna `PODSTACK_UNSUPPORTED` com a remediação administrativa |
 | `system.emulation` | `{}` | `{hostArch, handlers:[{name,interpreter,enabled}], foreignEmulation}` |
 | `system.hello` | `{client, version, api}` | `{apiVersion, daemonVersion, podman:{version,api,socket,rootless}}` |
-| `system.status` | `{}` | `{state, engine, daemonVersion, podman:{apiVersion, socket, mode}, error?}` — `state` é `ok`/`error`, `engine` é `running`/`unavailable`; `error` só existe quando o ping falha |
+| `system.status` | `{}` | `{apiVersion, daemonVersion, state, engine:{mode, socket, reachable, version, apiVersion, note?}, agent:{policy, execEnabled, filesEnabled}}` — `engine.reachable` é sondado de forma assíncrona e curta em `GET /version` (fallback `/_ping`); `engine.version`/`engine.apiVersion` vêm do Podman (ou `null`); `note` só aparece quando o socket está indisponível/timeout/resposta inválida |
 | `system.doctor` | `{deep?:bool}` | `{checks:[{id,status,detail,remediation}]}` |
 | `system.report` | `{includeLogs?:bool}` | `{path, bytes, sha256}` |
 | `system.df` | `{detailed?:bool}` | `{json, detailed, sections, totalReclaimableBytes}` |

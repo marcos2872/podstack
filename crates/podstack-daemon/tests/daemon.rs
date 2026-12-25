@@ -124,6 +124,9 @@ async fn control_socket_serves_system_and_stub_errors() {
         .await
         .expect("status");
     assert_eq!(status["state"], json!("ok"));
+    assert_eq!(status["engine"]["reachable"], json!(false));
+    assert!(status["engine"]["version"].is_null());
+    assert!(status["engine"]["note"].as_str().is_some());
 
     let caps = client
         .call("system.capabilities", json!({}))
