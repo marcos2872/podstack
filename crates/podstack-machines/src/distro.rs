@@ -8,7 +8,8 @@ use podstack_protocol::RpcError;
 use sha2::{Digest, Sha256, Sha512};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -156,7 +157,13 @@ fn read_sidecar(path: &Path) -> Option<serde_json::Value> {
     serde_json::from_slice(&bytes).ok()
 }
 
-fn sidecar_matches(sidecar: &serde_json::Value, image: &DistroImage, file_size: u64) -> bool {
+fn file_mtime_ns(meta: &fs::Metadata) -> i64 {
+    meta.mtime()
+        .saturating_mul(1_000_000_000)
+        .saturating_add(meta.mtime_nsec())
+}
+
+fn sidecar_base_matches(sidecar: &serde_json::Value, image: &DistroImage, file_size: u64) -> bool {
     if file_size == 0 || image.size <= 0 || file_size as i64 != image.size {
         return false;
     }
@@ -177,8 +184,28 @@ fn sidecar_matches(sidecar: &serde_json::Value, image: &DistroImage, file_size: 
     sidecar.get("size").and_then(|v| v.as_u64()) == Some(file_size)
 }
 
+fn sidecar_matches(
+    sidecar: &serde_json::Value,
+    image: &DistroImage,
+    path: &Path,
+    file_size: u64,
+    mtime_ns: i64,
+) -> bool {
+    if !sidecar_base_matches(sidecar, image, file_size) {
+        return false;
+    }
+    // Se os metadados batem com o que foi verificado na gravação, confia no
+    // sidecar; qualquer mudança re-hasheia o arquivo antes de dizer cached.
+    if sidecar.get("mtimeNs").and_then(serde_json::Value::as_i64) == Some(mtime_ns) {
+        return true;
+    }
+    hash_file(path, &image.algorithm)
+        .map(|actual| actual.eq_ignore_ascii_case(&image.checksum))
+        .unwrap_or(false)
+}
+
 /// Sidecar gravado por `seed_cached_image` (somente builds de teste).
-fn test_fixture_sidecar(sidecar: &serde_json::Value, image: &DistroImage) -> bool {
+fn test_fixture_sidecar(sidecar: &serde_json::Value, image: &DistroImage, mtime_ns: i64) -> bool {
     if !cfg!(test) {
         return false;
     }
@@ -191,6 +218,7 @@ fn test_fixture_sidecar(sidecar: &serde_json::Value, image: &DistroImage) -> boo
         .unwrap_or("");
     checksum.eq_ignore_ascii_case(&image.checksum)
         && sidecar.get("algorithm").and_then(|v| v.as_str()) == Some(image.algorithm.as_str())
+        && sidecar.get("mtimeNs").and_then(serde_json::Value::as_i64) == Some(mtime_ns)
 }
 
 pub fn is_cached(data_dir: &Path, image: &DistroImage) -> bool {
@@ -207,7 +235,9 @@ pub fn is_cached(data_dir: &Path, image: &DistroImage) -> bool {
     let Some(sidecar) = read_sidecar(&sidecar_path(data_dir, image)) else {
         return false;
     };
-    test_fixture_sidecar(&sidecar, image) || sidecar_matches(&sidecar, image, meta.len())
+    let mtime_ns = file_mtime_ns(&meta);
+    test_fixture_sidecar(&sidecar, image, mtime_ns)
+        || sidecar_matches(&sidecar, image, &path, meta.len(), mtime_ns)
 }
 
 fn to_image(t: &Template, data_dir: &Path) -> DistroImage {
@@ -330,11 +360,15 @@ fn hash_file(path: &Path, algorithm: &str) -> std::io::Result<String> {
 }
 
 fn write_sidecar(data_dir: &Path, image: &DistroImage, size: u64) -> Result<(), RpcError> {
+    let mtime_ns = fs::metadata(cache_path(data_dir, image))
+        .map(|meta| file_mtime_ns(&meta))
+        .unwrap_or(0);
     let payload = serde_json::json!({
         "url": image.url,
         "checksum": image.checksum,
         "algorithm": image.algorithm,
         "size": size,
+        "mtimeNs": mtime_ns,
         "date": now_iso(),
     });
     let bytes = serde_json::to_vec_pretty(&payload).map_err(|e| {
@@ -367,11 +401,15 @@ pub fn seed_cached_image(
         // Fixtures podem ser menores que o tamanho real do catálogo; o sidecar
         // registra o tamanho do arquivo presente.
     }
+    let mtime_ns = fs::metadata(&target)
+        .map(|meta| file_mtime_ns(&meta))
+        .unwrap_or(0);
     let payload = serde_json::json!({
         "url": sidecar_image.url,
         "checksum": sidecar_image.checksum,
         "algorithm": sidecar_image.algorithm,
         "size": bytes.len(),
+        "mtimeNs": mtime_ns,
         "fixture": true,
         "date": now_iso(),
     });
@@ -386,9 +424,6 @@ pub fn seed_cached_image(
     Ok(target)
 }
 
-const LOCK_STALE_SECONDS: u64 = 6 * 3600;
-const LOCK_EMPTY_GRACE_SECONDS: u64 = 30;
-
 fn now_unix_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -396,56 +431,9 @@ fn now_unix_secs() -> u64 {
         .unwrap_or(0)
 }
 
-fn pid_alive(pid: u32) -> bool {
-    if pid == 0 || pid > i32::MAX as u32 {
-        return false;
-    }
-    // SAFETY: kill(pid, 0) apenas sonda existência/permissão do processo.
-    let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
-    if rc == 0 {
-        return true;
-    }
-    std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
-}
-
-fn lock_is_stale(path: &Path) -> bool {
-    let Ok(metadata) = fs::metadata(path) else {
-        return false;
-    };
-    let age = metadata
-        .modified()
-        .ok()
-        .and_then(|modified| modified.elapsed().ok())
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let Ok(contents) = fs::read_to_string(path) else {
-        // Lock ilegível: só considera obsoleto depois da carência.
-        return age > LOCK_EMPTY_GRACE_SECONDS;
-    };
-    let trimmed = contents.trim();
-    if trimmed.is_empty() {
-        return age > LOCK_EMPTY_GRACE_SECONDS;
-    }
-    let mut lines = trimmed.lines();
-    let pid_line = lines.next().unwrap_or("").trim();
-    let Ok(pid) = pid_line.parse::<u32>() else {
-        // Conteúdo inválido não vazio: lock antigo/corrompido.
-        return true;
-    };
-    if let Some(ts_line) = lines.next().and_then(|l| l.trim().parse::<u64>().ok()) {
-        let now = now_unix_secs();
-        if ts_line.saturating_add(LOCK_STALE_SECONDS) < now {
-            return true;
-        }
-    } else if age > LOCK_STALE_SECONDS {
-        return true;
-    }
-    !pid_alive(pid)
-}
-
 #[derive(Debug)]
 struct LockGuard {
-    path: PathBuf,
+    file: File,
 }
 
 impl LockGuard {
@@ -455,47 +443,57 @@ impl LockGuard {
 
     fn acquire_with_timeout(path: &Path, timeout: Duration) -> Result<Self, RpcError> {
         let deadline = Instant::now() + timeout;
+        let mut file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .mode(0o600)
+            .open(path)
+            .map_err(|e| io_error("Não foi possível abrir o lock do cache.", e.to_string()))?;
         loop {
-            match OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .mode(0o600)
-                .open(path)
-            {
-                Ok(mut f) => {
-                    let payload = format!("{}\n{}\n", std::process::id(), now_unix_secs());
-                    let _ = f.write_all(payload.as_bytes());
-                    return Ok(Self {
-                        path: path.to_path_buf(),
-                    });
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    if lock_is_stale(path) {
-                        let _ = fs::remove_file(path);
-                        continue;
-                    }
-                    if Instant::now() >= deadline {
-                        return Err(io_error(
-                            "Outro download da mesma imagem está em andamento.",
-                            path.to_string_lossy(),
-                        ));
-                    }
-                    std::thread::sleep(Duration::from_millis(100));
-                }
-                Err(e) => {
-                    return Err(io_error(
-                        "Não foi possível criar o lock do cache.",
-                        e.to_string(),
-                    ));
-                }
+            // SAFETY: flock em fd válido; o lock é liberado pelo kernel quando o
+            // descritor fecha (inclusive em crash), sem heurística de PID.
+            let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+            if rc == 0 {
+                let _ = file.set_len(0);
+                let _ = file
+                    .write_all(format!("{}\n{}\n", std::process::id(), now_unix_secs()).as_bytes());
+                let _ = file.flush();
+                return Ok(Self { file });
             }
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
+            if !matches!(
+                err.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+            ) && err.raw_os_error() != Some(libc::EAGAIN)
+            {
+                return Err(io_error(
+                    "Não foi possível obter o lock do cache.",
+                    err.to_string(),
+                ));
+            }
+            if Instant::now() >= deadline {
+                return Err(io_error(
+                    "Outro download da mesma imagem está em andamento.",
+                    path.to_string_lossy(),
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(100));
         }
     }
 }
 
 impl Drop for LockGuard {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
+        // O flock é liberado explicitamente; o arquivo permanece no disco
+        // para evitar a corrida de unlink/recriação entre waiters.
+        // SAFETY: fd válido enquanto `self.file` vive.
+        unsafe {
+            libc::flock(self.file.as_raw_fd(), libc::LOCK_UN);
+        }
     }
 }
 
@@ -535,9 +533,12 @@ pub fn ensure(
 
     if target.is_file() {
         let sidecar = read_sidecar(&sidecar_path(data_dir, image));
+        let current_mtime_ns = fs::metadata(&target)
+            .map(|meta| file_mtime_ns(&meta))
+            .unwrap_or(0);
         if sidecar
             .as_ref()
-            .is_some_and(|sidecar| test_fixture_sidecar(sidecar, image))
+            .is_some_and(|sidecar| test_fixture_sidecar(sidecar, image, current_mtime_ns))
         {
             return Ok(target);
         }
@@ -698,48 +699,66 @@ mod tests {
     use super::*;
 
     #[test]
-    fn stale_lock_with_dead_pid_is_recovered() {
+    fn existing_lock_file_without_flock_holder_is_acquired() {
         let dir = tempfile::tempdir().unwrap();
         let lock = dir.path().join("image.lock");
-        fs::write(&lock, "2147483646\n1\n").unwrap();
+        fs::write(&lock, "2147483646\n1\nnot-a-pid\n").unwrap();
         let guard = LockGuard::acquire_with_timeout(&lock, Duration::from_millis(300))
-            .expect("lock obsoleto deve ser recuperado");
+            .expect("lock livre deve ser adquirido");
         assert!(lock.exists());
         assert!(fs::read_to_string(&lock)
             .unwrap()
             .starts_with(&format!("{}\n", std::process::id())));
         drop(guard);
-        assert!(!lock.exists());
-    }
-
-    #[test]
-    fn stale_lock_malformed_and_old_is_recovered() {
-        let dir = tempfile::tempdir().unwrap();
-        let lock = dir.path().join("image.lock");
-        fs::write(&lock, "not-a-pid\n").unwrap();
-        let guard = LockGuard::acquire_with_timeout(&lock, Duration::from_millis(300)).unwrap();
-        drop(guard);
-
-        // PID vivo mas timestamp além do limite de obsolescência.
-        fs::write(&lock, format!("{}\n1\n", std::process::id())).unwrap();
+        // O arquivo permanece (flock, não unlink) e pode ser reusado.
+        assert!(lock.exists());
         let guard = LockGuard::acquire_with_timeout(&lock, Duration::from_millis(300)).unwrap();
         drop(guard);
     }
 
     #[test]
-    fn active_lock_blocks_other_acquire_until_deadline() {
+    fn active_lock_blocks_other_acquire_until_release() {
         let dir = tempfile::tempdir().unwrap();
         let lock = dir.path().join("image.lock");
-        fs::write(
-            &lock,
-            format!("{}\n{}\n", std::process::id(), now_unix_secs()),
-        )
-        .unwrap();
+        let held = LockGuard::acquire_with_timeout(&lock, Duration::from_millis(300)).unwrap();
         let err = LockGuard::acquire_with_timeout(&lock, Duration::from_millis(150)).unwrap_err();
         assert!(err.message.contains("em andamento"), "{}", err.message);
-        assert!(lock.exists());
-        fs::remove_file(&lock).unwrap();
-        let guard = LockGuard::acquire_with_timeout(&lock, Duration::from_millis(150)).unwrap();
+        drop(held);
+        let guard = LockGuard::acquire_with_timeout(&lock, Duration::from_millis(300)).unwrap();
         drop(guard);
+    }
+
+    #[test]
+    fn concurrent_lock_holders_are_mutually_exclusive() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Barrier};
+        let dir = tempfile::tempdir().unwrap();
+        let lock = dir.path().join("image.lock");
+        let active = Arc::new(AtomicUsize::new(0));
+        let max_seen = Arc::new(AtomicUsize::new(0));
+        let barrier = Arc::new(Barrier::new(4));
+        let mut handles = Vec::new();
+        for _ in 0..4 {
+            let lock = lock.clone();
+            let active = Arc::clone(&active);
+            let max_seen = Arc::clone(&max_seen);
+            let barrier = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                for _ in 0..8 {
+                    let guard =
+                        LockGuard::acquire_with_timeout(&lock, Duration::from_secs(5)).unwrap();
+                    let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+                    max_seen.fetch_max(now, Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(2));
+                    active.fetch_sub(1, Ordering::SeqCst);
+                    drop(guard);
+                }
+            }));
+        }
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        assert_eq!(max_seen.load(Ordering::SeqCst), 1);
     }
 }

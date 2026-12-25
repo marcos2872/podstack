@@ -195,13 +195,23 @@ where
     let spawned = std::thread::Builder::new()
         .name("podstack-machine-op".into())
         .spawn(move || {
-            let value = job();
+            let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)) {
+                Ok(value) => Ok(value),
+                Err(payload) => {
+                    let detail = payload
+                        .downcast_ref::<&str>()
+                        .map(|s| (*s).to_string())
+                        .or_else(|| payload.downcast_ref::<String>().cloned())
+                        .unwrap_or_else(|| "panic".to_string());
+                    Err(format!("panic na operação de máquina: {detail}"))
+                }
+            };
             let waker = {
                 let mut guard = match thread_state.lock() {
                     Ok(guard) => guard,
                     Err(poisoned) => poisoned.into_inner(),
                 };
-                guard.result = Some(Ok(value));
+                guard.result = Some(result);
                 guard.waker.take()
             };
             if let Some(waker) = waker {
@@ -1281,6 +1291,86 @@ while True:
         scp_log: PathBuf,
     }
 
+    fn fake_process_alive(pid: i32) -> bool {
+        let mut status = 0;
+        // SAFETY: waitpid/kill sem ponteiros inválidos.
+        let rc = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+        if rc == pid {
+            return false; // filho terminou e foi colhido
+        }
+        if rc == 0 {
+            return true; // filho ainda vivo
+        }
+        let kill_rc = unsafe { libc::kill(pid, 0) };
+        kill_rc == 0
+    }
+
+    fn fake_process_matches(pid: i32) -> bool {
+        let Ok(cmdline) = fs::read(format!("/proc/{pid}/cmdline")) else {
+            return false;
+        };
+        let text = String::from_utf8_lossy(&cmdline);
+        text.contains("fake-qemu") || text.contains("fake-virtiofsd")
+    }
+
+    impl Drop for FakeSetup {
+        fn drop(&mut self) {
+            let mut pids: Vec<i32> = Vec::new();
+            if let Ok(entries) = fs::read_dir(&self.data_dir) {
+                for entry in entries.flatten() {
+                    let dir = entry.path();
+                    if !dir.is_dir() {
+                        continue;
+                    }
+                    if let Ok(files) = fs::read_dir(&dir) {
+                        for file in files.flatten() {
+                            let path = file.path();
+                            if path.extension().and_then(|ext| ext.to_str()) != Some("pid") {
+                                continue;
+                            }
+                            if let Ok(text) = fs::read_to_string(&path) {
+                                if let Ok(pid) = text.trim().parse::<i32>() {
+                                    if pid > 0 {
+                                        pids.push(pid);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            pids.sort_unstable();
+            pids.dedup();
+            pids.retain(|pid| fake_process_matches(*pid));
+            for pid in &pids {
+                // SAFETY: sinal para PID validado como processo fake dos testes.
+                unsafe {
+                    libc::kill(*pid, libc::SIGTERM);
+                }
+            }
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(800);
+            while std::time::Instant::now() < deadline {
+                if !pids.iter().any(|pid| fake_process_alive(*pid)) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            for pid in &pids {
+                if fake_process_alive(*pid) {
+                    unsafe {
+                        libc::kill(*pid, libc::SIGKILL);
+                    }
+                }
+            }
+            for _ in 0..20 {
+                if !pids.iter().any(|pid| fake_process_alive(*pid)) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+    }
+
     fn setup_fakes(env: &mut EnvGuard) -> FakeSetup {
         let root = tempfile::tempdir().unwrap();
         let bin = root.path().join("bin");
@@ -2031,6 +2121,24 @@ while True:
     }
 
     #[test]
+    fn machine_blocking_panic_returns_error_instead_of_hanging() {
+        let mut fut = Box::pin(spawn_machine_blocking(|| -> u32 { panic!("boom no job") }));
+        let waker = Arc::new(ThreadWaker(std::thread::current())).into();
+        let mut cx = Context::from_waker(&waker);
+        let result = loop {
+            match fut.as_mut().poll(&mut cx) {
+                Poll::Ready(result) => break result,
+                Poll::Pending => std::thread::sleep(std::time::Duration::from_millis(5)),
+            }
+        };
+        let err = result.expect_err("panic deve virar erro");
+        assert!(
+            err.contains("panic") && err.contains("boom no job"),
+            "{err}"
+        );
+    }
+
+    #[test]
     fn virtiofs_process_lifecycle_with_fake_binary() {
         let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut env = EnvGuard::new();
@@ -2349,6 +2457,15 @@ while True:
         let path = distro::ensure(&data_dir, &base, None).unwrap();
         assert_eq!(fs::read(&path).unwrap(), payload);
         assert!(distro::is_cached(&data_dir, &base));
+        // Cache adulterado (mesmo tamanho) não é mais reportado como cached.
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let mut tampered = payload.to_vec();
+        tampered[0] ^= 0xff;
+        fs::write(&path, &tampered).unwrap();
+        assert!(
+            !distro::is_cached(&data_dir, &base),
+            "is_cached aceitou arquivo adulterado com mesmo tamanho"
+        );
         // Cache adulterado não é reutilizado: ensure revalida e recria do fixture.
         fs::write(&path, b"corrupted-cache-bytes").unwrap();
         let cleaned = distro::ensure(&data_dir, &base, None).unwrap();
@@ -2456,6 +2573,52 @@ while True:
         assert_eq!(meta["state"], "error");
         assert!(!meta["error"].as_str().unwrap_or("").is_empty());
         assert_ne!(meta["state"], "starting");
+    }
+
+    #[test]
+    fn ports_set_persist_failure_keeps_old_ports_and_surfaces_restart_error() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut env = EnvGuard::new();
+        let fakes = setup_fakes(&mut env);
+        seed_image(&fakes.data_dir);
+        let service = MachinesService::with_data_dir(fakes.data_dir.to_string_lossy());
+        let machine = create_machine(&service, "dev", false);
+        let id = machine["id"].as_str().unwrap().to_string();
+        let before_ports = machine["ports"].clone();
+        let bad_qemu = fakes.root.path().join("bin").join("bad-qemu");
+        write_exec(&bad_qemu, "#!/bin/sh\nexit 1\n");
+        env.set("PODSTACK_QEMU_BIN", &bad_qemu.to_string_lossy());
+
+        // Torna config.json impossível de sobrescrever (diretório) para forçar
+        // falha de persistência após parar a VM.
+        let config_path = fakes.data_dir.join(&id).join("config.json");
+        fs::remove_file(&config_path).unwrap();
+        fs::create_dir_all(&config_path).unwrap();
+
+        let err = service
+            .dispatch(
+                "machines.ports.set",
+                json!({"id": "dev", "ports": [{"hostPort": 8080, "guestPort": 80, "protocol": "tcp"}]}),
+            )
+            .unwrap_err();
+        assert!(
+            err.message.contains("não reiniciou"),
+            "erro de restart deveria ficar visível: {err:?}"
+        );
+        let meta = service
+            .dispatch("machines.get", json!({"id": "dev"}))
+            .unwrap();
+        assert_eq!(
+            meta["ports"], before_ports,
+            "portas antigas deveriam permanecer após falha de persistência"
+        );
+        assert!(
+            !meta["ports"]
+                .as_array()
+                .map(|items| items.iter().any(|p| p["hostPort"] == json!(8080)))
+                .unwrap_or(false),
+            "porta nova não pode ter sido salva: {meta}"
+        );
     }
 
     #[test]

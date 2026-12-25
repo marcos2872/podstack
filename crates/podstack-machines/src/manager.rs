@@ -1381,10 +1381,14 @@ impl Manager {
             let existing = self.existing()?;
             match ensure_ports_available(&existing, &meta.id, &next[1..]) {
                 Ok(()) => {
-                    meta.ports = next;
-                    meta.ssh_port = ssh_port.host_port;
-                    if let Err(e) = self.store.persist(&meta) {
-                        change_error = Some(e);
+                    // Só troca a meta em memória após persistir com sucesso;
+                    // falha de persistência/revalidação mantém as portas antigas.
+                    let mut candidate = meta.clone();
+                    candidate.ports = next;
+                    candidate.ssh_port = ssh_port.host_port;
+                    match self.store.persist(&candidate) {
+                        Ok(saved) => meta = saved,
+                        Err(e) => change_error = Some(e),
                     }
                 }
                 Err(e) => {
@@ -1402,12 +1406,30 @@ impl Manager {
                     }
                 }
                 Err(e) => {
-                    if change_error.is_none() {
-                        change_error = Some(conflict_hint(
-                            "As portas foram atualizadas, mas a machine não reiniciou.",
-                            err_text(&e),
-                            "Inicie a machine manualmente; os metadados já foram salvos.",
-                        ));
+                    let restart_err = conflict_hint(
+                        "As portas foram atualizadas, mas a machine não reiniciou.",
+                        err_text(&e),
+                        "Inicie a machine manualmente; os metadados já foram salvos.",
+                    );
+                    match change_error {
+                        None => change_error = Some(restart_err),
+                        Some(mut previous) => {
+                            previous.message = format!(
+                                "{}; além disso, a machine não reiniciou: {}",
+                                previous.message,
+                                err_text(&e)
+                            );
+                            if let Some(map) = previous
+                                .data
+                                .as_mut()
+                                .and_then(|value| value.as_object_mut())
+                            {
+                                map.insert("restartError".into(), json!(err_text(&e)));
+                            } else {
+                                previous.data = Some(json!({"restartError": err_text(&e)}));
+                            }
+                            change_error = Some(previous);
+                        }
                     }
                 }
             }
