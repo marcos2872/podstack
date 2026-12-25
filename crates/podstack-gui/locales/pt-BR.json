@@ -696,5 +696,11 @@
   "remover uma imagem": "remover uma imagem",
   "remover uma rede": "remover uma rede",
   "restaurar um snapshot": "restaurar um snapshot",
-  "transferir um arquivo": "transferir um arquivo"
+  "transferir um arquivo": "transferir um arquivo",
+  "LOCAL → DESTINO": "LOCAL → DESTINO",
+  "PROTOCOLO": "PROTOCOLO",
+  "REDE": "REDE",
+  "RÓTULO": "RÓTULO",
+  "fixo": "fixo",
+  "Portas encaminhadas": "Portas encaminhadas"
 }
