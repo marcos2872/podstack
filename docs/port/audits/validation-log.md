@@ -591,3 +591,98 @@ Binários de `target/debug`:
 
 - Runtime GUI/Wayland, screenshots, QEMU/KVM reais, RPM/DEB; aprovação interativa de tool
   destrutiva via MCP; timings reais de concorrência GUI/daemon.
+
+---
+
+## Review 4 — pós-correções e encerramento (HEAD `34e5ba9`)
+
+> **Data:** 2026-12-25 · branch `feat/rust-gpui-port`, HEAD `34e5ba9` (resoluções Must/Should
+> de `docs/port/reviews/review-4.md`: entrada de projeto por `projectPath` canônico e
+> `persist_state_best_effort` com fallback `commit_index`); árvore sem alterações de fonte
+> nesta validação; `Cargo.lock` sem diff. Limites: `CARGO_BUILD_JOBS=2`,
+> `CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_TARGET_DIR=.../target`, comandos sequenciais com
+> `timeout`.
+
+### Matriz PASS/FAIL
+
+| Etapa / alvo | Resultado | Evidência |
+|---|---|---|
+| `git status --short` | **PASS** | árvore limpa (sem `??`, inclusive sem `target-mcp/`); `Cargo.lock` sem diff |
+| `cargo fmt --all -- --check` | **PASS** | exit 0, 0 diffs |
+| `cargo check --workspace --exclude podstack-gui --all-targets` | **PASS** | exit 0, 0 warnings (4,19 s) |
+| `cargo test --workspace --exclude podstack-gui -- --test-threads=2` | **PASS** | **198/198** em 28 suítes (0 falhas/ignorados; antes 196; +2 testes das correções do Review 4) |
+| `cargo clippy --workspace --exclude podstack-gui --all-targets -- -D warnings` | **PASS** | **exit 0**, 0 warnings |
+| `cargo check -p podstack-gui --all-targets` | **PASS** | exit 0, 0 warnings (0,62 s) |
+| `cargo test -p podstack-gui --lib` (2×) | **PASS** | execução 1: **99/99**; execução 2: **99/99** (0 falhas/ignorados) |
+| `cargo clippy -p podstack-gui --all-targets -- -D warnings` | **PASS** | **exit 0**, 0 warnings |
+| `cargo build -p podstack-gui -p podstack-daemon -p podstack` | **PASS** | exit 0 (4,34 s); binários/sha abaixo |
+| `fake-qemu`/`fake-virtiofsd` | **PASS** | `ps`/`pgrep -x fake-qemu` vazios; nenhum `/tmp/.tmp*/bin/fake-qemu`/`fake-virtiofsd`; nada a matar |
+| Smoke curto Review 4 | **PASS** | ver evidências abaixo (HOME/XDG/config/sockets temporários) |
+
+**Totais:** non-GUI **198/198** + GUI **99/99 × 2 = 198/198** = **396/396 testes**;
+**0 lints** em clippy `-D warnings` (non-GUI e GUI all-targets). Nenhuma falha encontrada.
+
+Binários de `target/debug`:
+- `podstack-gui`: 131.473.904 bytes, mtime `2026-12-25 11:04:11 -0300`,
+  sha256 `6987591eec38955bd0e3db4b0722bced8325fa443d2efbfb7fb604aa3d0f11eb`.
+- `podstackd`: 26.424.464 bytes, mtime `2026-12-25 11:15:54 -0300`,
+  sha256 `1dfb5c0da3937f3af707ddd3e3d5d37267c81cff35490cb18e2beb4deb81e34f`.
+- `podstack`: 7.539.800 bytes, mtime `2026-12-25 11:15:52 -0300`,
+  sha256 `dae05676028e61bc15e4118a5322ffd7e335a41d607b3e05febc144f9b3b24a3`.
+
+### `fake-qemu` vazado?
+
+- **Não.** Ao final de `cargo test --workspace --exclude podstack-gui -- --test-threads=2`
+  e do smoke, `ps`/`pgrep` não mostraram `fake-qemu`/`fake-virtiofsd` nem `podstackd` de
+  teste remanescente; nenhum `/tmp/.tmp*/bin/fake-qemu` ou `fake-virtiofsd`; nada teve de
+  ser morto.
+
+### Smoke curto (daemons temp, HOME/XDG/config/sockets em `mktemp`; dados do usuário intactos)
+
+- **Sockets:** daemon iniciado com `--agent-socket` explícito (`agent.mcp.enabled` default
+  false); `control.sock` e `agent.sock` `0600` em dir `0700`.
+- **`system status --json` real** (`PODSTACK_PODMAN_SOCKET=/run/user/1000/podman/podman.sock`,
+  `podman 6.2.1`): exit 0 — `ok:true`, `state:"ok"`, `engine.mode:"rootless"`,
+  `reachable:true`, `version:"6.2.1"`, `apiVersion:"1.44"`.
+- **`system status --json` offline** (config/XDG limpos, socket Podman inexistente): exit 0
+  — `ok:true`, `state:"ok"`, `reachable:false`, `version:null`, `apiVersion:null`,
+  `note:"socket do Podman indisponível"`.
+- **`settings.set`/`settings.get`** (`machines.default =
+  http://alice:s3cr3tPW@localhost/vm`): set/get exit 0; get devolve
+  `http://alice:[REDACTED]@localhost/vm`; o segredo **não** aparece em stdout/stderr;
+  `config.json` persistido em modo **`0600`** (850 bytes).
+- **`container list --json`**: real → exit 0, `ok:true`, `items:[]`, `total:0`; offline →
+  exit 7, `ok:false`, `code:"PODSTACK_ENGINE_UNAVAILABLE"`.
+- **`agent install claude-code` (user) + `doctor --json`**: install exit 0; token `0600`
+  (65 bytes); `doctor --json` exit 0, `ok:true`, 0 warnings (com `agent.sock` ativo);
+  nenhum segredo nos outputs.
+- **Projetos temp (dois diretórios, cwd diferente)**: `install --project` em A e B → exit 0,
+  ambos `.mcp.json` presentes e duas entradas no manifesto; `uninstall --project` de
+  diretório externo → exit 1 com erro claro e sem tocar A/B; `install --project --update` em
+  A → exit 0 e B inalterado (mesmo sha256); `uninstall --project` em A → exit 0, remove só A
+  e preserva B; nenhum vazamento do segredo nos outputs.
+- **`--max-output 50` / `--raw`**: `capabilities --jsonl --max-output 50` → exit 2, stdout
+  0 bytes, stderr `erro: --max-output insuficiente para uma linha JSONL válida`;
+  `capabilities --json --max-output 50` → exit 0, stdout 29 bytes
+  (`{"ok":true,"truncated":true}`); `capabilities --jsonl --max-output 100` → exit 0,
+  stdout 93 bytes; `--raw` rejeitado com exit 2 e `PODSTACK_INVALID_PARAMS` em
+  `capabilities --json --raw` e `container list --json --raw`; `container list --json
+  --max-output 50 --raw` → exit 2, stdout 38 bytes (`{"api":1,"ok":false,"truncated":true}`).
+- **MCP (`podstack mcp serve --client claude-code`, `PODSTACK_AGENT_TOKEN_FILE` temp)**: exit 0;
+  `tools/list` → **69** tools únicas, primeira `podstack_status`; `tools/call
+  podstack_status` → `isError:false`, `structuredContent.ok:true`, `data.state:"ok"`,
+  `content` presente.
+- **`audit.export` path inválido**: path com `..` → **exit 2** `PODSTACK_INVALID_PARAMS`
+  (`Caminho de exportação inválido: o caminho não pode conter '..'`), arquivo não criado;
+  path via symlink → **exit 2** (`... o caminho não pode ser um symlink`), vítima permaneceu
+  `ORIGINAL`.
+- **`contexts.json` (`~/.config/podstack/contexts.json`)**: **ausente antes e depois** de
+  testes, clippy, build e smoke; `config.json` real permaneceu com o mesmo hash
+  `3557c49cc261178fb7b4835b5c5c768e12b9f10413942923401310a8cd9107a2`.
+- **Limpeza:** daemons temp encerrados, temporários e logs de validação removidos; nenhum
+  `fake-qemu`/`fake-virtiofsd`/`podstackd` de teste restante; nenhum dado do usuário tocado.
+
+### Não verificado nesta rodada
+
+- Runtime GUI/Wayland, screenshots, QEMU/KVM reais, RPM/DEB; aprovação interativa de tool
+  destrutiva via MCP; timings reais de concorrência GUI/daemon.
