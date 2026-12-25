@@ -9,6 +9,7 @@ use podstack_core::path_guard::{canonical_write_target, PathGuardError};
 use podstack_core::policy::ApprovalDecision;
 use podstack_protocol::{CallContext, RpcError, RpcService};
 use serde_json::{json, Value};
+use std::collections::VecDeque;
 use std::future::Future;
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -79,7 +80,7 @@ fn parse_decision(raw: &str) -> Result<ApprovalDecision, RpcError> {
     }
 }
 
-fn filter_audit_entries(entries: &[Value], params: &Value) -> Vec<Value> {
+fn filter_audit_entries(entries: &VecDeque<Value>, params: &Value) -> Vec<Value> {
     let client_filter = params
         .get("client")
         .or_else(|| params.get("actor"))

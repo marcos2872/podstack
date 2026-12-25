@@ -837,17 +837,49 @@ pub(crate) async fn dispatch_with_operations(
     } else {
         String::new()
     };
+    let mut reservation = None;
     if let Some(key) = &cache_key {
-        if let Some(cached) = runtime.idempotency_get(key, &fingerprint)? {
-            return Ok(cached);
+        loop {
+            match runtime.idempotency_reserve(key, &fingerprint)? {
+                crate::agent::IdempotencyReservation::Cached(value) => return Ok(value),
+                crate::agent::IdempotencyReservation::Acquired => {
+                    reservation = Some(IdempotencyGuard {
+                        runtime: Arc::clone(&runtime),
+                        key: key.clone(),
+                        active: true,
+                    });
+                    break;
+                }
+                crate::agent::IdempotencyReservation::Wait(mut receiver) => {
+                    let _ = receiver.changed().await;
+                }
+            }
         }
     }
     let result = services.dispatch(method, params, ctx).await?;
     if let Some(key) = &cache_key {
-        runtime.idempotency_put(key, &fingerprint, &result);
+        runtime.idempotency_complete(key, &result);
+    }
+    if let Some(guard) = reservation.as_mut() {
+        guard.active = false;
     }
     maybe_track_operation(services, runtime_handle, method, &result);
     Ok(result)
+}
+
+/// Garante que uma reserva de idempotência seja liberada em erro/cancelamento.
+struct IdempotencyGuard {
+    runtime: Arc<AgentRuntime>,
+    key: String,
+    active: bool,
+}
+
+impl Drop for IdempotencyGuard {
+    fn drop(&mut self) {
+        if self.active {
+            self.runtime.idempotency_release(&self.key);
+        }
+    }
 }
 
 fn maybe_track_operation(

@@ -80,3 +80,12 @@ What this change does: It adds per-method timeouts, prunes persisted operations 
 
 Verdict: fix 1–5 first.
 Not checked: I did not compile or run tests, nor exercise a live daemon/Podman/agent session; `4b21046` was only inspected via its file list (machines only, no core/podman changes).
+
+## Resolution — Review 2 (2c-1)
+
+| Item | Status | Rationale |
+|---|---|---|
+| 1 | FIXED | Cache de auditoria guarda fingerprint SHA-256 dos até 256 bytes antes do offset; se o tamanho diminuiu, inode/identidade mudou ou o fingerprint diverge (truncate+regrow), relê do zero. Teste trunca e reescreve arquivo maior no mesmo inode. |
+| 5 | FIXED | Idempotência atômica com reserva pending/fingerprint por método+cliente+chave e espera de concorrentes (mesma solução de 2a-1 #3); teste concorrente confirma execução única. |
+| 6 | FIXED | `operation_timeout` cobre `system.logs` e `machines.console` conforme `followSeconds`/`follow` (caps 60 s/30 s + 10 s de margem) e devolve `None` para leituras sem follow; testes de janela/cap. |
+| 10 | FIXED | Cache de auditoria usa `VecDeque` com append in-place (`Arc::make_mut`) sem clonar o histórico a cada append e limite `MAX_AUDIT_CACHE_ENTRIES` (10 000 mais recentes); teste com muitos appends e histórico acima do cap. |

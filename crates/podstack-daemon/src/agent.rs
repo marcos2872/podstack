@@ -85,11 +85,30 @@ impl ApprovalWait {
     }
 }
 
+enum IdempotencyState {
+    Pending(tokio::sync::watch::Sender<bool>),
+    Ready(Value),
+}
+
 struct IdempotencyEntry {
     at: Instant,
     fingerprint: String,
-    value: Value,
+    state: IdempotencyState,
 }
+
+/// Resultado da reserva atômica de uma chave de idempotência.
+pub(crate) enum IdempotencyReservation {
+    /// Já executada: devolve o resultado em cache.
+    Cached(Value),
+    /// Esta chamada reservou a chave e deve executar a mutação.
+    Acquired,
+    /// Outra chamada está executando a mesma chave; aguardar mudança.
+    Wait(tokio::sync::watch::Receiver<bool>),
+}
+
+/// Limite de entradas mantidas no cache incremental de auditoria (mais
+/// recentes); evita crescimento ilimitado em memória.
+pub const MAX_AUDIT_CACHE_ENTRIES: usize = 10_000;
 
 #[derive(Default)]
 struct AuditCache {
@@ -98,7 +117,21 @@ struct AuditCache {
     ino: u64,
     mtime_ns: i128,
     offset: u64,
-    entries: Arc<Vec<Value>>,
+    tail_hash: Vec<u8>,
+    entries: Arc<VecDeque<Value>>,
+}
+
+/// Hash dos até 256 bytes imediatamente antes de `end` (para detectar
+/// truncate+regrow no mesmo inode com tamanho maior que o offset em cache).
+fn audit_tail_hash(file: &mut fs::File, end: u64) -> Option<Vec<u8>> {
+    let start = end.saturating_sub(256);
+    let len = (end - start) as usize;
+    let mut bytes = vec![0u8; len];
+    if len > 0 {
+        file.seek(SeekFrom::Start(start)).ok()?;
+        file.read_exact(&mut bytes).ok()?;
+    }
+    Some(Sha256::digest(&bytes).to_vec())
 }
 
 /// Runtime de agente compartilhado pelo daemon (uma instância por processo).
@@ -414,62 +447,103 @@ impl AgentRuntime {
         Duration::from_secs(seconds.max(1))
     }
 
-    /// Resultado em cache para uma chave de idempotência (TTL curto, memória).
-    /// A chave deve incluir método+cliente+chave; o fingerprint dos parâmetros
-    /// rejeita reuso da mesma chave com argumentos diferentes (CONFLICT).
-    pub fn idempotency_get(&self, key: &str, fingerprint: &str) -> Result<Option<Value>, RpcError> {
+    /// Reserva atômica de uma chave de idempotência (TTL curto, memória).
+    /// A chave inclui método+cliente+chave; o fingerprint dos parâmetros rejeita
+    /// reuso com argumentos diferentes (CONFLICT). A reserva é feita sob o
+    /// mesmo mutex antes de executar a mutação; concorrentes com a mesma chave
+    /// aguardam/reaproveitam o resultado em vez de executar duas vezes.
+    pub(crate) fn idempotency_reserve(
+        &self,
+        key: &str,
+        fingerprint: &str,
+    ) -> Result<IdempotencyReservation, RpcError> {
         let now = Instant::now();
         let mut guard = match self.idempotency.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        guard.retain(|_, entry| now.duration_since(entry.at) < Duration::from_secs(600));
-        let Some(entry) = guard.get(key) else {
-            return Ok(None);
-        };
-        if entry.fingerprint != fingerprint {
-            return Err(RpcError::with_data(
-                codes::PODSTACK_CONFLICT,
-                "idempotencyKey reutilizada com parâmetros diferentes.",
-                json!({
-                    "code": "PODSTACK_IDEMPOTENCY_CONFLICT",
-                    "retryable": false,
-                    "remediation": "Use uma nova chave de idempotência para outra operação.",
-                }),
-            ));
+        guard.retain(|_, entry| {
+            matches!(entry.state, IdempotencyState::Pending(_))
+                || now.duration_since(entry.at) < Duration::from_secs(600)
+        });
+        if let Some(entry) = guard.get(key) {
+            if entry.fingerprint != fingerprint {
+                return Err(RpcError::with_data(
+                    codes::PODSTACK_CONFLICT,
+                    "idempotencyKey reutilizada com parâmetros diferentes.",
+                    json!({
+                        "code": "PODSTACK_IDEMPOTENCY_CONFLICT",
+                        "retryable": false,
+                        "remediation": "Use uma nova chave de idempotência para outra operação.",
+                    }),
+                ));
+            }
+            return match &entry.state {
+                IdempotencyState::Ready(value) => Ok(IdempotencyReservation::Cached(value.clone())),
+                IdempotencyState::Pending(sender) => {
+                    Ok(IdempotencyReservation::Wait(sender.subscribe()))
+                }
+            };
         }
-        Ok(Some(entry.value.clone()))
-    }
-
-    /// Guarda o resultado de uma mutação idempotente bem-sucedida.
-    pub fn idempotency_put(&self, key: &str, fingerprint: &str, value: &Value) {
-        let mut guard = match self.idempotency.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        if guard.len() >= 256 && !guard.contains_key(key) {
+        if guard.len() >= 256 {
             if let Some(oldest) = guard
                 .iter()
+                .filter(|(_, entry)| matches!(entry.state, IdempotencyState::Ready(_)))
                 .min_by_key(|(_, entry)| entry.at)
                 .map(|(key, _)| key.clone())
             {
                 guard.remove(&oldest);
             }
         }
+        let (sender, _receiver) = tokio::sync::watch::channel(false);
         guard.insert(
             key.to_string(),
             IdempotencyEntry {
-                at: Instant::now(),
+                at: now,
                 fingerprint: fingerprint.to_string(),
-                value: value.clone(),
+                state: IdempotencyState::Pending(sender),
             },
         );
+        Ok(IdempotencyReservation::Acquired)
+    }
+
+    /// Conclui uma reserva com o resultado da mutação e acorda concorrentes.
+    pub(crate) fn idempotency_complete(&self, key: &str, value: &Value) {
+        let mut guard = match self.idempotency.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let Some(entry) = guard.get_mut(key) else {
+            return;
+        };
+        let previous = std::mem::replace(&mut entry.state, IdempotencyState::Ready(value.clone()));
+        entry.at = Instant::now();
+        if let IdempotencyState::Pending(sender) = previous {
+            let _ = sender.send(true);
+        }
+    }
+
+    /// Libera uma reserva sem resultado (erro/cancelamento), acordando esperas.
+    pub(crate) fn idempotency_release(&self, key: &str) {
+        let mut guard = match self.idempotency.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if matches!(
+            guard.get(key).map(|entry| &entry.state),
+            Some(IdempotencyState::Pending(_))
+        ) {
+            guard.remove(key);
+        }
     }
 
     /// Snapshot das entradas de auditoria com cache incremental por
-    /// identidade/tamanho/mtime do arquivo (só relê bytes anexados; truncação
-    /// ou rotação reinicia o cache).
-    pub(crate) fn audit_entries(&self) -> Arc<Vec<Value>> {
+    /// identidade/tamanho/mtime e fingerprint dos bytes antes do offset (só
+    /// relê bytes anexados; rotação, truncate ou regrow com conteúdo diferente
+    /// reiniciam o cache). O histórico em cache é limitado a
+    /// [`MAX_AUDIT_CACHE_ENTRIES`] entradas mais recentes e anexado in-place
+    /// quando o `Arc` não está compartilhado.
+    pub(crate) fn audit_entries(&self) -> Arc<VecDeque<Value>> {
         let path = self.audit_path();
         let mut cache = match self.audit_cache.lock() {
             Ok(guard) => guard,
@@ -481,7 +555,8 @@ impl AgentRuntime {
             cache.ino = 0;
             cache.mtime_ns = 0;
             cache.offset = 0;
-            cache.entries = Arc::new(Vec::new());
+            cache.tail_hash = Vec::new();
+            cache.entries = Arc::new(VecDeque::new());
             return Arc::clone(&cache.entries);
         };
         let dev = metadata.dev();
@@ -493,15 +568,24 @@ impl AgentRuntime {
         if same_file && cache.offset == len && cache.mtime_ns == mtime_ns {
             return Arc::clone(&cache.entries);
         }
-        let start = if same_file && len > cache.offset {
-            cache.offset
-        } else {
-            0
-        };
         let Ok(mut file) = fs::File::open(&path) else {
             return Arc::clone(&cache.entries);
         };
-        if start > 0 && file.seek(SeekFrom::Start(start)).is_err() {
+        let start = if same_file && cache.offset > 0 && len >= cache.offset {
+            let fingerprint_ok = !cache.tail_hash.is_empty()
+                && audit_tail_hash(&mut file, cache.offset)
+                    .map(|hash| hash == cache.tail_hash)
+                    .unwrap_or(false);
+            if fingerprint_ok {
+                cache.offset
+            } else {
+                0
+            }
+        } else {
+            0
+        };
+        // `audit_tail_hash` pode ter movido o cursor; reposiciona sempre.
+        if file.seek(SeekFrom::Start(start)).is_err() {
             return Arc::clone(&cache.entries);
         }
         let mut buf = Vec::new();
@@ -513,22 +597,31 @@ impl AgentRuntime {
             .rposition(|byte| *byte == b'\n')
             .map(|index| index + 1)
             .unwrap_or(0);
-        let mut entries: Vec<Value> = if start == 0 {
-            Vec::new()
+        let mut entries = if start == 0 {
+            Arc::new(VecDeque::new())
         } else {
-            (*cache.entries).clone()
+            std::mem::take(&mut cache.entries)
         };
-        for line in buf[..complete].split(|byte| *byte == b'\n') {
-            if let Some(entry) = parse_audit_line(line) {
-                entries.push(entry);
+        {
+            let entries_mut = Arc::make_mut(&mut entries);
+            for line in buf[..complete].split(|byte| *byte == b'\n') {
+                if let Some(entry) = parse_audit_line(line) {
+                    entries_mut.push_back(entry);
+                    if entries_mut.len() > MAX_AUDIT_CACHE_ENTRIES {
+                        entries_mut.pop_front();
+                    }
+                }
             }
         }
+        let new_offset = start + complete as u64;
+        let tail_hash = audit_tail_hash(&mut file, new_offset).unwrap_or_default();
         cache.path = Some(path);
         cache.dev = dev;
         cache.ino = ino;
         cache.mtime_ns = mtime_ns;
-        cache.offset = start + complete as u64;
-        cache.entries = Arc::new(entries);
+        cache.offset = new_offset;
+        cache.tail_hash = tail_hash;
+        cache.entries = entries;
         Arc::clone(&cache.entries)
     }
 

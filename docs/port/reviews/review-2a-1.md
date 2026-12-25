@@ -51,3 +51,14 @@ What this change does: It makes MCP destructive tools pass `--yes` and skip the 
 Verdict: fix 1, 2 and 3 first.
 Lean: about -18 to -24 lines possible (dead `offset` blocks plus the redundant `PODSTACK_CAPABILITY` bypass if replaced by `--yes`).
 Not checked: I did not compile or run tests; I did not exercise real Podman/QEMU or MCP sessions end to end, and reviewed `fdd642d` only where it affects CLI/MCP behavior.
+
+## Resolution — Review 2 (2c-1)
+
+| Item | Status | Rationale |
+|---|---|---|
+| 1 | FIXED | `confirm_destructive` só dispensa o prompt quando `PODSTACK_CAPABILITY` está presente **com** token de agente (arquivo ou inline) e o socket resolvido é `agent.sock`; em `control.sock` continua exigindo `--yes`/TTY. Testes cobrem control sem token, control com token e agent autenticado. |
+| 2 | FIXED | `PODSTACK_AGENT_TOKEN` inline agora conta como token mode em `McpServer::new`, `exec::resolve_socket` e no env passado ao CLI (in-process e subprocess); combos arquivo/inline/ambos/vazio testados. |
+| 3 | FIXED | `AgentRuntime::idempotency_reserve` reserva a chave (fingerprint + estado pending) sob o mesmo mutex antes do dispatch; concorrente com mesma chave aguarda/reaproveita o resultado, erro/cancelamento libera via guard RAII. Teste concorrente garante uma única execução. |
+| 4 | FIXED | Removidos os blocos `offset` mortos de `volume/network/pod create` (o `--offset` real permanece em `container ls`). |
+| 5 | FIXED | Teste de parser MCP agora grava e valida método+params reais do RPC para `containers.list` (offset/labels), `machines.logs` (follow→`machines.console`), `machines.ports.set` (labels/LAN) e `compose.up` (projectDir/file/services/detach). |
+| 6 | FIXED | `docs/port/07-agentic-cli.md` atualizado: `--sort` não é aceito, alinhado a `12-cli.md`. |

@@ -1461,6 +1461,81 @@ async fn audit_query_cache_tracks_append_and_invalidates_on_rotation() {
         .expect("query após reescrita");
     assert_eq!(after_rewrite["total"], json!(1));
     assert_eq!(after_rewrite["items"][0]["tool"], json!("t4"));
+
+    // Truncate + regrow no mesmo inode para tamanho maior que o offset em cache.
+    let old = entry("t4");
+    let grown = format!("{}{}{}", entry("g1"), entry("g2"), entry("g3"));
+    assert!(grown.len() > old.len());
+    std::fs::write(&running.audit_file, grown).unwrap();
+    let after_regrow = control
+        .call("audit.query", json!({}))
+        .await
+        .expect("query após truncate+regrow maior");
+    assert_eq!(after_regrow["total"], json!(3));
+    let tools: Vec<&str> = after_regrow["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|item| item["tool"].as_str())
+        .collect();
+    assert_eq!(tools, vec!["g1", "g2", "g3"]);
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn audit_cache_many_appends_and_bounded_tail() {
+    let running = start(|_, _| {}, None).await;
+    let mut control = running.control().await;
+    let entry = |tool: &str| {
+        format!(
+            "{{\"ts\":\"2026-01-01T00:00:00.000Z\",\"tool\":\"{tool}\",\"decision\":\"auto-allow\",\"risk\":0,\"result\":{{\"status\":\"ok\"}}}}\n"
+        )
+    };
+    std::fs::create_dir_all(running.audit_file.parent().unwrap()).unwrap();
+    std::fs::write(&running.audit_file, entry("init")).unwrap();
+    for index in 0..150 {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&running.audit_file)
+            .unwrap();
+        file.write_all(entry(&format!("a{index}")).as_bytes())
+            .unwrap();
+        let query = control
+            .call("audit.query", json!({"limit": 1}))
+            .await
+            .expect("query após append");
+        assert_eq!(query["total"], json!(index + 2));
+    }
+
+    // Histórico maior que o cap: mantém apenas as entradas mais recentes.
+    let cap = podstack_daemon::agent::MAX_AUDIT_CACHE_ENTRIES;
+    let mut huge = String::new();
+    for index in 0..=cap {
+        huge.push_str(&entry(&format!("h{index}")));
+    }
+    std::fs::write(&running.audit_file, huge).unwrap();
+    let bounded = control
+        .call("audit.query", json!({}))
+        .await
+        .expect("query cap");
+    assert_eq!(bounded["total"], json!(cap));
+    assert_eq!(bounded["items"][0]["tool"], json!("h1"));
+    assert_eq!(bounded["nextOffset"], json!(100));
+
+    // Append no limite continua limitado e descarta a entrada mais antiga.
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&running.audit_file)
+        .unwrap();
+    file.write_all(entry("h_new").as_bytes()).unwrap();
+    let after_append = control
+        .call("audit.query", json!({}))
+        .await
+        .expect("query cap após append");
+    assert_eq!(after_append["total"], json!(cap));
+    assert_eq!(after_append["items"][0]["tool"], json!("h2"));
     running.stop().await;
 }
 

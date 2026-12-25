@@ -875,6 +875,132 @@ async fn idempotency_key_returns_cached_mutation_result() {
     let _ = handle.await;
 }
 
+struct SlowCountingService {
+    calls: std::sync::atomic::AtomicUsize,
+    release: tokio::sync::watch::Sender<bool>,
+}
+
+impl podstack_protocol::RpcService for SlowCountingService {
+    fn handle<'a>(
+        &'a self,
+        method: &'a str,
+        params: Value,
+        _ctx: &'a podstack_protocol::CallContext,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Option<Result<Value, podstack_protocol::RpcError>>>
+                + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            if method != "containers.list" {
+                return None;
+            }
+            let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            let mut receiver = self.release.subscribe();
+            while !*receiver.borrow_and_update() {
+                if receiver.changed().await.is_err() {
+                    break;
+                }
+            }
+            Some(Ok(json!({
+                "items": [{"id": format!("c-{n}")}],
+                "total": 1,
+                "params": params,
+            })))
+        })
+    }
+
+    fn methods(&self) -> &'static [&'static str] {
+        &["containers.list"]
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn idempotency_key_concurrent_same_key_executes_once() {
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::Arc;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let runtime_dir = dir.path().join("runtime");
+    let control = runtime_dir.join("control.sock");
+    std::fs::create_dir_all(&runtime_dir).expect("mkdir");
+    let mut paths = Paths::from_env();
+    paths.runtime_dir = runtime_dir.clone();
+    paths.control_socket = control.clone();
+    paths.data_dir = dir.path().join("data");
+    paths.config_file = dir.path().join("config.json");
+    paths.state_dir = dir.path().join("state");
+    paths.audit_dir = paths.state_dir.join("agent");
+    paths.token_dir = paths.data_dir.join("agent").join("tokens");
+    let config = DaemonConfig {
+        control_socket: control.clone(),
+        agent_socket: None,
+        engine_socket: dir
+            .path()
+            .join("podman.sock")
+            .to_string_lossy()
+            .into_owned(),
+        engine_mode: "rootless".to_string(),
+        machines_data_dir: Some(dir.path().join("machines")),
+    };
+    let (release, _receiver) = tokio::sync::watch::channel(false);
+    let stub = Arc::new(SlowCountingService {
+        calls: AtomicUsize::new(0),
+        release,
+    });
+    let mut services = podstack_daemon::ServiceSet::new();
+    services.register(stub.clone());
+    let daemon =
+        Daemon::with_services(config, services).with_agent_runtime(AgentRuntime::for_paths(paths));
+    let (tx, rx) = oneshot::channel::<()>();
+    let handle = tokio::spawn(async move {
+        daemon
+            .run_until(async move {
+                let _ = rx.await;
+            })
+            .await
+    });
+    assert!(wait_for_socket(&control, Duration::from_secs(3)).await);
+
+    let first_socket = control.clone();
+    let first = tokio::spawn(async move {
+        let mut client = RpcClient::connect(&first_socket).await.expect("connect 1");
+        client
+            .call("containers.list", json!({"idempotencyKey": "same"}))
+            .await
+    });
+    for _ in 0..200 {
+        if stub.calls.load(std::sync::atomic::Ordering::SeqCst) == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(stub.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    let second_socket = control.clone();
+    let second = tokio::spawn(async move {
+        let mut client = RpcClient::connect(&second_socket).await.expect("connect 2");
+        client
+            .call("containers.list", json!({"idempotencyKey": "same"}))
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert_eq!(
+        stub.calls.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "concorrente com a mesma chave não pode executar em paralelo"
+    );
+    let _ = stub.release.send(true);
+    let first_result = first.await.expect("join 1").expect("first");
+    let second_result = second.await.expect("join 2").expect("second");
+    assert_eq!(first_result, second_result);
+    assert_eq!(stub.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    let _ = tx.send(());
+    let _ = handle.await;
+}
+
 struct HugeService;
 
 impl podstack_protocol::RpcService for HugeService {
