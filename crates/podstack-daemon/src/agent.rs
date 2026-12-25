@@ -18,10 +18,11 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::io::{Read, Seek, SeekFrom};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 
@@ -84,6 +85,22 @@ impl ApprovalWait {
     }
 }
 
+struct IdempotencyEntry {
+    at: Instant,
+    fingerprint: String,
+    value: Value,
+}
+
+#[derive(Default)]
+struct AuditCache {
+    path: Option<PathBuf>,
+    dev: u64,
+    ino: u64,
+    mtime_ns: i128,
+    offset: u64,
+    entries: Arc<Vec<Value>>,
+}
+
 /// Runtime de agente compartilhado pelo daemon (uma instância por processo).
 pub struct AgentRuntime {
     pub paths: Paths,
@@ -91,7 +108,8 @@ pub struct AgentRuntime {
     operations: Mutex<OperationStore>,
     approvals: Mutex<ApprovalState>,
     rate_limits: Mutex<HashMap<String, VecDeque<Instant>>>,
-    idempotency: Mutex<HashMap<String, (Instant, Value)>>,
+    idempotency: Mutex<HashMap<String, IdempotencyEntry>>,
+    audit_cache: Mutex<AuditCache>,
     approval_timeout_override: Option<Duration>,
     call_timeout_override: Option<Duration>,
     /// Modo ativo do engine no daemon (aplicado no startup); `None` usa settings.
@@ -158,16 +176,12 @@ pub fn args_hash(args: &Value) -> String {
     format!("sha256:{}", hex_encode(&hasher.finalize()))
 }
 
-/// Lê o JSONL de auditoria tolerando linhas vazias/corrompidas.
-pub(crate) fn read_audit_entries(path: &std::path::Path) -> Vec<Value> {
-    let Ok(contents) = fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    contents
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .collect()
+fn parse_audit_line(line: &[u8]) -> Option<Value> {
+    let text = std::str::from_utf8(line).ok()?.trim();
+    if text.is_empty() {
+        return None;
+    }
+    serde_json::from_str::<Value>(text).ok()
 }
 
 fn audit_client_id(entry: &Value) -> Option<&str> {
@@ -271,6 +285,7 @@ impl AgentRuntime {
             approvals: Mutex::new(ApprovalState::default()),
             rate_limits: Mutex::new(HashMap::new()),
             idempotency: Mutex::new(HashMap::new()),
+            audit_cache: Mutex::new(AuditCache::default()),
             approval_timeout_override: None,
             call_timeout_override: None,
             engine_mode: None,
@@ -400,18 +415,34 @@ impl AgentRuntime {
     }
 
     /// Resultado em cache para uma chave de idempotência (TTL curto, memória).
-    pub fn idempotency_get(&self, key: &str) -> Option<Value> {
+    /// A chave deve incluir método+cliente+chave; o fingerprint dos parâmetros
+    /// rejeita reuso da mesma chave com argumentos diferentes (CONFLICT).
+    pub fn idempotency_get(&self, key: &str, fingerprint: &str) -> Result<Option<Value>, RpcError> {
         let now = Instant::now();
         let mut guard = match self.idempotency.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        guard.retain(|_, (at, _)| now.duration_since(*at) < Duration::from_secs(600));
-        guard.get(key).map(|(_, value)| value.clone())
+        guard.retain(|_, entry| now.duration_since(entry.at) < Duration::from_secs(600));
+        let Some(entry) = guard.get(key) else {
+            return Ok(None);
+        };
+        if entry.fingerprint != fingerprint {
+            return Err(RpcError::with_data(
+                codes::PODSTACK_CONFLICT,
+                "idempotencyKey reutilizada com parâmetros diferentes.",
+                json!({
+                    "code": "PODSTACK_IDEMPOTENCY_CONFLICT",
+                    "retryable": false,
+                    "remediation": "Use uma nova chave de idempotência para outra operação.",
+                }),
+            ));
+        }
+        Ok(Some(entry.value.clone()))
     }
 
     /// Guarda o resultado de uma mutação idempotente bem-sucedida.
-    pub fn idempotency_put(&self, key: &str, value: &Value) {
+    pub fn idempotency_put(&self, key: &str, fingerprint: &str, value: &Value) {
         let mut guard = match self.idempotency.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
@@ -419,13 +450,86 @@ impl AgentRuntime {
         if guard.len() >= 256 && !guard.contains_key(key) {
             if let Some(oldest) = guard
                 .iter()
-                .min_by_key(|(_, (at, _))| *at)
+                .min_by_key(|(_, entry)| entry.at)
                 .map(|(key, _)| key.clone())
             {
                 guard.remove(&oldest);
             }
         }
-        guard.insert(key.to_string(), (Instant::now(), value.clone()));
+        guard.insert(
+            key.to_string(),
+            IdempotencyEntry {
+                at: Instant::now(),
+                fingerprint: fingerprint.to_string(),
+                value: value.clone(),
+            },
+        );
+    }
+
+    /// Snapshot das entradas de auditoria com cache incremental por
+    /// identidade/tamanho/mtime do arquivo (só relê bytes anexados; truncação
+    /// ou rotação reinicia o cache).
+    pub(crate) fn audit_entries(&self) -> Arc<Vec<Value>> {
+        let path = self.audit_path();
+        let mut cache = match self.audit_cache.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let Ok(metadata) = fs::metadata(&path) else {
+            cache.path = Some(path);
+            cache.dev = 0;
+            cache.ino = 0;
+            cache.mtime_ns = 0;
+            cache.offset = 0;
+            cache.entries = Arc::new(Vec::new());
+            return Arc::clone(&cache.entries);
+        };
+        let dev = metadata.dev();
+        let ino = metadata.ino();
+        let len = metadata.len();
+        let mtime_ns = metadata.mtime() as i128 * 1_000_000_000 + metadata.mtime_nsec() as i128;
+        let same_file =
+            cache.path.as_deref() == Some(path.as_path()) && cache.dev == dev && cache.ino == ino;
+        if same_file && cache.offset == len && cache.mtime_ns == mtime_ns {
+            return Arc::clone(&cache.entries);
+        }
+        let start = if same_file && len > cache.offset {
+            cache.offset
+        } else {
+            0
+        };
+        let Ok(mut file) = fs::File::open(&path) else {
+            return Arc::clone(&cache.entries);
+        };
+        if start > 0 && file.seek(SeekFrom::Start(start)).is_err() {
+            return Arc::clone(&cache.entries);
+        }
+        let mut buf = Vec::new();
+        if file.read_to_end(&mut buf).is_err() {
+            return Arc::clone(&cache.entries);
+        }
+        let complete = buf
+            .iter()
+            .rposition(|byte| *byte == b'\n')
+            .map(|index| index + 1)
+            .unwrap_or(0);
+        let mut entries: Vec<Value> = if start == 0 {
+            Vec::new()
+        } else {
+            (*cache.entries).clone()
+        };
+        for line in buf[..complete].split(|byte| *byte == b'\n') {
+            if let Some(entry) = parse_audit_line(line) {
+                entries.push(entry);
+            }
+        }
+        cache.path = Some(path);
+        cache.dev = dev;
+        cache.ino = ino;
+        cache.mtime_ns = mtime_ns;
+        cache.offset = start + complete as u64;
+        cache.entries = Arc::new(entries);
+        Arc::clone(&cache.entries)
     }
 
     /// Aplica o rate limit por cliente (`agent.rateLimitPerMinute`).
@@ -743,6 +847,7 @@ impl AgentRuntime {
 
     pub fn ops_create(&self, capability: &str, state_value: &str) -> Result<Value, RpcError> {
         let mut store = self.operations.lock().expect("trava de operações");
+        let _ = store.prune_and_persist();
         let op = store
             .create(capability)
             .map_err(|err| RpcError::internal(err.to_string()))?;
@@ -769,6 +874,7 @@ impl AgentRuntime {
         state: OperationState,
     ) -> Result<Value, RpcError> {
         let mut store = self.operations.lock().expect("trava de operações");
+        let _ = store.prune_and_persist();
         let op = store
             .create_with_id(id, capability, state)
             .map_err(|err| RpcError::internal(err.to_string()))?;
@@ -816,7 +922,8 @@ impl AgentRuntime {
     }
 
     pub fn ops_list(&self, state_filter: Option<&str>, capability: Option<&str>) -> Value {
-        let store = self.operations.lock().expect("trava de operações");
+        let mut store = self.operations.lock().expect("trava de operações");
+        let _ = store.prune_and_persist();
         let items: Vec<Value> = store
             .list()
             .iter()
@@ -874,7 +981,7 @@ impl AgentRuntime {
             podstack_core::policy::PolicyMode::Ask => "ask",
             podstack_core::policy::PolicyMode::Trusted => "trusted",
         };
-        let entries = read_audit_entries(&self.audit_path());
+        let entries = self.audit_entries();
         let items: Vec<Value> = self
             .token_files()
             .into_iter()

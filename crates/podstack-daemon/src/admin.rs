@@ -3,7 +3,7 @@
 //! Ficam disponíveis no `control.sock` (humano/GUI/CLI); o `agent.sock` nega
 //! `agent.approvals.*` e `audit.*`.
 
-use crate::agent::{entry_matches_client, read_audit_entries, AgentRuntime};
+use crate::agent::{entry_matches_client, AgentRuntime};
 use podstack_core::audit::AuditLog;
 use podstack_core::path_guard::{canonical_write_target, PathGuardError};
 use podstack_core::policy::ApprovalDecision;
@@ -77,6 +77,84 @@ fn parse_decision(raw: &str) -> Result<ApprovalDecision, RpcError> {
             "decisão inválida '{other}' (use allow-once, allow-session ou deny)"
         ))),
     }
+}
+
+fn filter_audit_entries(entries: &[Value], params: &Value) -> Vec<Value> {
+    let client_filter = params
+        .get("client")
+        .or_else(|| params.get("actor"))
+        .and_then(Value::as_str);
+    let tool_filter = params.get("tool").and_then(Value::as_str);
+    let capability_filter = params.get("capability").and_then(Value::as_str);
+    let decision_filter = params.get("decision").and_then(Value::as_str);
+    let result_filter = params.get("result").and_then(Value::as_str);
+    let risk_filter = params.get("risk").and_then(Value::as_i64);
+    let since = params.get("since").and_then(Value::as_str);
+    let until = params.get("until").and_then(Value::as_str);
+    entries
+        .iter()
+        .filter(|entry| {
+            let ts = entry.get("ts").and_then(Value::as_str).unwrap_or("");
+            if let Some(since) = since {
+                if ts < since {
+                    return false;
+                }
+            }
+            if let Some(until) = until {
+                if ts > until {
+                    return false;
+                }
+            }
+            if let Some(client) = client_filter {
+                if !entry_matches_client(entry, client) {
+                    return false;
+                }
+            }
+            if let Some(tool) = tool_filter {
+                if entry.get("tool").and_then(Value::as_str) != Some(tool) {
+                    return false;
+                }
+            }
+            if let Some(capability) = capability_filter {
+                if entry.get("capability").and_then(Value::as_str) != Some(capability) {
+                    return false;
+                }
+            }
+            if let Some(decision) = decision_filter {
+                if entry.get("decision").and_then(Value::as_str) != Some(decision) {
+                    return false;
+                }
+            }
+            if let Some(result) = result_filter {
+                let wanted = result.to_ascii_lowercase();
+                let status = entry
+                    .get("result")
+                    .and_then(|r| r.get("status"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let code = entry
+                    .get("result")
+                    .and_then(|r| r.get("code"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let decision = entry.get("decision").and_then(Value::as_str).unwrap_or("");
+                let matched = [status, code, decision].iter().any(|value| {
+                    value.eq_ignore_ascii_case(&wanted)
+                        || value.to_ascii_lowercase().contains(&wanted)
+                });
+                if !matched {
+                    return false;
+                }
+            }
+            if let Some(risk) = risk_filter {
+                if entry.get("risk").and_then(Value::as_i64) != Some(risk) {
+                    return false;
+                }
+            }
+            true
+        })
+        .cloned()
+        .collect()
 }
 
 fn entry_client(entry: &Value) -> Option<&str> {
@@ -322,90 +400,14 @@ impl RpcService for AgentAdminService {
                 })(),
                 "agent.connections.revokeAll" => runtime.revoke_all_connections(),
                 "audit.query" => {
-                    let entries = read_audit_entries(&runtime.audit_path());
-                    let client_filter = params
-                        .get("client")
-                        .or_else(|| params.get("actor"))
-                        .and_then(Value::as_str);
-                    let tool_filter = params.get("tool").and_then(Value::as_str);
-                    let capability_filter = params.get("capability").and_then(Value::as_str);
-                    let decision_filter = params.get("decision").and_then(Value::as_str);
-                    let result_filter = params.get("result").and_then(Value::as_str);
-                    let risk_filter = params.get("risk").and_then(Value::as_i64);
-                    let since = params.get("since").and_then(Value::as_str);
-                    let until = params.get("until").and_then(Value::as_str);
+                    let entries = runtime.audit_entries();
                     let limit = params
                         .get("limit")
                         .and_then(Value::as_u64)
                         .unwrap_or(100)
                         .clamp(1, 1000) as usize;
                     let offset = params.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
-                    let filtered: Vec<Value> = entries
-                        .into_iter()
-                        .filter(|entry| {
-                            let ts = entry.get("ts").and_then(Value::as_str).unwrap_or("");
-                            if let Some(since) = since {
-                                if ts < since {
-                                    return false;
-                                }
-                            }
-                            if let Some(until) = until {
-                                if ts > until {
-                                    return false;
-                                }
-                            }
-                            if let Some(client) = client_filter {
-                                if !entry_matches_client(entry, client) {
-                                    return false;
-                                }
-                            }
-                            if let Some(tool) = tool_filter {
-                                if entry.get("tool").and_then(Value::as_str) != Some(tool) {
-                                    return false;
-                                }
-                            }
-                            if let Some(capability) = capability_filter {
-                                if entry.get("capability").and_then(Value::as_str)
-                                    != Some(capability)
-                                {
-                                    return false;
-                                }
-                            }
-                            if let Some(decision) = decision_filter {
-                                if entry.get("decision").and_then(Value::as_str) != Some(decision) {
-                                    return false;
-                                }
-                            }
-                            if let Some(result) = result_filter {
-                                let wanted = result.to_ascii_lowercase();
-                                let status = entry
-                                    .get("result")
-                                    .and_then(|r| r.get("status"))
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("");
-                                let code = entry
-                                    .get("result")
-                                    .and_then(|r| r.get("code"))
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("");
-                                let decision =
-                                    entry.get("decision").and_then(Value::as_str).unwrap_or("");
-                                let matched = [status, code, decision].iter().any(|value| {
-                                    value.eq_ignore_ascii_case(&wanted)
-                                        || value.to_ascii_lowercase().contains(&wanted)
-                                });
-                                if !matched {
-                                    return false;
-                                }
-                            }
-                            if let Some(risk) = risk_filter {
-                                if entry.get("risk").and_then(Value::as_i64) != Some(risk) {
-                                    return false;
-                                }
-                            }
-                            true
-                        })
-                        .collect();
+                    let filtered = filter_audit_entries(&entries, &params);
                     let total = filtered.len();
                     let page: Vec<Value> = filtered.into_iter().skip(offset).take(limit).collect();
                     let next = if offset + page.len() < total {
@@ -437,7 +439,7 @@ impl RpcService for AgentAdminService {
                         .and_then(Value::as_str)
                         .unwrap_or("json")
                         .to_ascii_lowercase();
-                    let entries = read_audit_entries(&runtime.audit_path());
+                    let entries = filter_audit_entries(&runtime.audit_entries(), &params);
                     let (contents, ext) = export_entries(&entries, &format)?;
                     let raw_path = match params.get("path").and_then(Value::as_str) {
                         Some(path) if !path.is_empty() => {

@@ -852,6 +852,117 @@ async fn idempotency_key_returns_cached_mutation_result() {
     assert_eq!(other["items"][0]["id"], json!("c-2"));
     assert_eq!(stub.calls.load(std::sync::atomic::Ordering::SeqCst), 2);
 
+    // Mesma chave com parâmetros diferentes → CONFLICT, sem executar.
+    let conflict = client
+        .call(
+            "containers.list",
+            json!({"idempotencyKey": "k1", "all": true}),
+        )
+        .await
+        .expect_err("mesma chave com params diferentes");
+    assert_eq!(conflict.code, codes::PODSTACK_CONFLICT);
+    assert_eq!(
+        conflict
+            .data
+            .as_ref()
+            .and_then(|d| d.get("code"))
+            .and_then(Value::as_str),
+        Some("PODSTACK_IDEMPOTENCY_CONFLICT")
+    );
+    assert_eq!(stub.calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+    let _ = tx.send(());
+    let _ = handle.await;
+}
+
+struct HugeService;
+
+impl podstack_protocol::RpcService for HugeService {
+    fn handle<'a>(
+        &'a self,
+        method: &'a str,
+        _params: Value,
+        _ctx: &'a podstack_protocol::CallContext,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Option<Result<Value, podstack_protocol::RpcError>>>
+                + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            match method {
+                "system.df" => Some(Ok(json!({
+                    "blob": "x".repeat(podstack_protocol::MAX_FRAME_BYTES + 512),
+                }))),
+                "system.status" => Some(Ok(json!({"state": "ok"}))),
+                _ => None,
+            }
+        })
+    }
+
+    fn methods(&self) -> &'static [&'static str] {
+        &["system.df", "system.status"]
+    }
+}
+
+#[tokio::test]
+async fn oversized_response_returns_compact_error_and_keeps_connection() {
+    use std::sync::Arc;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let runtime_dir = dir.path().join("runtime");
+    let control = runtime_dir.join("control.sock");
+    std::fs::create_dir_all(&runtime_dir).expect("mkdir");
+    let mut paths = Paths::from_env();
+    paths.runtime_dir = runtime_dir.clone();
+    paths.control_socket = control.clone();
+    paths.data_dir = dir.path().join("data");
+    paths.config_file = dir.path().join("config.json");
+    paths.state_dir = dir.path().join("state");
+    paths.audit_dir = paths.state_dir.join("agent");
+    paths.token_dir = paths.data_dir.join("agent").join("tokens");
+    let config = DaemonConfig {
+        control_socket: control.clone(),
+        agent_socket: None,
+        engine_socket: dir
+            .path()
+            .join("podman.sock")
+            .to_string_lossy()
+            .into_owned(),
+        engine_mode: "rootless".to_string(),
+        machines_data_dir: Some(dir.path().join("machines")),
+    };
+    let mut services = podstack_daemon::ServiceSet::new();
+    services.register(Arc::new(HugeService));
+    let daemon =
+        Daemon::with_services(config, services).with_agent_runtime(AgentRuntime::for_paths(paths));
+    let (tx, rx) = oneshot::channel::<()>();
+    let handle = tokio::spawn(async move {
+        daemon
+            .run_until(async move {
+                let _ = rx.await;
+            })
+            .await
+    });
+    assert!(wait_for_socket(&control, Duration::from_secs(3)).await);
+    let mut client = RpcClient::connect(&control).await.expect("connect");
+    let err = client
+        .call("system.df", json!({}))
+        .await
+        .expect_err("resposta gigante deve virar erro compacto");
+    assert_eq!(
+        err.data
+            .as_ref()
+            .and_then(|data| data.get("code"))
+            .and_then(Value::as_str),
+        Some("PODSTACK_RESPONSE_TOO_LARGE")
+    );
+    // Conexão continua utilizável após o erro de frame.
+    let ok = client
+        .call("system.status", json!({}))
+        .await
+        .expect("mesma conexão após resposta grande");
+    assert_eq!(ok["state"], json!("ok"));
     let _ = tx.send(());
     let _ = handle.await;
 }

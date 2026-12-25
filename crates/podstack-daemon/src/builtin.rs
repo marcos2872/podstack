@@ -476,7 +476,7 @@ fn parse_log_line(
 }
 
 fn read_logs(paths: &Paths, params: &Value, default_tail: usize) -> (Vec<String>, bool) {
-    use std::collections::VecDeque;
+    use std::collections::{HashMap, VecDeque};
     use std::io::{BufReader, Read, Seek, SeekFrom};
 
     let dir = paths.state_dir.join("logs");
@@ -503,28 +503,47 @@ fn read_logs(paths: &Paths, params: &Value, default_tail: usize) -> (Vec<String>
         .map(|v| v as usize)
         .unwrap_or(default_tail)
         .clamp(1, 10_000);
+    let is_log_file = |path: &Path| {
+        path.is_file()
+            && matches!(
+                path.extension().and_then(|e| e.to_str()),
+                Some("log") | Some("jsonl") | Some("txt")
+            )
+    };
     let mut files: Vec<_> = entries
         .flatten()
         .map(|entry| entry.path())
-        .filter(|path| {
-            path.is_file()
-                && matches!(
-                    path.extension().and_then(|e| e.to_str()),
-                    Some("log") | Some("jsonl") | Some("txt")
-                )
-        })
+        .filter(|path| is_log_file(path))
         .collect();
     files.sort();
     let mut lines: VecDeque<String> = VecDeque::with_capacity(tail.min(1024));
     let mut truncated = false;
-    for file in files {
-        let Ok(metadata) = std::fs::metadata(&file) else {
+
+    let parse_and_push = |raw_text: &str, lines: &mut VecDeque<String>, truncated: &mut bool| {
+        let raw_line = raw_text.trim();
+        if raw_line.is_empty() {
+            return;
+        }
+        let Some(message) =
+            parse_log_line(raw_line, since, level_filter, component_filter.as_deref())
+        else {
+            return;
+        };
+        if lines.len() >= tail {
+            lines.pop_front();
+            *truncated = true;
+        }
+        lines.push_back(message);
+    };
+
+    for file in &files {
+        let Ok(metadata) = std::fs::metadata(file) else {
             continue;
         };
         if !metadata.is_file() {
             continue;
         }
-        let Ok(mut handle) = std::fs::File::open(&file) else {
+        let Ok(mut handle) = std::fs::File::open(file) else {
             continue;
         };
         let len = metadata.len();
@@ -563,27 +582,103 @@ fn read_logs(paths: &Paths, params: &Value, default_tail: usize) -> (Vec<String>
                     let Ok(raw_text) = String::from_utf8(bytes) else {
                         continue;
                     };
-                    let raw_line = raw_text.trim();
-                    if raw_line.is_empty() {
-                        continue;
-                    }
-                    let Some(message) =
-                        parse_log_line(raw_line, since, level_filter, component_filter.as_deref())
-                    else {
-                        continue;
-                    };
-                    if lines.len() >= tail {
-                        lines.pop_front();
-                        truncated = true;
-                    }
-                    lines.push_back(message);
+                    parse_and_push(&raw_text, &mut lines, &mut truncated);
                 }
                 Err(_) => break,
             }
         }
     }
+
+    let follow_requested = params
+        .get("follow")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let follow_raw = params.get("followSeconds").and_then(|value| {
+        value
+            .as_f64()
+            .or_else(|| value.as_u64().map(|n| n as f64))
+            .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
+    });
+    let follow_seconds = match follow_raw {
+        Some(seconds) if follow_requested || seconds > 0.0 => seconds,
+        None if follow_requested => 10.0,
+        _ => 0.0,
+    };
+    if follow_seconds > 0.0 {
+        let deadline = Instant::now() + Duration::from_secs_f64(follow_seconds.min(60.0));
+        let mut offsets: HashMap<std::path::PathBuf, u64> = files
+            .iter()
+            .filter_map(|file| {
+                std::fs::metadata(file)
+                    .ok()
+                    .map(|meta| (file.clone(), meta.len()))
+            })
+            .collect();
+        while Instant::now() < deadline {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            std::thread::sleep(remaining.min(Duration::from_millis(50)));
+            if let Ok(new_entries) = std::fs::read_dir(&dir) {
+                let mut present: Vec<std::path::PathBuf> = new_entries
+                    .flatten()
+                    .map(|entry| entry.path())
+                    .filter(|path| is_log_file(path))
+                    .collect();
+                present.sort();
+                for path in present {
+                    if !files.contains(&path) {
+                        offsets.insert(path.clone(), 0);
+                        files.push(path);
+                    }
+                }
+            }
+            for file in &files {
+                let Ok(metadata) = std::fs::metadata(file) else {
+                    continue;
+                };
+                let len = metadata.len();
+                let mut offset = offsets.get(file).copied().unwrap_or(len);
+                if len < offset {
+                    offset = 0;
+                }
+                if len <= offset {
+                    offsets.insert(file.clone(), offset);
+                    continue;
+                }
+                let Ok(mut handle) = std::fs::File::open(file) else {
+                    continue;
+                };
+                if handle.seek(SeekFrom::Start(offset)).is_err() {
+                    continue;
+                }
+                let want = (len - offset).min(MAX_LOG_SCAN_BYTES) as usize;
+                let mut chunk = vec![0u8; want];
+                let read = handle.read(&mut chunk).unwrap_or(0);
+                if read == 0 {
+                    continue;
+                }
+                let chunk = &chunk[..read];
+                let complete = chunk
+                    .iter()
+                    .rposition(|byte| *byte == b'\n')
+                    .map(|index| index + 1)
+                    .unwrap_or(0);
+                for raw in chunk[..complete].split(|byte| *byte == b'\n') {
+                    if let Ok(raw_text) = std::str::from_utf8(raw) {
+                        parse_and_push(raw_text, &mut lines, &mut truncated);
+                    } else {
+                        truncated = true;
+                    }
+                }
+                offsets.insert(file.clone(), offset + complete as u64);
+            }
+        }
+    }
     (lines.into_iter().collect(), truncated)
 }
+
 fn doctor_checks(
     probe: &EngineProbe,
     runtime: &crate::agent::AgentRuntime,
@@ -1398,6 +1493,36 @@ mod tests {
         let tailed = call_method(&service, "system.logs", json!({"tail": 1})).await;
         assert_eq!(tailed["lines"].as_array().unwrap().len(), 1);
         assert_eq!(tailed["truncated"], json!(true));
+
+        // follow limitado captura linhas anexadas durante a janela.
+        let follow_log = logs_dir.join("follow.log");
+        std::fs::write(&follow_log, "follow-inicial\n").unwrap();
+        let writer_path = follow_log.clone();
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&writer_path)
+                .unwrap();
+            use std::io::Write;
+            file.write_all(b"follow-novo\n").unwrap();
+        });
+        let followed = call_method(
+            &service,
+            "system.logs",
+            json!({"tail": 10, "follow": true, "followSeconds": 0.35}),
+        )
+        .await;
+        writer.join().unwrap();
+        let joined_follow = followed["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(joined_follow.contains("follow-inicial"), "{joined_follow}");
+        assert!(joined_follow.contains("follow-novo"), "{joined_follow}");
     }
 
     #[tokio::test]

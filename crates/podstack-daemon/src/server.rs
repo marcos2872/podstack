@@ -17,6 +17,7 @@ use podstack_machines::MachinesService;
 use podstack_podman::EngineService;
 use podstack_protocol::{
     read_line_frame, write_frame, CallContext, RpcError, RpcRequest, RpcResponse, RpcService,
+    MAX_FRAME_BYTES,
 };
 use serde_json::{json, Value};
 use std::future::Future;
@@ -353,9 +354,38 @@ async fn handle_connection(
             Ok(value) => RpcResponse::ok(id, value),
             Err(err) => RpcResponse::err(id, err),
         };
-        write_frame(&mut write_half, &response).await?;
+        write_response_bounded(&mut write_half, &response).await?;
     }
     Ok(())
+}
+
+/// Grava a resposta; se serializar acima do frame NDJSON, envia um erro
+/// compacto em vez de fechar a conexão sem resposta.
+async fn write_response_bounded(
+    writer: &mut tokio::net::unix::OwnedWriteHalf,
+    response: &RpcResponse,
+) -> Result<(), RpcError> {
+    let size = serde_json::to_vec(response)
+        .map(|bytes| bytes.len())
+        .unwrap_or(usize::MAX);
+    if size > MAX_FRAME_BYTES {
+        let fallback = RpcResponse::err(
+            response.id.clone(),
+            RpcError::with_data(
+                podstack_protocol::codes::JSONRPC_INTERNAL_ERROR,
+                format!("Resposta excede o limite de {MAX_FRAME_BYTES} bytes do protocolo NDJSON."),
+                json!({
+                    "code": "PODSTACK_RESPONSE_TOO_LARGE",
+                    "truncated": true,
+                    "maxFrameBytes": MAX_FRAME_BYTES,
+                    "retryable": false,
+                    "remediation": "Reduza maxLines/tail ou use filtros para limitar a resposta.",
+                }),
+            ),
+        );
+        return write_frame(writer, &fallback).await;
+    }
+    write_frame(writer, response).await
 }
 
 async fn handle_agent_request(
@@ -726,7 +756,9 @@ async fn handle_agent_request(
         ));
     }
 
-    let ctx = CallContext::from_request(request);
+    let mut ctx = CallContext::from_request(request);
+    // Identidade autenticada isola o cache de idempotência por cliente.
+    ctx.client = Some(identity.id.clone());
     let call_timeout = runtime.call_timeout();
     // Operações longas síncronas (pull/push/build/compose/export/import) têm
     // timeout próprio no handler; não aplicar o `callTimeoutSeconds` curto do
@@ -789,20 +821,30 @@ pub(crate) async fn dispatch_with_operations(
     ctx: &CallContext,
 ) -> Result<Value, RpcError> {
     let runtime = current_runtime(runtime_handle);
+    let client_scope = ctx.client.as_deref().unwrap_or("control");
     let cache_key = params
         .get("idempotencyKey")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|key| !key.is_empty())
-        .map(|key| format!("{method}:{key}"));
+        .map(|key| format!("{method}:{client_scope}:{key}"));
+    let fingerprint = if cache_key.is_some() {
+        let mut params_for_hash = params.clone();
+        if let Some(object) = params_for_hash.as_object_mut() {
+            object.remove("idempotencyKey");
+        }
+        args_hash(&params_for_hash)
+    } else {
+        String::new()
+    };
     if let Some(key) = &cache_key {
-        if let Some(cached) = runtime.idempotency_get(key) {
+        if let Some(cached) = runtime.idempotency_get(key, &fingerprint)? {
             return Ok(cached);
         }
     }
     let result = services.dispatch(method, params, ctx).await?;
     if let Some(key) = &cache_key {
-        runtime.idempotency_put(key, &result);
+        runtime.idempotency_put(key, &fingerprint, &result);
     }
     maybe_track_operation(services, runtime_handle, method, &result);
     Ok(result)

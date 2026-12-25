@@ -557,6 +557,44 @@ async fn audit_query_export_verify_tamper_and_operations_rpc() {
     let parsed: Value = serde_json::from_str(&exported_contents).expect("json export");
     assert!(parsed.as_array().map(|a| !a.is_empty()).unwrap_or(false));
 
+    // Export respeita filtros since/actor/result/tool.
+    let filtered_path = dir.path().join("export-filtered.json");
+    let filtered = control
+        .call(
+            "audit.export",
+            json!({
+                "format": "json",
+                "path": filtered_path.to_string_lossy(),
+                "actor": "claude-code",
+                "result": "PODSTACK_ENGINE_UNAVAILABLE",
+                "tool": "podstack_containers_list"
+            }),
+        )
+        .await
+        .expect("export filtrado");
+    assert_eq!(filtered["entries"], json!(1));
+    let filtered_contents = std::fs::read_to_string(&filtered_path).expect("read filtered");
+    let filtered_entries: Value = serde_json::from_str(&filtered_contents).expect("filtered json");
+    let filtered_entries = filtered_entries.as_array().expect("array");
+    assert_eq!(filtered_entries.len(), 1);
+    assert_eq!(
+        filtered_entries[0]["tool"],
+        json!("podstack_containers_list")
+    );
+    let empty_path = dir.path().join("export-empty.json");
+    let empty = control
+        .call(
+            "audit.export",
+            json!({
+                "format": "json",
+                "path": empty_path.to_string_lossy(),
+                "actor": "ninguem"
+            }),
+        )
+        .await
+        .expect("export vazio");
+    assert_eq!(empty["entries"], json!(0));
+
     let csv_path = dir.path().join("export.csv");
     control
         .call(
@@ -1358,5 +1396,132 @@ async fn agent_policy_uses_active_engine_mode_until_restart() {
         .await
         .expect_err("rootful ativo continua negando mutações");
     assert_err_code(&denied, "PODSTACK_PERMISSION_DENIED");
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn audit_query_cache_tracks_append_and_invalidates_on_rotation() {
+    let running = start(|_, _| {}, Some(Duration::from_millis(80))).await;
+    let mut control = running.control().await;
+    let entry = |tool: &str| {
+        format!(
+            "{{\"ts\":\"2026-01-01T00:00:00.000Z\",\"tool\":\"{tool}\",\"decision\":\"auto-allow\",\"risk\":0,\"result\":{{\"status\":\"ok\"}}}}\n"
+        )
+    };
+    std::fs::create_dir_all(running.audit_file.parent().unwrap()).unwrap();
+    std::fs::write(&running.audit_file, entry("t1")).unwrap();
+    let first = control
+        .call("audit.query", json!({"tool": "t1"}))
+        .await
+        .expect("query inicial");
+    assert_eq!(first["total"], json!(1));
+
+    // Append incrementa apenas o final do arquivo.
+    {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&running.audit_file)
+            .unwrap();
+        file.write_all(entry("t2").as_bytes()).unwrap();
+    }
+    let appended = control
+        .call("audit.query", json!({}))
+        .await
+        .expect("query após append");
+    assert_eq!(appended["total"], json!(2));
+    let only_t2 = control
+        .call("audit.query", json!({"tool": "t2"}))
+        .await
+        .expect("query t2");
+    assert_eq!(only_t2["total"], json!(1));
+
+    // Rotação (novo inode) ou truncate invalida o cache.
+    let rotated = running.audit_file.with_extension("jsonl.new");
+    std::fs::write(&rotated, entry("t3")).unwrap();
+    std::fs::rename(&rotated, &running.audit_file).unwrap();
+    let after_rotation = control
+        .call("audit.query", json!({}))
+        .await
+        .expect("query após rotação");
+    assert_eq!(after_rotation["total"], json!(1));
+    assert_eq!(after_rotation["items"][0]["tool"], json!("t3"));
+
+    // Truncate para zero invalida o offset do cache.
+    std::fs::write(&running.audit_file, b"").unwrap();
+    let after_truncate = control
+        .call("audit.query", json!({}))
+        .await
+        .expect("query após truncate");
+    assert_eq!(after_truncate["total"], json!(0));
+    std::fs::write(&running.audit_file, entry("t4")).unwrap();
+    let after_rewrite = control
+        .call("audit.query", json!({}))
+        .await
+        .expect("query após reescrita");
+    assert_eq!(after_rewrite["total"], json!(1));
+    assert_eq!(after_rewrite["items"][0]["tool"], json!("t4"));
+    running.stop().await;
+}
+
+struct BigFrameService;
+
+impl podstack_protocol::RpcService for BigFrameService {
+    fn handle<'a>(
+        &'a self,
+        method: &'a str,
+        _params: Value,
+        _ctx: &'a podstack_protocol::CallContext,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Option<Result<Value, podstack_protocol::RpcError>>>
+                + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            match method {
+                "system.df" => Some(Ok(json!({
+                    "blob": "ç".repeat(podstack_protocol::MAX_FRAME_BYTES / 2 + 1024),
+                }))),
+                "system.status" => Some(Ok(json!({"state": "ok"}))),
+                _ => None,
+            }
+        })
+    }
+
+    fn methods(&self) -> &'static [&'static str] {
+        &["system.df", "system.status"]
+    }
+}
+
+#[tokio::test]
+async fn oversized_utf8_response_returns_compact_error_without_dropping_connection() {
+    let mut services = podstack_daemon::ServiceSet::new();
+    services.register(std::sync::Arc::new(BigFrameService));
+    let running = start_inner(
+        |_, _| {},
+        Some(Duration::from_millis(80)),
+        None,
+        Some(services),
+    )
+    .await;
+    let mut control = running.control().await;
+    let err = control
+        .call("system.df", json!({}))
+        .await
+        .expect_err("frame gigante deve falhar de forma compacta");
+    assert_eq!(
+        err.data
+            .as_ref()
+            .and_then(|data| data.get("code"))
+            .and_then(Value::as_str),
+        Some("PODSTACK_RESPONSE_TOO_LARGE")
+    );
+    let ok = control
+        .call("system.status", json!({}))
+        .await
+        .expect("conexão preservada");
+    assert_eq!(ok["state"], json!("ok"));
     running.stop().await;
 }
