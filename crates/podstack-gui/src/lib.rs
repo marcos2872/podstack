@@ -11,6 +11,7 @@ pub mod components;
 pub mod filter;
 pub mod format;
 pub mod i18n;
+pub mod icons;
 pub mod patterns;
 pub mod selection;
 pub mod theme;

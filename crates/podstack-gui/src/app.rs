@@ -2,7 +2,7 @@
 //! Estado central da aplicação GPUI, loop de eventos do backend, atalhos e
 //! orquestração entre telas/pattern.
 
-use crate::backend::backend::{
+use crate::backend::rpc::{
     BackendCommand, BackendEvent, BackendHandle, Completed, ContainerActionKind,
     ContainerCreateSpec, ErrorInfo, MachineActionKind, MachineCreateSpec, NetworkCreateSpec,
     ResourceKind, TerminalTarget, ToastInfo,
@@ -83,6 +83,12 @@ impl Route {
             Route::Agents => "Agentes",
             Route::Settings => "Configurações",
         }
+    }
+
+    /// Rotas que dependem de dados/escrita do daemon e ficam indisponíveis offline.
+    /// `Home` e `Settings` continuam acessíveis (estado offline e preferências locais).
+    pub fn requires_daemon(&self) -> bool {
+        !matches!(self, Route::Home | Route::Settings)
     }
 }
 
@@ -602,6 +608,7 @@ pub struct AppModel {
     pub machine_logs_loading: bool,
     pub machine_detail_error: Option<ErrorInfo>,
     pub machine_pending: HashMap<String, String>,
+    pub ports_notice_dismissed: HashSet<String>,
     pub policy: PolicyVm,
     pub connections: Vec<ConnectionVm>,
     pub approvals: Vec<ApprovalVm>,
@@ -615,6 +622,7 @@ pub struct AppModel {
     pub approval_dialog_id: Option<String>,
     pub denied_expiry: HashSet<String>,
     pub settings: Vec<SettingVm>,
+    pub pending_setting_values: HashMap<String, Value>,
     pub settings_loaded: bool,
     pub settings_fallback: bool,
     pub settings_category: SettingsCategory,
@@ -825,6 +833,7 @@ impl AppModel {
             machine_logs_loading: false,
             machine_detail_error: None,
             machine_pending: HashMap::new(),
+            ports_notice_dismissed: HashSet::new(),
             policy: PolicyVm::default(),
             connections: Vec::new(),
             approvals: Vec::new(),
@@ -838,6 +847,7 @@ impl AppModel {
             approval_dialog_id: None,
             denied_expiry: HashSet::new(),
             settings: Vec::new(),
+            pending_setting_values: HashMap::new(),
             settings_loaded: false,
             settings_fallback: false,
             settings_category: SettingsCategory::General,
@@ -929,6 +939,20 @@ impl AppModel {
         self.last_content_focus
     }
 
+    /// `false` quando o daemon está offline: nenhuma ação de escrita de recursos
+    /// pode ser executada (as telas devem ocultar/desabilitar controles).
+    pub fn can_write(&self) -> bool {
+        !self.daemon.is_offline()
+    }
+
+    /// Envia `settings.set` registrando o valor pendente para o toast/Eventos
+    /// recentes usarem o rótulo e o valor localizados.
+    pub fn send_settings_set(&mut self, key: String, value: Value) {
+        self.pending_setting_values
+            .insert(key.clone(), value.clone());
+        self.send(BackendCommand::SettingsSet { key, value });
+    }
+
     pub fn set_density(&mut self, density: Density, cx: &mut Context<Self>) {
         if self.density == density {
             return;
@@ -936,13 +960,13 @@ impl AppModel {
         self.density = density;
         self.persist_gui_prefs();
         if self.settings.iter().any(|s| s.key == "appearance.density") {
-            self.send(BackendCommand::SettingsSet {
-                key: "appearance.density".to_string(),
-                value: json!(match density {
+            self.send_settings_set(
+                "appearance.density".to_string(),
+                json!(match density {
                     Density::Comfortable => "comfortable",
                     Density::Compact => "compact",
                 }),
-            });
+            );
         }
         cx.notify();
     }
@@ -958,10 +982,7 @@ impl AppModel {
             .iter()
             .any(|s| s.key == "appearance.reducedMotion")
         {
-            self.send(BackendCommand::SettingsSet {
-                key: "appearance.reducedMotion".to_string(),
-                value: json!(reduced),
-            });
+            self.send_settings_set("appearance.reducedMotion".to_string(), json!(reduced));
         }
         cx.notify();
     }
@@ -975,10 +996,7 @@ impl AppModel {
                 ThemeMode::Light => "light",
                 ThemeMode::System => "system",
             };
-            self.send(BackendCommand::SettingsSet {
-                key: "appearance.theme".to_string(),
-                value: json!(value),
-            });
+            self.send_settings_set("appearance.theme".to_string(), json!(value));
         }
         cx.notify();
     }
@@ -1225,8 +1243,7 @@ impl AppModel {
                 self.container_sel.retain_existing(&visible);
                 if let Some(selected) = self.selected_container_id.clone() {
                     if !self.containers.iter().any(|c| c.id == selected) {
-                        self.selected_container_id = None;
-                        self.container_inspect = None;
+                        self.clear_container_inspector();
                     }
                 }
             }
@@ -1297,7 +1314,7 @@ impl AppModel {
                 if self.machine_detail_id.as_deref() == Some(id.as_str())
                     || matches!(&self.route, Route::MachineDetail(route_id) if route_id == &id)
                 {
-                    self.machine_detail = Some(detail);
+                    self.machine_detail = Some(*detail);
                     self.machine_detail_error = None;
                 }
             }
@@ -1381,6 +1398,7 @@ impl AppModel {
                 self.approvals.retain(|a| a.id != id);
                 if self.approval_dialog_id.as_deref() == Some(id.as_str()) {
                     self.approval_dialog_id = None;
+                    self.focus_request = Some(self.restore_focus_target());
                 }
                 if decision == ApprovalDecision::Deny {
                     self.announce(t!("Ação de agente negada").to_string());
@@ -1430,6 +1448,7 @@ impl AppModel {
                     self.add_recent(RecentKind::Danger, t!("Daemon indisponível").to_string());
                     self.announce(t!("Daemon offline").to_string());
                 }
+                self.enter_offline_safe_state(cx);
             }
             BackendEvent::ActionError {
                 resource,
@@ -1443,6 +1462,7 @@ impl AppModel {
                         message: safe,
                         since: self.now,
                     };
+                    self.enter_offline_safe_state(cx);
                 }
                 if let Some(action) = action.as_deref() {
                     match action {
@@ -1484,7 +1504,15 @@ impl AppModel {
         self.inflight.remove(&done.resource);
         self.pending_container_actions.clear();
         self.machine_pending.clear();
-        let (kind, title) = crate::i18n::completion_text(&done.action, &done.target);
+        let (kind, title) = if done.action == "settings.set" {
+            let value = self.pending_setting_values.remove(&done.target);
+            (
+                ToastKind::Success,
+                crate::i18n::setting_applied_text(&done.target, value.as_ref()),
+            )
+        } else {
+            crate::i18n::completion_text(&done.action, &done.target)
+        };
         self.add_recent(
             if kind == ToastKind::Danger {
                 RecentKind::Danger
@@ -1567,6 +1595,35 @@ impl AppModel {
         cx.notify();
     }
 
+    /// Estado seguro ao perder o daemon: fecha modais/menus de escrita, limpa
+    /// seleções/inspetor e volta para a Home (única rota sem controles de escrita).
+    pub fn enter_offline_safe_state(&mut self, cx: &mut Context<Self>) {
+        self.dialog = None;
+        self.confirm = None;
+        self.open_menu = None;
+        self.clear_selections();
+        self.container_inspect = None;
+        self.container_inspect_error = None;
+        self.container_inspect_loading = false;
+        self.container_logs.clear();
+        self.container_logs_loaded = false;
+        self.container_stats = None;
+        self.container_files.clear();
+        self.container_files_loaded = false;
+        if self.route.requires_daemon() {
+            self.route = Route::Home;
+            self.machine_detail = None;
+            self.machine_detail_id = None;
+            self.machine_logs.clear();
+            self.machine_files.clear();
+            self.machine_logs_loading = false;
+            self.machine_detail_error = None;
+            self.active_panel = PanelFocus::List;
+            self.focus_request = Some(FocusTarget::Root);
+        }
+        cx.notify();
+    }
+
     fn after_approvals_changed(&mut self, cx: &mut Context<Self>) {
         if let Some(id) = self.approval_dialog_id.clone() {
             if !self.approvals.iter().any(|a| a.id == id) {
@@ -1579,6 +1636,8 @@ impl AppModel {
             if let Some(first) = self.approvals.first().cloned() {
                 if first.is_destructive() && !typing {
                     self.approval_dialog_id = Some(first.id.clone());
+                    // O modal de aprovação é a camada superior: fecha a folha F1 se aberta.
+                    self.show_shortcuts = false;
                     self.focus_request = Some(FocusTarget::ApprovalDeny);
                     self.announce(
                         t!("Aprovação pendente: %{title}", title = first.title()).to_string(),
@@ -1635,6 +1694,12 @@ impl AppModel {
     }
 
     pub fn navigate(&mut self, route: Route, cx: &mut Context<Self>) {
+        if self.daemon.is_offline() && route.requires_daemon() {
+            // Offline é estado seguro: não abre rotas com controles de escrita.
+            self.announce(t!("Recursos indisponíveis").to_string());
+            cx.notify();
+            return;
+        }
         if let Route::MachineDetail(id) = &route {
             self.machine_detail_id = Some(id.clone());
             self.machine_detail = None;
@@ -1649,18 +1714,32 @@ impl AppModel {
             self.request(BackendCommand::MachinePorts { id: id.clone() });
             self.request(BackendCommand::MachineLogs { id: id.clone() });
         }
-        if self.route != route {
+        let route_changed = self.route != route;
+        if route_changed {
             self.search_query.clear();
             self.open_menu = None;
+            // Reseta o scroll das listas para não herdar offset cortado da rota anterior.
+            match route {
+                Route::Containers => self.container_scroll.scroll_to_item(0),
+                Route::Images => self.image_scroll.scroll_to_item(0),
+                Route::Volumes => self.volume_scroll.scroll_to_item(0),
+                Route::Networks => self.network_scroll.scroll_to_item(0),
+                Route::Machines => self.machine_scroll.scroll_to_item(0),
+                _ => {}
+            }
         }
         self.route = route;
-        self.container_sel.clear();
-        self.image_sel.clear();
-        self.volume_sel.clear();
-        self.network_sel.clear();
-        self.machine_sel.clear();
+        self.clear_selections();
         self.selected_connection = None;
         self.selected_audit = None;
+        if !matches!(self.route, Route::MachineDetail(_)) {
+            self.machine_detail = None;
+            self.machine_detail_id = None;
+            self.machine_logs.clear();
+            self.machine_files.clear();
+            self.machine_logs_loading = false;
+            self.machine_detail_error = None;
+        }
         match &self.route {
             Route::Agents => {
                 self.request(BackendCommand::AgentsLoad);
@@ -1689,12 +1768,33 @@ impl AppModel {
         cx.notify();
     }
 
+    /// Limpa seleção e todo o estado do inspetor de container (evita inspetor
+    /// obsoleto após troca de rota/tema/filtro).
+    pub fn clear_container_inspector(&mut self) {
+        self.selected_container_id = None;
+        self.container_inspect = None;
+        self.container_inspect_error = None;
+        self.container_inspect_loading = false;
+        self.container_logs.clear();
+        self.container_logs_loaded = false;
+        self.container_stats = None;
+        self.container_files.clear();
+        self.container_files_loaded = false;
+        self.container_files_error = None;
+        self.container_files_path = "/".to_string();
+        self.inflight.remove(&ResourceKind::Inspect);
+        self.inflight.remove(&ResourceKind::Logs);
+        self.inflight.remove(&ResourceKind::Stats);
+        self.inflight.remove(&ResourceKind::Files);
+    }
+
     fn clear_selections(&mut self) {
         self.container_sel.clear();
         self.image_sel.clear();
         self.volume_sel.clear();
         self.network_sel.clear();
         self.machine_sel.clear();
+        self.clear_container_inspector();
     }
 
     pub fn visible_container_ids(&self) -> Vec<String> {
@@ -1759,6 +1859,9 @@ impl AppModel {
         shift: bool,
         cx: &mut Context<Self>,
     ) {
+        if !self.can_write() {
+            return;
+        }
         let visible = self.visible_container_ids();
         self.container_sel.click(id, index, &visible, ctrl, shift);
         self.selected_container_id = Some(id.to_string());
@@ -1861,6 +1964,9 @@ impl AppModel {
         action: ContainerActionKind,
         cx: &mut Context<Self>,
     ) {
+        if !self.can_write() {
+            return;
+        }
         let label = match action {
             ContainerActionKind::Start => t!("Iniciando…").to_string(),
             ContainerActionKind::Stop => t!("Parando…").to_string(),
@@ -1883,6 +1989,9 @@ impl AppModel {
     }
 
     pub fn batch_container_action(&mut self, action: ContainerActionKind, cx: &mut Context<Self>) {
+        if !self.can_write() {
+            return;
+        }
         let visible = self.visible_container_ids();
         let selected = self.container_sel.selected_ids(&visible);
         for id in selected {
@@ -1900,6 +2009,11 @@ impl AppModel {
     }
 
     pub fn open_confirm(&mut self, action: ConfirmAction, cx: &mut Context<Self>) {
+        if pending_confirm_requires_daemon(&action) && !self.can_write() {
+            self.announce(t!("Recursos indisponíveis").to_string());
+            cx.notify();
+            return;
+        }
         let phrase = confirm_phrase_for(&action);
         self.confirm = Some(ConfirmState {
             action,
@@ -1947,8 +2061,7 @@ impl AppModel {
                     ids,
                     volumes: false,
                 });
-                self.container_sel.clear();
-                self.selected_container_id = None;
+                self.clear_container_inspector();
             }
             ConfirmAction::RemoveImage {
                 id,
@@ -2001,16 +2114,10 @@ impl AppModel {
                 self.send(BackendCommand::RevokeAllConnections);
             }
             ConfirmAction::EnableMcp => {
-                self.send(BackendCommand::SettingsSet {
-                    key: "agent.mcp.enabled".to_string(),
-                    value: json!(true),
-                });
+                self.send_settings_set("agent.mcp.enabled".to_string(), json!(true));
             }
             ConfirmAction::DisableMcp { .. } => {
-                self.send(BackendCommand::SettingsSet {
-                    key: "agent.mcp.enabled".to_string(),
-                    value: json!(false),
-                });
+                self.send_settings_set("agent.mcp.enabled".to_string(), json!(false));
                 for approval in self.approvals.clone() {
                     self.send(BackendCommand::DecideApproval {
                         id: approval.id,
@@ -2019,10 +2126,7 @@ impl AppModel {
                 }
             }
             ConfirmAction::SetPolicyTrusted => {
-                self.send(BackendCommand::SettingsSet {
-                    key: "agent.policy".to_string(),
-                    value: json!("trusted"),
-                });
+                self.send_settings_set("agent.policy".to_string(), json!("trusted"));
             }
         }
         self.confirm = None;
@@ -2031,6 +2135,11 @@ impl AppModel {
     }
 
     pub fn open_dialog(&mut self, dialog: DialogState, cx: &mut Context<Self>) {
+        if pending_dialog_requires_daemon(&dialog) && !self.can_write() {
+            self.announce(t!("Recursos indisponíveis").to_string());
+            cx.notify();
+            return;
+        }
         self.dialog = Some(dialog);
         self.focus_request = Some(FocusTarget::DialogField(0));
         cx.notify();
@@ -2152,6 +2261,11 @@ impl AppModel {
         let Some(dialog) = self.dialog.clone() else {
             return;
         };
+        if pending_dialog_requires_daemon(&dialog) && !self.can_write() {
+            self.dialog = None;
+            cx.notify();
+            return;
+        }
         match dialog {
             DialogState::NewContainer(form) => {
                 if let Err((field, err)) = validate_container_form(&form, &self.containers) {
@@ -2339,7 +2453,7 @@ impl AppModel {
                 key, value, kind, ..
             } => match parse_setting_input(&value, &kind) {
                 Ok(value) => {
-                    self.send(BackendCommand::SettingsSet { key, value });
+                    self.send_settings_set(key, value);
                     self.dialog = None;
                     self.focus_request = Some(self.restore_focus_target());
                 }
@@ -2535,9 +2649,9 @@ impl AppModel {
             ),
             (
                 if self.sidebar_collapsed {
-                    t!("Expandir sidebar").to_string()
+                    t!("Expandir barra lateral").to_string()
                 } else {
-                    t!("Recolher sidebar").to_string()
+                    t!("Recolher barra lateral").to_string()
                 },
                 "Ctrl+B",
                 PaletteCommand::ToggleSidebar,
@@ -2587,7 +2701,7 @@ impl AppModel {
             hint: String::new(),
             command: PaletteCommand::OpenAudit,
         });
-        if self.daemon.is_online() || !self.containers.is_empty() {
+        if !self.daemon.is_offline() && (self.daemon.is_online() || !self.containers.is_empty()) {
             let containers_group = palette_group("Containers", "Containers");
             let images_group = palette_group("Imagens", "Images");
             let machines_group = palette_group("Máquinas", "Machines");
@@ -2611,10 +2725,13 @@ impl AppModel {
                 out.push(PaletteEntry {
                     group: machines_group,
                     label: m.name.clone(),
-                    hint: m.distro.clone(),
+                    hint: m.distro_display(),
                     command: PaletteCommand::FocusMachine(m.effective_id().to_string()),
                 });
             }
+        }
+        if !self.can_write() {
+            out.retain(|entry| palette_command_allowed_offline(&entry.command));
         }
         out
     }
@@ -2641,6 +2758,11 @@ impl AppModel {
     pub fn execute_palette(&mut self, command: PaletteCommand, cx: &mut Context<Self>) {
         self.palette_open = false;
         self.focus_request = Some(self.restore_focus_target());
+        if !self.can_write() && !palette_command_allowed_offline(&command) {
+            self.announce(t!("Recursos indisponíveis").to_string());
+            cx.notify();
+            return;
+        }
         match command {
             PaletteCommand::NewContainer => {
                 self.open_dialog(DialogState::NewContainer(ContainerForm::default()), cx);
@@ -3570,15 +3692,8 @@ impl AppModel {
             }
             ContextMenuAction::ImageRemove(id) => {
                 if let Some(img) = self.images.iter().find(|i| i.id == id).cloned() {
-                    self.open_confirm(
-                        ConfirmAction::RemoveImage {
-                            id: img.id.clone(),
-                            reference: img.repo_tag(),
-                            in_use: img.in_use(),
-                            used_by: img.containers.max(img.used_by.len()),
-                        },
-                        cx,
-                    );
+                    let action = confirm_remove_image(&img);
+                    self.open_confirm(action, cx);
                 }
             }
             ContextMenuAction::VolumeRemove(name) => {
@@ -3745,6 +3860,9 @@ impl AppModel {
         action: MachineActionKind,
         cx: &mut Context<Self>,
     ) {
+        if !self.can_write() {
+            return;
+        }
         let label = match action {
             MachineActionKind::Start => t!("Iniciando…").to_string(),
             MachineActionKind::Stop => t!("Parando…").to_string(),
@@ -3756,7 +3874,7 @@ impl AppModel {
     }
 
     pub fn set_setting_value(&mut self, key: String, value: Value, cx: &mut Context<Self>) {
-        self.send(BackendCommand::SettingsSet { key, value });
+        self.send_settings_set(key, value);
         cx.notify();
     }
 
@@ -3777,7 +3895,7 @@ impl AppModel {
         self.open_dialog(
             DialogState::EditSetting {
                 key: setting.key.clone(),
-                label: setting.key,
+                label: crate::i18n::setting_label(&setting.key),
                 value,
                 kind: setting.kind,
                 error: None,
@@ -3825,15 +3943,8 @@ impl AppModel {
                 let ids = self.image_sel.selected_ids(&visible);
                 if let Some(id) = ids.first() {
                     if let Some(img) = self.images.iter().find(|i| &i.id == id).cloned() {
-                        self.open_confirm(
-                            ConfirmAction::RemoveImage {
-                                id: img.id.clone(),
-                                reference: img.repo_tag(),
-                                in_use: img.in_use(),
-                                used_by: img.containers.max(img.used_by.len()),
-                            },
-                            cx,
-                        );
+                        let action = confirm_remove_image(&img);
+                        self.open_confirm(action, cx);
                     }
                 }
             }
@@ -3983,6 +4094,11 @@ impl AppModel {
         }
 
         if self.show_first_run {
+            if key == "tab" {
+                // Trap de foco: impede Tab de escapar para os controles atrás do modal.
+                cx.stop_propagation();
+                return;
+            }
             if key == "escape" || key == "enter" || key == "return" {
                 cx.stop_propagation();
                 self.dismiss_first_run(cx);
@@ -3990,6 +4106,10 @@ impl AppModel {
             return;
         }
         if self.show_shortcuts {
+            if key == "tab" {
+                cx.stop_propagation();
+                return;
+            }
             if key == "escape" || key == "f1" {
                 cx.stop_propagation();
                 self.show_shortcuts = false;
@@ -4208,6 +4328,11 @@ impl AppModel {
         }
         if ctrl && key.eq_ignore_ascii_case("n") {
             cx.stop_propagation();
+            if !self.can_write() {
+                self.announce(t!("Recursos indisponíveis").to_string());
+                cx.notify();
+                return;
+            }
             match self.route {
                 Route::Images => {
                     self.open_dialog(
@@ -4342,8 +4467,7 @@ impl AppModel {
                     return;
                 }
                 if self.route == Route::Containers && self.selected_container_id.is_some() {
-                    self.selected_container_id = None;
-                    self.container_inspect = None;
+                    self.clear_container_inspector();
                     cx.notify();
                     return;
                 }
@@ -4431,7 +4555,7 @@ impl AppModel {
                             if self.container_sel.is_selected(&id) {
                                 self.selected_container_id = Some(id);
                             } else if self.selected_container_id.as_deref() == Some(id.as_str()) {
-                                self.selected_container_id = None;
+                                self.clear_container_inspector();
                             }
                         }
                     }
@@ -4624,6 +4748,71 @@ pub fn confirm_phrase_for(action: &ConfirmAction) -> Option<String> {
         ConfirmAction::SetPolicyTrusted => Some(t!("LIBERAR TUDO").to_string()),
         ConfirmAction::PruneVolumes { .. } => Some(t!("remover tudo").to_string()),
         _ => None,
+    }
+}
+
+/// Diálogos de recurso exigem daemon online; editar preferência local não.
+pub fn pending_dialog_requires_daemon(dialog: &DialogState) -> bool {
+    !matches!(dialog, DialogState::EditSetting { .. })
+}
+
+/// Confirmações destrutivas/de recursos não podem ser abertas offline.
+pub fn pending_confirm_requires_daemon(action: &ConfirmAction) -> bool {
+    matches!(
+        action,
+        ConfirmAction::RemoveContainers { .. }
+            | ConfirmAction::RemoveImage { .. }
+            | ConfirmAction::RemoveVolume { .. }
+            | ConfirmAction::PruneImages { .. }
+            | ConfirmAction::PruneVolumes { .. }
+            | ConfirmAction::RemoveNetwork { .. }
+            | ConfirmAction::DeleteMachine { .. }
+            | ConfirmAction::SnapshotRestore { .. }
+            | ConfirmAction::SnapshotRemove { .. }
+            | ConfirmAction::RevokeAllConnections
+    )
+}
+
+/// Comandos da paleta que continuam válidos offline (tema, sidebar, Settings/Home).
+pub fn palette_command_allowed_offline(command: &PaletteCommand) -> bool {
+    match command {
+        PaletteCommand::NewContainer
+        | PaletteCommand::NewMachine
+        | PaletteCommand::PullImage
+        | PaletteCommand::CreateVolume
+        | PaletteCommand::CreateNetwork
+        | PaletteCommand::StartSelected
+        | PaletteCommand::StopSelected
+        | PaletteCommand::RestartSelected
+        | PaletteCommand::OpenLogs
+        | PaletteCommand::OpenTerminal
+        | PaletteCommand::RemoveSelected
+        | PaletteCommand::FocusContainer(_)
+        | PaletteCommand::FocusImage(_)
+        | PaletteCommand::FocusMachine(_)
+        | PaletteCommand::OpenAgents
+        | PaletteCommand::OpenAudit
+        | PaletteCommand::ReviewApproval => false,
+        PaletteCommand::Navigate(route) => !route.requires_daemon(),
+        PaletteCommand::ToggleTheme | PaletteCommand::ToggleSidebar | PaletteCommand::Settings => {
+            true
+        }
+    }
+}
+
+/// O inspetor só é exibido se estiver aberto E houver seleção existente.
+pub fn inspector_visible(inspector_open: bool, has_selection: bool) -> bool {
+    inspector_open && has_selection
+}
+
+/// Confirmação de remoção de imagem carregando o uso real (força explícita só
+/// após a confirmação "Remover mesmo assim").
+pub fn confirm_remove_image(image: &ImageVm) -> ConfirmAction {
+    ConfirmAction::RemoveImage {
+        id: image.id.clone(),
+        reference: image.repo_tag(),
+        in_use: image.in_use(),
+        used_by: image.containers.max(image.used_by.len()),
     }
 }
 
@@ -5012,6 +5201,71 @@ mod tests {
         );
         // A ordem nunca sai do modal: primeiro foco é sempre Cancelar.
         assert_eq!(confirm_focus_order_for(true)[0], FocusTarget::ConfirmCancel);
+    }
+
+    #[test]
+    fn offline_disables_resource_nav_actions_and_palette_writes() {
+        assert!(!Route::Home.requires_daemon());
+        assert!(!Route::Settings.requires_daemon());
+        for route in [
+            Route::Containers,
+            Route::Images,
+            Route::Volumes,
+            Route::Networks,
+            Route::Machines,
+            Route::MachineDetail("m1".into()),
+            Route::Agents,
+        ] {
+            assert!(route.requires_daemon(), "{route:?} deveria exigir daemon");
+            assert!(!palette_command_allowed_offline(&PaletteCommand::Navigate(
+                route
+            )));
+        }
+        assert!(palette_command_allowed_offline(&PaletteCommand::Navigate(
+            Route::Home
+        )));
+        assert!(palette_command_allowed_offline(&PaletteCommand::Navigate(
+            Route::Settings
+        )));
+        assert!(palette_command_allowed_offline(
+            &PaletteCommand::ToggleTheme
+        ));
+        assert!(!palette_command_allowed_offline(
+            &PaletteCommand::NewContainer
+        ));
+        assert!(!palette_command_allowed_offline(&PaletteCommand::PullImage));
+        assert!(!palette_command_allowed_offline(
+            &PaletteCommand::CreateVolume
+        ));
+        assert!(!palette_command_allowed_offline(&PaletteCommand::OpenLogs));
+        assert!(!palette_command_allowed_offline(
+            &PaletteCommand::RemoveSelected
+        ));
+    }
+
+    #[test]
+    fn offline_blocks_write_dialogs_and_confirmations() {
+        assert!(pending_dialog_requires_daemon(&DialogState::NewContainer(
+            ContainerForm::default()
+        )));
+        assert!(!pending_dialog_requires_daemon(&DialogState::EditSetting {
+            key: "appearance.theme".into(),
+            label: "Tema".into(),
+            value: "light".into(),
+            kind: SettingKind::String,
+            error: None,
+        }));
+        assert!(pending_confirm_requires_daemon(
+            &ConfirmAction::RemoveVolume { name: "v".into() }
+        ));
+        assert!(!pending_confirm_requires_daemon(&ConfirmAction::EnableMcp));
+    }
+
+    #[test]
+    fn inspector_only_shows_with_existing_selection() {
+        assert!(!inspector_visible(true, false));
+        assert!(!inspector_visible(false, true));
+        assert!(inspector_visible(true, true));
     }
 
     #[test]

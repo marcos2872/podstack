@@ -2,17 +2,17 @@
 //! Volumes: lista, criar, remover e prune com confirmação.
 
 use crate::app::{AppModel, ConfirmAction, ContextMenuTarget, DialogState, MenuKind};
-use crate::backend::backend::ResourceKind;
+use crate::backend::rpc::ResourceKind;
 use crate::backend::view_models::VolumeVm;
 use crate::components::button::{button, ButtonSize, ButtonVariant};
 use crate::components::empty_state::{empty_state, empty_state_compact};
-use crate::components::icon_button::icon_button;
 use crate::components::key_value::key_value_row;
 use crate::components::segmented::{segment, segmented_bar};
 use crate::components::skeleton::skeleton_table;
 use crate::components::tooltip::with_tooltip;
 use crate::filter::{filter_volumes, UsageFilter};
 use crate::format::{format_bytes, format_relative_age};
+use crate::icons::{icon_action_button, Icon};
 use crate::patterns::page_header::page_header;
 use crate::patterns::resource_row::{col_cell, name_cell, row_frame};
 use crate::patterns::toolbar::{spacer, toolbar, toolbar_count};
@@ -78,7 +78,7 @@ impl AppModel {
             this.search_query.clear();
             this.on_search_changed(cx);
         });
-        let on_focus: std::rc::Rc<dyn Fn(&gpui::MouseDownEvent, &mut Window, &mut gpui::App)> = {
+        let on_focus: crate::views::SearchFocusHandler = {
             let focus = focus.clone();
             std::rc::Rc::new(
                 move |_ev: &gpui::MouseDownEvent, window: &mut Window, cx: &mut gpui::App| {
@@ -350,10 +350,10 @@ impl AppModel {
                 );
                 if show_actions {
                     row = row.child(with_tooltip(
-                        icon_button(
+                        icon_action_button(
                             theme,
                             ("volume-remove", idx),
-                            "✕",
+                            Icon::Trash,
                             t!("Remover volume").to_string(),
                             26.0,
                             ButtonVariant::DangerGhost,
@@ -399,7 +399,7 @@ impl AppModel {
                 content =
                     content.child(self.render_volume_inspector(theme, Some(volume), true, cx));
             }
-        } else if wide && self.inspector_open {
+        } else if wide && crate::app::inspector_visible(self.inspector_open, selected.is_some()) {
             content = content.child(self.render_volume_inspector(theme, selected, false, cx));
         }
 
@@ -453,10 +453,10 @@ impl AppModel {
                     .child(name.clone()),
             )
             .child(
-                icon_button(
+                icon_action_button(
                     theme,
                     "volume-inspector-close",
-                    "×",
+                    Icon::X,
                     t!("Fechar inspetor").to_string(),
                     28.0,
                     ButtonVariant::Ghost,

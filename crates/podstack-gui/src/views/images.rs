@@ -2,17 +2,17 @@
 //! Imagens: lista, puxar/tag/remover/prune com confirmação e inspetor.
 
 use crate::app::{AppModel, ConfirmAction, ContextMenuTarget, DialogState, MenuKind, Route};
-use crate::backend::backend::ResourceKind;
+use crate::backend::rpc::ResourceKind;
 use crate::backend::view_models::ImageVm;
 use crate::components::button::{button, ButtonSize, ButtonVariant};
 use crate::components::empty_state::{empty_state, empty_state_compact};
-use crate::components::icon_button::icon_button;
 use crate::components::key_value::{key_value_copy_row, key_value_row};
 use crate::components::segmented::{segment, segmented_bar};
 use crate::components::skeleton::skeleton_table;
 use crate::components::tooltip::with_tooltip;
 use crate::filter::{filter_images, ImageSort, UsageFilter};
 use crate::format::{format_bytes, format_relative_age, short_id};
+use crate::icons::{icon_action_button, Icon};
 use crate::patterns::listener_cb;
 use crate::patterns::page_header::page_header;
 use crate::patterns::resource_row::{col_cell, name_cell, row_frame};
@@ -102,7 +102,7 @@ impl AppModel {
             this.search_query.clear();
             this.on_search_changed(cx);
         });
-        let on_focus: std::rc::Rc<dyn Fn(&gpui::MouseDownEvent, &mut Window, &mut gpui::App)> = {
+        let on_focus: crate::views::SearchFocusHandler = {
             let focus = focus.clone();
             std::rc::Rc::new(
                 move |_ev: &gpui::MouseDownEvent, window: &mut Window, cx: &mut gpui::App| {
@@ -407,13 +407,14 @@ impl AppModel {
                         .child(image.containers.to_string()),
                 );
                 let remove_id = image.id.clone();
+                let remove_label = image_remove_label(image.in_use());
                 if show_actions {
                     row = row.child(with_tooltip(
-                        icon_button(
+                        icon_action_button(
                             theme,
                             ("image-remove", idx),
-                            "✕",
-                            t!("Remover imagem").to_string(),
+                            Icon::Trash,
+                            remove_label.clone(),
                             26.0,
                             ButtonVariant::DangerGhost,
                             false,
@@ -438,21 +439,11 @@ impl AppModel {
                                     );
                                     this.inspector_open = true;
                                 }
-                                let reference = image.repo_tag();
-                                let in_use = image.in_use();
-                                let used_by = image.containers.max(image.used_by.len());
-                                this.open_confirm(
-                                    ConfirmAction::RemoveImage {
-                                        id: image.id,
-                                        reference,
-                                        in_use,
-                                        used_by,
-                                    },
-                                    cx,
-                                );
+                                let action = crate::app::confirm_remove_image(&image);
+                                this.open_confirm(action, cx);
                             }
                         })),
-                        t!("Remover imagem").to_string(),
+                        remove_label,
                     ));
                 } else {
                     row = row.child(div().w(px(48.0)).flex_none());
@@ -483,7 +474,9 @@ impl AppModel {
             if let Some(image) = selected_image.clone() {
                 content = content.child(self.render_image_inspector(theme, Some(image), true, cx));
             }
-        } else if wide && self.inspector_open {
+        } else if wide
+            && crate::app::inspector_visible(self.inspector_open, selected_image.is_some())
+        {
             content = content.child(self.render_image_inspector(theme, selected_image, false, cx));
         }
 
@@ -589,10 +582,10 @@ impl AppModel {
                         })),
                     )
                     .child(
-                        icon_button(
+                        icon_action_button(
                             theme,
                             "image-inspector-close",
-                            "×",
+                            Icon::X,
                             t!("Fechar inspetor").to_string(),
                             28.0,
                             ButtonVariant::Ghost,
@@ -661,6 +654,13 @@ impl AppModel {
                 true,
             ));
         }
+        let in_use = image.in_use();
+        let remove_label = image_remove_label(in_use);
+        let remove_variant = if in_use {
+            ButtonVariant::Danger
+        } else {
+            ButtonVariant::DangerGhost
+        };
         body = body.child(
             div()
                 .flex()
@@ -670,24 +670,26 @@ impl AppModel {
                     button(
                         theme,
                         "image-inspector-remove",
-                        t!("Remover imagem").to_string(),
-                        ButtonVariant::DangerGhost,
+                        remove_label,
+                        remove_variant,
                         ButtonSize::Sm,
                         false,
                     )
+                    .aria_description(if in_use {
+                        t!(
+                            "%{count} containers usam esta imagem. Remover a imagem não remove os containers.",
+                            count = image.containers.max(image.used_by.len())
+                        )
+                        .to_string()
+                    } else {
+                        String::new()
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open_confirm(
-                            ConfirmAction::RemoveImage {
-                                id: remove_image.id.clone(),
-                                reference: remove_image.repo_tag(),
-                                in_use: remove_image.in_use(),
-                                used_by: remove_image.containers.max(remove_image.used_by.len()),
-                            },
-                            cx,
-                        );
+                        let action = crate::app::confirm_remove_image(&remove_image);
+                        this.open_confirm(action, cx);
                     })),
                 )
-                .when(image.in_use(), |el| {
+                .when(in_use, |el| {
                     el.child(
                         button(
                             theme,
@@ -711,6 +713,15 @@ impl AppModel {
     }
 }
 
+/// Rótulo da ação de remoção de imagem: em uso exige confirmação explícita.
+pub fn image_remove_label(in_use: bool) -> String {
+    if in_use {
+        t!("Remover mesmo assim…").to_string()
+    } else {
+        t!("Remover imagem").to_string()
+    }
+}
+
 fn usage_label(count: usize) -> String {
     match count {
         0 => t!("Nenhum container usa esta imagem").to_string(),
@@ -729,5 +740,32 @@ mod tests {
         assert_eq!(usage_label(0), "Nenhum container usa esta imagem");
         assert_eq!(usage_label(1), "1 container usa esta imagem");
         assert_eq!(usage_label(3), "3 containers usam esta imagem");
+    }
+
+    #[test]
+    fn in_use_image_requires_explicit_remove_anyway() {
+        let _ = crate::i18n::set_locale("pt-BR");
+        assert_eq!(image_remove_label(false), "Remover imagem");
+        assert_eq!(image_remove_label(true), "Remover mesmo assim…");
+        let img = ImageVm {
+            id: "sha256:abc".into(),
+            tags: vec!["caddy:2.8".into()],
+            repository: "caddy".into(),
+            tag: "2.8".into(),
+            size_bytes: 1,
+            created_at: None,
+            containers: 2,
+            used_by: vec!["a".into(), "b".into()],
+            digest: None,
+        };
+        match crate::app::confirm_remove_image(&img) {
+            ConfirmAction::RemoveImage {
+                in_use, used_by, ..
+            } => {
+                assert!(in_use);
+                assert_eq!(used_by, 2);
+            }
+            _ => panic!("expected RemoveImage"),
+        }
     }
 }
