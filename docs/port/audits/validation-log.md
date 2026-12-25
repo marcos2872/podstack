@@ -81,3 +81,66 @@ mutex/serial guard para testes que usam `set_locale` (ou locale por thread/parâ
 - Recaptura visual/screenshots das mudanças de GUI da auditoria (validadas por
   check/testes/clippy/build); runtime Wayland/niri só testado na Rodada 3 do porte.
 - X11/llvmpipe/IME/tray/acessibilidade, QEMU/machines reais, operações longas, RPM/DEB.
+
+---
+
+## Review 1 — pós-correções (HEAD `33168e1`)
+
+> **Data:** 2026-12-25 · branch `feat/rust-gpui-port`, commits `a9a67af`, `44e3644`,
+> `1d9c42f`, `4cd736c`, `d3fc7c1`, `e0387fc`, `33168e1`; `docs/port/reviews/review-1.md`
+> tem a seção "Resolution" (Must/Should/Nice corrigidos).
+
+### Matriz PASS/FAIL
+
+| Etapa / alvo | Resultado | Evidência |
+|---|---|---|
+| `git status` | **PASS** | apenas `?? target-mcp/` pré-existente; `Cargo.lock` sem diff |
+| `cargo fmt --all -- --check` | **PASS** | exit 0, 0 diffs |
+| `cargo check --workspace --exclude podstack-gui --all-targets` | **PASS** | exit 0, 0 warnings |
+| `cargo test --workspace --exclude podstack-gui -- --test-threads=2` | **PASS** | **134/134** (antes 125; +9 testes do Review 1) |
+| `cargo clippy --workspace --exclude podstack-gui --all-targets -- -D warnings` | **PASS** | **exit 0**, 0 warnings |
+| `cargo check -p podstack-gui --all-targets` | **PASS** | exit 0 em 2,30 s, 0 warnings |
+| `cargo test -p podstack-gui --lib` (2×) | **PASS** | execução 1: **88/88**; execução 2: **88/88** (flake de locale eliminado em `e0387fc`, lock compartilhado) |
+| `cargo clippy -p podstack-gui --all-targets -- -D warnings` | **PASS** | **exit 0**, 0 warnings |
+| `cargo build -p podstack-gui -p podstack-daemon -p podstack` | **PASS** | 6,98 s; `target/debug/podstack-gui` 131.379.600 bytes, mtime `2026-12-25 03:33:46 -0300`, sha256 `e58f5a9c941d0b8a04913d0f3d05f683a88e0188ef46cd7e5047cdbc5aa358e9`; `podstackd`/`podstack` `03:33:47`/`03:33:45` |
+| Smoke e2e Review 1 | **PASS** | ver evidências abaixo (HOME/XDG/config temporários; dados do usuário intactos) |
+
+**Totais:** non-GUI **134/134** + GUI **88/88** (2 execuções) = **222/222 testes**; **0 lints**
+em clippy `-D warnings` non-GUI e GUI all-targets. Nenhuma falha encontrada.
+
+### Smoke e2e (fixes do Review 1)
+
+- **`system status --json`**: Podman real (`/run/user/1000/podman/podman.sock`) exit 0 em
+  **172 ms** — `reachable:true`, `version:"6.2.1"`, `apiVersion:"1.44"`, `mode:"rootless"`;
+  offline (`PODSTACK_PODMAN_SOCKET=/tmp/nao-existe.sock`, config temp limpa) exit 0 em
+  **39 ms** — `reachable:false`, `version:null`, `apiVersion:null`, `note:"socket do Podman indisponível"`.
+- **`settings.set/get/reset`**:
+  - Segredo `http://alice:s3cr3tPW@localhost/vm` em `machines.default` → `settings.get` devolve
+    `http://alice:[REDACTED]@localhost/vm`; `s3cr3tPW` não aparece em set/get/reset.
+  - **Concorrência:** 8 `settings.set` simultâneos em `machines.cpus` (2..9) → **8/8 ok**;
+    `settings.get` completo devolve 25 chaves válidas; `config.json` JSON válido, modo **`0600`**
+    (818 bytes).
+  - `settings.reset key=machines.default` → `null`, exit ok, sem vazamento; `reset` preserva schema.
+- **`agent.connections.list/revoke`**: após `agent install claude-code` (HOME temp), lista
+  mostra 1 conexão `claude-code` scope `trusted` tokenPresent `true`, sem caminho/token no
+  payload; `agent.hello` abre sessão ativa; `containers.list` pré-revoke responde ok; `revoke
+  {id:"claude-code"}` → `{approvalsDenied,id,revoked}`; a **mesma sessão ativa** passa a receber
+  `-32004` (`PODSTACK_PERMISSION_DENIED`: "sessão de agente revogada; refaça agent.hello com um
+  token válido"); lista posterior tem 0 conexões e o arquivo `claude-code.token` foi removido.
+- **`audit.export` path inválido**: path com `..` → erro `-32602`, `escape.json` **não** criado;
+  path que é symlink para arquivo vítima → erro `-32602`, arquivo vítima permanece intacto
+  (`ORIGINAL`). Nada foi criado/sobrescrito.
+- **`agent install claude-code --print`**: exit 0, arquivos antes/depois `8/8` (sem efeitos).
+- **MCP**: `tools/list` → **69 tools** únicas com `inputSchema`/`annotations`;
+  `tools/call podstack_status` → `isError:false`, `ok:true`, `data.state:"ok"`.
+- **CLI `container list --json`**: Podman real → exit 0, `ok:true`, 0 itens; socket inexistente →
+  exit 7, `ok:false`, `error.code:"PODSTACK_ENGINE_UNAVAILABLE"`.
+- Limpeza: dois daemons de teste encerrados, temporários removidos, sem processos restantes;
+  nenhum dado do usuário foi tocado.
+
+### Não verificado nesta rodada
+
+- Recaptura visual/screenshots das mudanças de GUI (validadas por check/testes/clippy/build);
+  runtime Wayland/niri só testado na Rodada 3 do porte (`docs/port/15-validation.md`).
+- X11/llvmpipe/IME/tray/acessibilidade, QEMU/machines reais (Podman real exercitado via
+  status/list/df), operações longas, RPM/DEB.
