@@ -1133,3 +1133,58 @@ pub async fn commit(inner: &Arc<Inner>, params: &Value) -> HandlerResult<Value> 
     }
     Ok(json!({"id": id, "imageId": image_id}))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mount(source: &str, target: &str) -> Value {
+        json!({"source": source, "target": target, "readOnly": true})
+    }
+
+    #[test]
+    fn parse_mounts_matches_gui_volume_rules_for_files_dirs_and_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir_source = dir.path().to_string_lossy().into_owned();
+        let file_source = dir.path().join("hosts");
+        std::fs::write(&file_source, b"127.0.0.1 localhost").unwrap();
+        let file_source = file_source.to_string_lossy().into_owned();
+        let missing = dir
+            .path()
+            .join("missing-source")
+            .to_string_lossy()
+            .into_owned();
+
+        // Diretório existente, arquivo existente, origem/destino raiz `/` e
+        // origem `/` são aceitos pelo engine, como no parse_volume_spec da GUI.
+        for source in [&dir_source, &file_source, "/"] {
+            let mounts = parse_mounts(&json!({
+                "mounts": [mount(source, "/")]
+            }))
+            .unwrap_or_else(|err| panic!("origem {source} deveria ser aceita: {err}"));
+            assert_eq!(mounts.len(), 1);
+            assert_eq!(mounts[0]["type"], "bind");
+            assert_eq!(mounts[0]["source"].as_str(), Some(source));
+            assert_eq!(mounts[0]["destination"], "/");
+            assert_eq!(mounts[0]["options"], json!(["rbind", "ro"]));
+        }
+
+        // Caminho inexistente, relativo, volume nomeado e `..` são rejeitados.
+        for source in [&missing, "pgdata", "/tmp/../etc"] {
+            let err = parse_mounts(&json!({
+                "mounts": [mount(source, "/data")]
+            }))
+            .unwrap_err();
+            assert_eq!(
+                err.code,
+                podstack_protocol::codes::JSONRPC_INVALID_PARAMS,
+                "origem {source} deveria ser rejeitada"
+            );
+        }
+        let err = parse_mounts(&json!({
+            "mounts": [mount(&dir_source, "relative")]
+        }))
+        .expect_err("destino relativo deveria ser rejeitado");
+        assert_eq!(err.code, podstack_protocol::codes::JSONRPC_INVALID_PARAMS);
+    }
+}
