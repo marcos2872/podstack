@@ -357,8 +357,8 @@ opcional e timeout.
    números de linha/paths absolutos internos desnecessários.
 2. **IDs e projeção:** IDs completos e opacos; aliases de nome só na entrada. `--fields` permite
    reduzir payload sem mudar semântica; `--json` nunca mistura logs de progresso no stdout.
-3. **Paginação/filtros:** todas as listas aceitam `--limit`, `--cursor`, `--filter`, `--sort`
-   (daemon devolve `nextCursor`); nunca retornar lista truncada silenciosamente — `nextCursor`
+3. **Paginação/filtros:** todas as listas aceitam `--limit`, `--cursor`, `--filter`
+   (`--sort` não é aceito; daemon devolve `nextCursor`); nunca retornar lista truncada silenciosamente — `nextCursor`
    presente indica continuação. `total` é estimativa quando a fonte for Podman.
 4. **Descoberta:** `podstack capabilities --json` (versão CLI/daemon/API, comandos, classes,
    profiles, limites) e `podstack schema --json` (JSON Schema de params/result/erros por comando,

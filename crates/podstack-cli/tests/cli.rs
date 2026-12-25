@@ -628,6 +628,81 @@ async fn confirmation_dry_run_and_mutations() {
 }
 
 #[tokio::test]
+async fn destructive_confirmation_bypass_requires_agent_socket_and_token() {
+    let _env = ENV_LOCK.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let token_path = dir.path().join("agent.token");
+    std::fs::write(&token_path, "tok-agent\n").unwrap();
+    let saved: Vec<(&str, Option<std::ffi::OsString>)> = [
+        "PODSTACK_CAPABILITY",
+        "PODSTACK_AGENT_TOKEN_FILE",
+        "PODSTACK_AGENT_TOKEN",
+        "PODSTACK_AGENT_SOCKET",
+        "PODSTACK_SOCKET",
+    ]
+    .iter()
+    .map(|key| (*key, std::env::var_os(key)))
+    .collect();
+    std::env::set_var("PODSTACK_CAPABILITY", "containers.remove");
+    std::env::remove_var("PODSTACK_AGENT_TOKEN_FILE");
+    std::env::remove_var("PODSTACK_AGENT_TOKEN");
+    std::env::remove_var("PODSTACK_AGENT_SOCKET");
+    std::env::remove_var("PODSTACK_SOCKET");
+
+    // Humano em control.sock: capability isolada não pula o prompt.
+    let control = MockServer::start(echo_handler).await;
+    let (code, io) = run_sock(
+        &control,
+        &["container", "rm", "web", "--no-input", "--json"],
+        &[],
+    )
+    .await;
+    assert_eq!(code, 2, "stdout={} stderr={}", io.stdout, io.stderr);
+    assert_eq!(
+        io.stdout_json().unwrap()["error"]["code"],
+        json!("PODSTACK_CONFIRMATION_REQUIRED")
+    );
+    assert!(control.calls().is_empty());
+
+    // Mesmo com token, control.sock (socket não é agent.sock) continua pedindo confirmação.
+    std::env::set_var("PODSTACK_AGENT_TOKEN_FILE", &token_path);
+    let (code, io) = run_sock(
+        &control,
+        &["container", "rm", "web", "--no-input", "--json"],
+        &[],
+    )
+    .await;
+    assert_eq!(code, 2, "stdout={} stderr={}", io.stdout, io.stderr);
+    assert_eq!(
+        io.stdout_json().unwrap()["error"]["code"],
+        json!("PODSTACK_CONFIRMATION_REQUIRED")
+    );
+    assert!(control.calls().is_empty());
+
+    // Agente autenticado em agent.sock: bypass local permitido (daemon decide).
+    let agent = MockServer::start(echo_handler).await;
+    std::env::set_var("PODSTACK_AGENT_SOCKET", agent.socket());
+    let (code, io) = run_sock(
+        &agent,
+        &["container", "rm", "web", "--no-input", "--json"],
+        &[],
+    )
+    .await;
+    assert_eq!(code, 0, "stdout={} stderr={}", io.stdout, io.stderr);
+    assert!(agent
+        .calls()
+        .iter()
+        .any(|call| call.method == "containers.remove"));
+
+    for (key, value) in saved {
+        match value {
+            Some(value) => std::env::set_var(key, value),
+            None => std::env::remove_var(key),
+        }
+    }
+}
+
+#[tokio::test]
 async fn container_create_lifecycle_logs_stats_exec_files_and_misc() {
     let server = MockServer::start(|method, params, _meta| match method {
         "containers.logs.subscribe" => Ok(json!({

@@ -199,6 +199,22 @@ impl<'a> App<'a> {
         }
     }
 
+    fn trusted_agent_path(&self) -> bool {
+        if std::env::var("PODSTACK_CAPABILITY")
+            .map(|v| v.trim().is_empty())
+            .unwrap_or(true)
+        {
+            return false;
+        }
+        if crate::rpc::agent_token().is_none() {
+            return false;
+        }
+        let agent_socket = podstack_core::Paths::from_env().agent_socket;
+        crate::context::resolve_socket(&self.globals)
+            .map(|socket| socket == agent_socket)
+            .unwrap_or(false)
+    }
+
     pub fn confirm_destructive(
         &mut self,
         prompt_pt: &str,
@@ -209,10 +225,9 @@ impl<'a> App<'a> {
         }
         // Em modo agente (MCP), a confirmação destrutiva é feita pela política
         // e pelo modal de aprovação do daemon em agent.sock — nunca só aqui.
-        if std::env::var("PODSTACK_CAPABILITY")
-            .map(|v| !v.trim().is_empty())
-            .unwrap_or(false)
-        {
+        // O bypass exige token válido e socket de agente; `PODSTACK_CAPABILITY`
+        // isolado em control.sock não desliga o prompt humano.
+        if self.trusted_agent_path() {
             return Ok(());
         }
         if self.globals.no_input || env_ci() {

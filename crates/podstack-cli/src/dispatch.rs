@@ -880,12 +880,6 @@ impl App<'_> {
                 if !labels.is_empty() {
                     params.insert("labels".into(), Value::Object(labels));
                 }
-                if let Some(offset) = parsed.value("offset") {
-                    params.insert(
-                        "offset".into(),
-                        json!(parse_u64(offset, "--offset", self.lang)?),
-                    );
-                }
                 let options = parse_kv_pairs(&parsed.values("option"), "--option", self.lang)?;
                 if !options.is_empty() {
                     params.insert("options".into(), Value::Object(options));
@@ -1036,12 +1030,6 @@ impl App<'_> {
                 if !labels.is_empty() {
                     params.insert("labels".into(), Value::Object(labels));
                 }
-                if let Some(offset) = parsed.value("offset") {
-                    params.insert(
-                        "offset".into(),
-                        json!(parse_u64(offset, "--offset", self.lang)?),
-                    );
-                }
                 let data = self
                     .mutate("networks.create", Value::Object(params))
                     .await?;
@@ -1145,12 +1133,6 @@ impl App<'_> {
                 let labels = parse_kv_pairs(&parsed.values("label"), "--label", self.lang)?;
                 if !labels.is_empty() {
                     params.insert("labels".into(), Value::Object(labels));
-                }
-                if let Some(offset) = parsed.value("offset") {
-                    params.insert(
-                        "offset".into(),
-                        json!(parse_u64(offset, "--offset", self.lang)?),
-                    );
                 }
                 let data = self.mutate("pods.create", Value::Object(params)).await?;
                 Ok(CommandOutput::new(data))

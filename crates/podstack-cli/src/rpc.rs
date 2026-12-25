@@ -192,7 +192,7 @@ fn build_meta(trace_id: &str) -> Value {
     meta
 }
 
-fn agent_token() -> Option<String> {
+pub(crate) fn agent_token() -> Option<String> {
     let mut token: Option<String> = None;
     if let Ok(path) = std::env::var("PODSTACK_AGENT_TOKEN_FILE") {
         if !path.trim().is_empty() {
