@@ -178,7 +178,8 @@ limpo exceto `?? target-mcp/` pré-existente. Nenhum warning/erro de compilaçã
 
 ### Pendências (não bloqueadoras)
 
-1. **Não verificado:** runtime GUI (wayland/X11, llvmpipe, IME, tema/tray), Podman/QEMU reais
+1. **Não verificado:** runtime GUI em X11/llvmpipe/IME/tema/tray (Wayland/niri via `make run` foi
+   validado na rodada seguinte), Podman/QEMU reais
    (`/dev/kvm`), operações longas duráveis, instalação empacotada RPM/DEB. Testes de engine/
    machines usam fakes; smoke usa Podman ausente (erro estruturado).
 2. **Menor:** `audit verify` só existe como RPC (`audit.verify`), não como verbo CLI apesar de
@@ -191,7 +192,8 @@ limpo exceto `?? target-mcp/` pré-existente. Nenhum warning/erro de compilaçã
 **PASS.** Rodada 3 em `d50beb4`: fmt/check/clippy limpos, **83/83 testes non-GUI + 37/37 GUI**,
 GUI compila sem warnings, smoke CLI/MCP/agent OK e **B6 resolvido** com fluxo autenticado via
 `agent.sock`, aprovação destrutiva negável e auditoria hash-chain/redigida verificada. Restam
-apenas validações fora do escopo hermético (runtime GUI, Podman/QEMU reais, RPM/DEB) e ajustes
+apenas validações fora do escopo hermético (runtime GUI em X11/llvmpipe/IME/tray, Podman/QEMU
+reais, RPM/DEB) e ajustes
 menores de paridade de CLI.
 
 ## Validação do Makefile (commits `c557cb3` → `fd602cd`)
@@ -244,5 +246,43 @@ exportadas apenas no shell de `run`; `make test` agora passa 83/83.
   `c557cb3` (1m14s, gerou `podstack-gui` de 61 MB) e `make test-gui`/`make check-gui` passam.
 - `make clean` (revisado: apenas `cargo clean`, respeita `CARGO_TARGET_DIR`; não executado para
   não descartar o target aquecido).
-- `make run` real (abre janela; revisado via `make -n run` e leitura do trap/reuse/`setsid`; sem
-  teste de runtime GUI).
+- `make run` real foi validado em Wayland/niri na seção seguinte; X11/llvmpipe/IME/tray não.
+
+## Validação de runtime da GUI (`make run`, commit `e113b2c`)
+
+> **Data:** 2026-12-25 · branch `feat/rust-gpui-port`, HEAD `e113b2c` (features `wayland`/`x11`
+> de `gpui_platform` em `crates/podstack-gui/Cargo.toml:17`, Cargo.lock atualizado).
+
+### Causa e correção
+
+Sem as features, `gpui_platform` caía em backend headless e o app não abria janela. Em `e113b2c`
+(o fix é `35e7db2`, merge `4db0fa1`) `gpui_platform = { version = "=0.3.0", features =
+["wayland", "x11"] }` foi habilitado; `Cargo.lock` ganhou Wayland/X11 (wayland-client,
+wayland-backend, zbus etc.).
+
+### Matriz PASS/FAIL
+
+| Verificação | Resultado | Evidência |
+|---|---|---|
+| `git status` limpo | **PASS** | só `?? target-mcp/` pré-existente |
+| `make check-gui` | **PASS** | exit 0 em 0,64 s, sem warnings |
+| `make test-gui` | **PASS** | 37/37 em 0,01 s |
+| `make build` (necessário antes) | **PASS** | 1m49s (target ainda sem artefatos Wayland; a 1ª tentativa de `make run` recompilou e foi interrompida); binário final `125 MB` em 21:57 |
+| `make run` em background (`setsid`) | **PASS** | build incremental 0,94 s; log: `make run: iniciando podstackd em /run/user/1000/podstack/control.sock` |
+| Janela real no niri | **PASS** | `niri msg windows` ~2,3 s após start: `Window ID 39: (focused)`, `Title: "PodStack"`, `App ID: "dev.podstack.PodStack"`, `PID: 139427` (= `podstack-gui` filho do shell do `make run`), tile `960 x 736` |
+| Daemon iniciado pelo `make run` | **PASS** | `podstackd --socket /run/user/1000/podstack/control.sock --agent-socket .../agent.sock` (PID 139407, sessão própria via `setsid`); log `podstackd ouvindo control=... agent=Some(...)`; sockets `0600` |
+| `system status --json` no socket | **PASS** | `{api:1,ok:true,data.state:"ok",engine.reachable:false,...}` exit 0 |
+| Encerramento/limpeza | **PASS** | `kill -TERM -- -<pgid do make>` → trap `cleanup` matou o daemon (grupo 139407) e a GUI (139427) terminou; após TERM: `none` em processos, nenhuma janela `PodStack` no niri; sockets residuais removidos; sem temporários |
+
+### Observações
+
+- Antes do teste existiam apenas **sockets stale** (`21:42`, sem processo `podstackd`); o
+  `make run` substituiu os sockets normalmente (nenhum daemon preexistente foi morto).
+- O alvo `run` depende sempre de `build` (incremental): após a mudança de features, o primeiro
+  `make run` recompilou o backend Wayland/X11; com o target aquecido vira no-op (~1 s).
+- Após `kill -TERM` do daemon, os arquivos de socket permanecem em `XDG_RUNTIME_DIR` (o próximo
+  `podstackd`/`make run` os substitui); no teste foram removidos manualmente.
+- Testado sob Wayland/niri (`WAYLAND_DISPLAY=wayland-1`, `NIRI_SOCKET` presente) com `DISPLAY=:0`
+  definido, mas **não** foi exercitado X11, render software (llvmpipe), IME, tray SNI,
+  acessibilidade nem interação/uso das telas da GUI — apenas abertura de janela e status.
+
