@@ -35,7 +35,7 @@ pub use error::{
     PODSTACK_METHOD_NOT_FOUND, PODSTACK_NOT_FOUND, PODSTACK_NOT_IMPLEMENTED, PODSTACK_PARSE_ERROR,
     PODSTACK_PERMISSION_DENIED, PODSTACK_TIMEOUT, PODSTACK_VALIDATION,
 };
-pub use framing::{read_frame, read_line_frame, write_frame, MAX_FRAME_BYTES};
+pub use framing::{read_frame, read_line_frame, write_frame, write_frame_bytes, MAX_FRAME_BYTES};
 pub use request::{new_trace_id, CallContext, RpcRequest, RpcResponse};
 pub use service::RpcService;
 pub use timeout::operation_timeout;

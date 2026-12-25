@@ -89,12 +89,20 @@ where
     W: AsyncWrite + Unpin,
     T: Serialize,
 {
-    let mut bytes = serde_json::to_vec(value).map_err(|err| {
+    let bytes = serde_json::to_vec(value).map_err(|err| {
         RpcError::new(
             codes::PODSTACK_INTERNAL,
             format!("falha ao serializar: {err}"),
         )
     })?;
+    write_frame_bytes(writer, bytes).await
+}
+
+/// Escreve bytes JSON já serializados como um frame NDJSON (sem resserealizar).
+pub async fn write_frame_bytes<W>(writer: &mut W, mut bytes: Vec<u8>) -> Result<(), RpcError>
+where
+    W: AsyncWrite + Unpin,
+{
     if bytes.len() > MAX_FRAME_BYTES {
         return Err(RpcError::invalid_request(format!(
             "frame de saída excede o limite de {MAX_FRAME_BYTES} bytes"

@@ -475,9 +475,58 @@ fn parse_log_line(
     Some(redact_str(&message))
 }
 
+const FOLLOW_TAIL_BYTES: usize = 256;
+
+#[derive(Debug, Clone)]
+struct FollowCursor {
+    offset: u64,
+    dev: u64,
+    ino: u64,
+    tail: Vec<u8>,
+    discard: bool,
+}
+
+fn read_tail_bytes(path: &Path, offset: u64, max: usize) -> Vec<u8> {
+    use std::io::{Read, Seek, SeekFrom};
+    if offset == 0 || max == 0 {
+        return Vec::new();
+    }
+    let start = offset.saturating_sub(max as u64);
+    let Ok(mut handle) = std::fs::File::open(path) else {
+        return Vec::new();
+    };
+    if handle.seek(SeekFrom::Start(start)).is_err() {
+        return Vec::new();
+    }
+    let mut buf = vec![0u8; (offset - start) as usize];
+    match handle.read(&mut buf) {
+        Ok(n) => {
+            buf.truncate(n);
+            buf
+        }
+        Err(_) => Vec::new(),
+    }
+}
+
+fn follow_tail_matches(path: &Path, cursor: &FollowCursor) -> bool {
+    if cursor.tail.is_empty() {
+        return cursor.offset == 0;
+    }
+    read_tail_bytes(path, cursor.offset, cursor.tail.len()) == cursor.tail
+}
+
+fn extend_follow_tail(tail: &mut Vec<u8>, bytes: &[u8]) {
+    tail.extend_from_slice(bytes);
+    if tail.len() > FOLLOW_TAIL_BYTES {
+        let cut = tail.len() - FOLLOW_TAIL_BYTES;
+        tail.drain(..cut);
+    }
+}
+
 fn read_logs(paths: &Paths, params: &Value, default_tail: usize) -> (Vec<String>, bool) {
     use std::collections::{HashMap, VecDeque};
     use std::io::{BufReader, Read, Seek, SeekFrom};
+    use std::os::unix::fs::MetadataExt;
 
     let dir = paths.state_dir.join("logs");
     let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -536,6 +585,7 @@ fn read_logs(paths: &Paths, params: &Value, default_tail: usize) -> (Vec<String>
         lines.push_back(message);
     };
 
+    let mut follow_cursors: HashMap<std::path::PathBuf, FollowCursor> = HashMap::new();
     for file in &files {
         let Ok(metadata) = std::fs::metadata(file) else {
             continue;
@@ -587,6 +637,21 @@ fn read_logs(paths: &Paths, params: &Value, default_tail: usize) -> (Vec<String>
                 Err(_) => break,
             }
         }
+        // Offset real consumido (não o metadata.len() do início, que pode ter
+        // corrido com appends) para o follow não pular linhas.
+        let consumed = reader.stream_position().unwrap_or(len);
+        drop(reader);
+        let tail = read_tail_bytes(file, consumed, FOLLOW_TAIL_BYTES);
+        follow_cursors.insert(
+            file.clone(),
+            FollowCursor {
+                offset: consumed,
+                dev: metadata.dev(),
+                ino: metadata.ino(),
+                tail,
+                discard: false,
+            },
+        );
     }
 
     let follow_requested = params
@@ -606,14 +671,21 @@ fn read_logs(paths: &Paths, params: &Value, default_tail: usize) -> (Vec<String>
     };
     if follow_seconds > 0.0 {
         let deadline = Instant::now() + Duration::from_secs_f64(follow_seconds.min(60.0));
-        let mut offsets: HashMap<std::path::PathBuf, u64> = files
-            .iter()
-            .filter_map(|file| {
-                std::fs::metadata(file)
-                    .ok()
-                    .map(|meta| (file.clone(), meta.len()))
-            })
-            .collect();
+        // Arquivos existentes sem cursor inicial começam no fim atual; arquivos
+        // novos descobertos durante a janela começam do início.
+        for file in &files {
+            follow_cursors.entry(file.clone()).or_insert_with(|| {
+                let metadata = std::fs::metadata(file).ok();
+                let offset = metadata.as_ref().map(|m| m.len()).unwrap_or(0);
+                FollowCursor {
+                    offset,
+                    dev: metadata.as_ref().map(MetadataExt::dev).unwrap_or(0),
+                    ino: metadata.as_ref().map(MetadataExt::ino).unwrap_or(0),
+                    tail: read_tail_bytes(file, offset, FOLLOW_TAIL_BYTES),
+                    discard: false,
+                }
+            });
+        }
         while Instant::now() < deadline {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
@@ -629,7 +701,16 @@ fn read_logs(paths: &Paths, params: &Value, default_tail: usize) -> (Vec<String>
                 present.sort();
                 for path in present {
                     if !files.contains(&path) {
-                        offsets.insert(path.clone(), 0);
+                        follow_cursors.insert(
+                            path.clone(),
+                            FollowCursor {
+                                offset: 0,
+                                dev: 0,
+                                ino: 0,
+                                tail: Vec::new(),
+                                discard: false,
+                            },
+                        );
                         files.push(path);
                     }
                 }
@@ -639,17 +720,32 @@ fn read_logs(paths: &Paths, params: &Value, default_tail: usize) -> (Vec<String>
                     continue;
                 };
                 let len = metadata.len();
-                let mut offset = offsets.get(file).copied().unwrap_or(len);
-                if len < offset {
-                    offset = 0;
+                let dev = metadata.dev();
+                let ino = metadata.ino();
+                let Some(cursor) = follow_cursors.get_mut(file) else {
+                    continue;
+                };
+                // Inode novo, truncate/regrow ou prefixo alterado: reparse do 0.
+                let identity_changed = cursor.dev != dev || cursor.ino != ino;
+                let truncated_file = len < cursor.offset;
+                let prefix_changed =
+                    !identity_changed && !truncated_file && !follow_tail_matches(file, cursor);
+                if identity_changed || truncated_file || prefix_changed {
+                    cursor.offset = 0;
+                    cursor.dev = dev;
+                    cursor.ino = ino;
+                    cursor.tail.clear();
+                    cursor.discard = false;
                 }
-                if len <= offset {
-                    offsets.insert(file.clone(), offset);
+                cursor.dev = dev;
+                cursor.ino = ino;
+                if len <= cursor.offset {
                     continue;
                 }
                 let Ok(mut handle) = std::fs::File::open(file) else {
                     continue;
                 };
+                let offset = cursor.offset;
                 if handle.seek(SeekFrom::Start(offset)).is_err() {
                     continue;
                 }
@@ -659,20 +755,57 @@ fn read_logs(paths: &Paths, params: &Value, default_tail: usize) -> (Vec<String>
                 if read == 0 {
                     continue;
                 }
-                let chunk = &chunk[..read];
+                let mut chunk = &chunk[..read];
+                let mut consumed = 0u64;
+                if cursor.discard {
+                    match chunk.iter().position(|byte| *byte == b'\n') {
+                        Some(position) => {
+                            cursor.discard = false;
+                            consumed = position as u64 + 1;
+                            extend_follow_tail(&mut cursor.tail, &chunk[..consumed as usize]);
+                            chunk = &chunk[consumed as usize..];
+                        }
+                        None => {
+                            truncated = true;
+                            cursor.offset = offset + read as u64;
+                            extend_follow_tail(&mut cursor.tail, chunk);
+                            continue;
+                        }
+                    }
+                }
+                if chunk.is_empty() {
+                    cursor.offset = offset + consumed;
+                    continue;
+                }
                 let complete = chunk
                     .iter()
                     .rposition(|byte| *byte == b'\n')
                     .map(|index| index + 1)
                     .unwrap_or(0);
+                if complete == 0 {
+                    // Linha sem newline maior que o teto de varredura: avança
+                    // para não travar o offset e descarta até o next newline.
+                    if read as u64 == MAX_LOG_SCAN_BYTES {
+                        truncated = true;
+                        cursor.discard = true;
+                        cursor.offset = offset + consumed + read as u64;
+                        extend_follow_tail(&mut cursor.tail, chunk);
+                    }
+                    continue;
+                }
                 for raw in chunk[..complete].split(|byte| *byte == b'\n') {
+                    if raw.len() > MAX_LOG_LINE_BYTES {
+                        truncated = true;
+                        continue;
+                    }
                     if let Ok(raw_text) = std::str::from_utf8(raw) {
                         parse_and_push(raw_text, &mut lines, &mut truncated);
                     } else {
                         truncated = true;
                     }
                 }
-                offsets.insert(file.clone(), offset + complete as u64);
+                cursor.offset = offset + consumed + complete as u64;
+                extend_follow_tail(&mut cursor.tail, &chunk[..complete]);
             }
         }
     }
@@ -1592,5 +1725,74 @@ mod tests {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .contains("systemctl"));
+    }
+
+    #[tokio::test]
+    async fn follow_rereads_after_truncate_and_regrow_past_old_offset() {
+        let (dir, service) = temp_service();
+        let logs_dir = dir.path().join("state").join("logs");
+        std::fs::create_dir_all(&logs_dir).expect("logs dir");
+        let path = logs_dir.join("regrow.log");
+        std::fs::write(&path, "old-line\n").expect("initial");
+        let worker_path = path.clone();
+        let worker = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            std::fs::write(&worker_path, "new-1\nnew-2\nnew-3\n").unwrap();
+        });
+        let followed = call_method(
+            &service,
+            "system.logs",
+            json!({"tail": 20, "follow": true, "followSeconds": 0.4}),
+        )
+        .await;
+        worker.join().unwrap();
+        let joined = followed["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(joined.contains("new-1"), "prefixo novo pulado: {joined}");
+        assert!(joined.contains("new-2"), "{joined}");
+        assert!(joined.contains("new-3"), "{joined}");
+    }
+
+    #[tokio::test]
+    async fn follow_skips_giant_unterminated_line_and_reads_next() {
+        let (dir, service) = temp_service();
+        let logs_dir = dir.path().join("state").join("logs");
+        std::fs::create_dir_all(&logs_dir).expect("logs dir");
+        let path = logs_dir.join("giant.log");
+        std::fs::write(&path, "").expect("initial");
+        let worker_path = path.clone();
+        let worker = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&worker_path)
+                .unwrap();
+            use std::io::Write;
+            let giant = vec![b'x'; MAX_LOG_SCAN_BYTES as usize + 1024];
+            file.write_all(&giant).unwrap();
+            file.write_all(b"\nafter-giant\n").unwrap();
+            file.flush().unwrap();
+        });
+        let followed = call_method(
+            &service,
+            "system.logs",
+            json!({"tail": 20, "follow": true, "followSeconds": 0.45}),
+        )
+        .await;
+        worker.join().unwrap();
+        let joined = followed["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(joined.contains("after-giant"), "{joined}");
+        assert_eq!(followed["truncated"], json!(true));
     }
 }

@@ -16,8 +16,8 @@ use podstack_core::redact::redact_json;
 use podstack_machines::MachinesService;
 use podstack_podman::EngineService;
 use podstack_protocol::{
-    read_line_frame, write_frame, CallContext, RpcError, RpcRequest, RpcResponse, RpcService,
-    MAX_FRAME_BYTES,
+    read_line_frame, write_frame, write_frame_bytes, CallContext, RpcError, RpcRequest,
+    RpcResponse, RpcService, MAX_FRAME_BYTES,
 };
 use serde_json::{json, Value};
 use std::future::Future;
@@ -359,33 +359,65 @@ async fn handle_connection(
     Ok(())
 }
 
-/// Grava a resposta; se serializar acima do frame NDJSON, envia um erro
-/// compacto em vez de fechar a conexão sem resposta.
+struct BoundedJsonWriter {
+    buf: Vec<u8>,
+    limit: usize,
+}
+
+impl std::io::Write for BoundedJsonWriter {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        if self.buf.len().saturating_add(data.len()) > self.limit {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "limite do frame excedido",
+            ));
+        }
+        self.buf.extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Serializa um valor limitando a alocação ao teto do frame: aborta assim que
+/// o próximo write ultrapassaria `limit` (não materializa payloads gigantes).
+fn serialize_bounded<T: serde::Serialize>(value: &T, limit: usize) -> Option<Vec<u8>> {
+    let mut writer = BoundedJsonWriter {
+        buf: Vec::new(),
+        limit,
+    };
+    serde_json::to_writer(&mut writer, value).ok()?;
+    Some(writer.buf)
+}
+
+/// Grava a resposta serializando uma única vez; se exceder o frame NDJSON,
+/// envia um erro compacto em vez de fechar a conexão sem resposta.
 async fn write_response_bounded(
     writer: &mut tokio::net::unix::OwnedWriteHalf,
     response: &RpcResponse,
 ) -> Result<(), RpcError> {
-    let size = serde_json::to_vec(response)
-        .map(|bytes| bytes.len())
-        .unwrap_or(usize::MAX);
-    if size > MAX_FRAME_BYTES {
-        let fallback = RpcResponse::err(
-            response.id.clone(),
-            RpcError::with_data(
-                podstack_protocol::codes::JSONRPC_INTERNAL_ERROR,
-                format!("Resposta excede o limite de {MAX_FRAME_BYTES} bytes do protocolo NDJSON."),
-                json!({
-                    "code": "PODSTACK_RESPONSE_TOO_LARGE",
-                    "truncated": true,
-                    "maxFrameBytes": MAX_FRAME_BYTES,
-                    "retryable": false,
-                    "remediation": "Reduza maxLines/tail ou use filtros para limitar a resposta.",
-                }),
-            ),
-        );
-        return write_frame(writer, &fallback).await;
+    if let Some(bytes) = serialize_bounded(response, MAX_FRAME_BYTES) {
+        return write_frame_bytes(writer, bytes).await;
     }
-    write_frame(writer, response).await
+    let fallback = RpcResponse::err(
+        response.id.clone(),
+        RpcError::with_data(
+            podstack_protocol::codes::JSONRPC_INTERNAL_ERROR,
+            format!("Resposta excede o limite de {MAX_FRAME_BYTES} bytes do protocolo NDJSON."),
+            json!({
+                "code": "PODSTACK_RESPONSE_TOO_LARGE",
+                "truncated": true,
+                "maxFrameBytes": MAX_FRAME_BYTES,
+                "retryable": false,
+                "remediation": "Reduza maxLines/tail ou use filtros para limitar a resposta.",
+            }),
+        ),
+    );
+    let bytes = serialize_bounded(&fallback, MAX_FRAME_BYTES)
+        .ok_or_else(|| RpcError::internal("resposta de fallback excedeu o limite"))?;
+    write_frame_bytes(writer, bytes).await
 }
 
 async fn handle_agent_request(
@@ -788,10 +820,9 @@ async fn handle_agent_request(
     };
     let duration_ms = started.elapsed().as_millis() as u64;
     let result_field = match &result {
-        Ok(value) => json!({
-            "status": "ok",
-            "bytes": serde_json::to_vec(value).map(|b| b.len()).unwrap_or(0),
-        }),
+        // `bytes` é opcional no contrato; omitir evita serializar a resposta
+        // inteira só para medir tamanho antes do envio único.
+        Ok(_) => json!({"status": "ok"}),
         Err(err) => json!({
             "status": "error",
             "code": err.error_code(),
@@ -1049,4 +1080,22 @@ pub async fn wait_for_socket(path: &Path, timeout: Duration) -> bool {
 /// Lista de paths auxiliares para testes.
 pub fn default_socket_paths(paths: &podstack_core::Paths) -> (PathBuf, PathBuf) {
     (paths.control_socket.clone(), paths.agent_socket.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn serialize_bounded_accepts_exact_limit_and_stops_before_exceeding() {
+        let limit = 64;
+        let exact = json!("a".repeat(limit - 2));
+        let bytes = serialize_bounded(&exact, limit).expect("no limite cabe");
+        assert_eq!(bytes.len(), limit);
+        let over = json!("a".repeat(limit - 1));
+        assert!(
+            serialize_bounded(&over, limit).is_none(),
+            "um byte acima do limite deve abortar a serialização"
+        );
+    }
 }
