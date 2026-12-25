@@ -391,6 +391,7 @@ mod tests {
 
     #[test]
     fn image_in_use_confirm_uses_real_plural() {
+        let _guard = crate::i18n::locale_guard();
         crate::i18n::set_locale("pt-BR");
         let one = image_in_use_confirm_body(1);
         assert!(one.starts_with("1 container usa esta imagem."), "{one}");

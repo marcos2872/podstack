@@ -5138,6 +5138,7 @@ mod tests {
 
     #[test]
     fn confirm_phrases_follow_locale() {
+        let _guard = crate::i18n::locale_guard();
         crate::i18n::set_locale("pt-BR");
         assert_eq!(
             confirm_phrase_for(&ConfirmAction::SetPolicyTrusted).as_deref(),
@@ -5165,6 +5166,7 @@ mod tests {
 
     #[test]
     fn gui_prefs_roundtrip_and_permissions() {
+        let _guard = crate::i18n::locale_guard();
         let dir = std::env::temp_dir().join(format!(
             "podstack-gui-prefs-{}-{}",
             std::process::id(),
@@ -5188,6 +5190,7 @@ mod tests {
 
     #[test]
     fn palette_entries_are_route_contextual() {
+        let _guard = crate::i18n::locale_guard();
         crate::i18n::set_locale("pt-BR");
         assert!(palette_shows_container_actions(&Route::Containers));
         assert!(!palette_shows_container_actions(&Route::Settings));
@@ -5199,6 +5202,7 @@ mod tests {
 
     #[test]
     fn confirm_focus_trap_order_is_safe_and_contained() {
+        let _guard = crate::i18n::locale_guard();
         assert_eq!(
             confirm_focus_order_for(false),
             vec![FocusTarget::ConfirmCancel, FocusTarget::ConfirmOk]
@@ -5217,6 +5221,7 @@ mod tests {
 
     #[test]
     fn offline_disables_resource_nav_actions_and_palette_writes() {
+        let _guard = crate::i18n::locale_guard();
         assert!(!Route::Home.requires_daemon());
         assert!(!Route::Settings.requires_daemon());
         for route in [
@@ -5257,6 +5262,7 @@ mod tests {
 
     #[test]
     fn offline_blocks_write_dialogs_and_confirmations() {
+        let _guard = crate::i18n::locale_guard();
         assert!(pending_dialog_requires_daemon(&DialogState::NewContainer(
             ContainerForm::default()
         )));
@@ -5275,6 +5281,7 @@ mod tests {
 
     #[test]
     fn inspector_only_shows_with_existing_selection() {
+        let _guard = crate::i18n::locale_guard();
         assert!(!inspector_visible(true, false));
         assert!(!inspector_visible(false, true));
         assert!(inspector_visible(true, true));
@@ -5282,6 +5289,7 @@ mod tests {
 
     #[test]
     fn engine_summary_uses_engine_version_not_daemon_version() {
+        let _guard = crate::i18n::locale_guard();
         crate::i18n::set_locale("pt-BR");
         let online = DaemonStatus::Online {
             version: "0.1.8".into(),
@@ -5321,11 +5329,13 @@ mod tests {
 
     #[test]
     fn first_run_prefs_default_not_done() {
+        let _guard = crate::i18n::locale_guard();
         assert!(!GuiPrefs::default().first_run_done);
     }
 
     #[test]
     fn audit_export_json_redacts_secrets() {
+        let _guard = crate::i18n::locale_guard();
         crate::i18n::set_locale("pt-BR");
         let event = AuditEventVm {
             id: "ev_1".into(),

@@ -746,6 +746,7 @@ mod tests {
 
     #[test]
     fn usage_label_pluralizes() {
+        let _guard = crate::i18n::locale_guard();
         crate::i18n::set_locale("pt-BR");
         assert_eq!(usage_label(0), "Nenhum container usa esta imagem");
         assert_eq!(usage_label(1), "1 container usa esta imagem");
@@ -754,6 +755,7 @@ mod tests {
 
     #[test]
     fn in_use_aria_uses_real_plural() {
+        let _guard = crate::i18n::locale_guard();
         crate::i18n::set_locale("pt-BR");
         let one = image_in_use_aria(1);
         assert!(one.starts_with("1 container usa esta imagem."), "{one}");
@@ -764,6 +766,7 @@ mod tests {
 
     #[test]
     fn in_use_image_requires_explicit_remove_anyway() {
+        let _guard = crate::i18n::locale_guard();
         crate::i18n::set_locale("pt-BR");
         assert_eq!(image_remove_label(false), "Remover imagem");
         assert_eq!(image_remove_label(true), "Remover mesmo assim…");

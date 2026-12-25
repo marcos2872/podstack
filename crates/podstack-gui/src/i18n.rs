@@ -12,6 +12,16 @@ use serde_json::Value;
 
 pub const LOCALES: [&str; 2] = ["pt-BR", "en-US"];
 
+/// Serializa testes que alteram o locale global (process-wide) para evitar
+/// flakiness em execuções paralelas.
+#[cfg(test)]
+pub(crate) fn locale_guard() -> std::sync::MutexGuard<'static, ()> {
+    static LOCALE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCALE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 pub fn set_locale(locale: &str) {
     let locale = if locale == "en-US" { "en-US" } else { "pt-BR" };
     rust_i18n::set_locale(locale);
@@ -464,13 +474,10 @@ mod tests {
     use super::*;
     use crate::backend::rpc::ErrorInfo;
     use crate::components::toast::ToastKind;
-    use std::sync::Mutex;
-
-    static LOCALE_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn locales_switch_and_translate() {
-        let _guard = LOCALE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = locale_guard();
         set_locale("pt-BR");
         assert!(is_pt_br());
         let pt = field_error_text(&FieldError::Required);
@@ -483,6 +490,7 @@ mod tests {
 
     #[test]
     fn locale_resolution_prefers_config_then_env() {
+        let _guard = crate::i18n::locale_guard();
         assert_eq!(resolve_locale(Some("en-US"), Some("pt_BR.UTF-8")), "en-US");
         assert_eq!(resolve_locale(Some("pt-BR"), Some("en_US.UTF-8")), "pt-BR");
         assert_eq!(resolve_locale(None, Some("en_US.UTF-8")), "en-US");
@@ -493,7 +501,7 @@ mod tests {
 
     #[test]
     fn safe_message_hides_os_errors_and_secrets() {
-        let _guard = LOCALE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = locale_guard();
         set_locale("pt-BR");
         let raw = safe_message("No such file or directory (os error 2)");
         assert!(!raw.contains("os error"));
@@ -504,7 +512,7 @@ mod tests {
 
     #[test]
     fn setting_label_and_value_are_localized() {
-        let _guard = LOCALE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = locale_guard();
         set_locale("pt-BR");
         assert_eq!(setting_label("appearance.theme"), "Tema");
         assert_eq!(
@@ -545,7 +553,7 @@ mod tests {
 
     #[test]
     fn action_titles_are_actionable() {
-        let _guard = LOCALE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = locale_guard();
         let info = ErrorInfo {
             method: "containers.remove".into(),
             code: "PODSTACK_NOT_FOUND".into(),

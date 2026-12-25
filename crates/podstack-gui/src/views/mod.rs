@@ -628,6 +628,7 @@ mod tests {
 
     #[test]
     fn offline_banner_body_is_concise_and_single_copy() {
+        let _guard = crate::i18n::locale_guard();
         crate::i18n::set_locale("pt-BR");
         let plain = offline_banner_body(None);
         assert_eq!(plain, "Verifique o serviço local e tente novamente.");
