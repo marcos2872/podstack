@@ -416,9 +416,18 @@ fn sample_args(id: &str) -> (serde_json::Value, Vec<&'static str>) {
             ],
         ),
         "machines.logs" => (
-            json!({"id":"dev","tail":100}),
+            json!({"id":"dev","tail":100,"followSeconds":2}),
             vec![
-                "podstack", "machine", "logs", "dev", "--tail", "100", "--json",
+                "podstack",
+                "machine",
+                "console",
+                "dev",
+                "--tail-bytes",
+                "102400",
+                "--follow",
+                "--for",
+                "2",
+                "--json",
             ],
         ),
         "machines.stats" => (
@@ -853,18 +862,20 @@ fn mcp_argv_matches_cli_forms_for_previously_broken_tools() {
 async fn every_tool_argv_reaches_real_cli_parser() {
     let dir = tempfile::tempdir().expect("tempdir");
     let socket = dir.path().join("control.sock");
+    let compose_file = dir.path().join("compose.yaml");
+    std::fs::write(&compose_file, "services: {}\n").expect("compose file");
     let listener = UnixListener::bind(&socket).expect("bind");
     let working_dir = dir.path().to_string_lossy().into_owned();
-    let methods: std::sync::Arc<std::sync::Mutex<Vec<String>>> =
+    let requests: std::sync::Arc<std::sync::Mutex<Vec<(String, Value)>>> =
         std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let methods_server = std::sync::Arc::clone(&methods);
+    let requests_server = std::sync::Arc::clone(&requests);
     let server = tokio::spawn(async move {
         loop {
             let Ok((stream, _)) = listener.accept().await else {
                 break;
             };
             let working_dir = working_dir.clone();
-            let methods_server = std::sync::Arc::clone(&methods_server);
+            let requests_server = std::sync::Arc::clone(&requests_server);
             tokio::spawn(async move {
                 let (read_half, mut write_half) = stream.into_split();
                 let mut reader = tokio::io::BufReader::new(read_half);
@@ -872,7 +883,11 @@ async fn every_tool_argv_reaches_real_cli_parser() {
                     let request: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
                     let id = request.get("id").cloned().unwrap_or(Value::Null);
                     let method = request.get("method").and_then(Value::as_str).unwrap_or("");
-                    methods_server.lock().unwrap().push(method.to_string());
+                    let params = request.get("params").cloned().unwrap_or(Value::Null);
+                    requests_server
+                        .lock()
+                        .unwrap()
+                        .push((method.to_string(), params));
                     let result = if method == "compose.projects.list" {
                         json!({
                             "items": [{
@@ -903,14 +918,14 @@ async fn every_tool_argv_reaches_real_cli_parser() {
         let mut argv = argv;
         argv.insert(1, "--socket".into());
         argv.insert(2, socket.to_string_lossy().into_owned());
-        methods.lock().unwrap().clear();
+        requests.lock().unwrap().clear();
         let mut io = BufferIo::new();
         let _code = run_async(argv.clone(), &mut io).await;
         let output = format!("{}{}", io.stdout, io.stderr);
+        let recorded = requests.lock().unwrap().clone();
         if cap.risk == RiskClass::Destructive {
-            let called = !methods.lock().unwrap().is_empty();
             assert!(
-                called,
+                !recorded.is_empty(),
                 "{} destrutiva não chegou ao RPC (confirm local?): {output}",
                 cap.tool
             );
@@ -928,7 +943,95 @@ async fn every_tool_argv_reaches_real_cli_parser() {
                 break;
             }
         }
+        // Valida o RPC real (método + parâmetros), não apenas o parser.
+        match cap.id {
+            "containers.list" => {
+                let (_, params) = recorded
+                    .iter()
+                    .find(|(method, _)| method == "containers.list")
+                    .unwrap_or_else(|| panic!("containers.list não chamou RPC: {output}"));
+                assert_eq!(params["all"], json!(true));
+                assert_eq!(params["state"], json!("running"));
+                assert_eq!(params["filter"], json!("web"));
+                assert_eq!(params["labels"], json!({"env": "dev"}));
+                assert_eq!(params["limit"], json!(10));
+                assert_eq!(params["offset"], json!(0));
+            }
+            "machines.logs" => {
+                let (_, params) = recorded
+                    .iter()
+                    .find(|(method, _)| method == "machines.console")
+                    .unwrap_or_else(|| {
+                        panic!("machines.logs não chamou machines.console: {output}")
+                    });
+                assert_eq!(params["id"], json!("dev"));
+                assert_eq!(params["tailBytes"], json!(102400));
+                assert_eq!(params["followSeconds"], json!(2));
+            }
+            "machines.ports.set" => {
+                let (_, params) = recorded
+                    .iter()
+                    .find(|(method, _)| method == "machines.ports.set")
+                    .unwrap_or_else(|| panic!("machines.ports.set não chamou RPC: {output}"));
+                assert_eq!(params["id"], json!("dev"));
+                let ports = params["ports"].as_array().expect("ports array");
+                assert_eq!(ports.len(), 2);
+                assert_eq!(ports[0]["hostPort"], json!(8080));
+                assert_eq!(ports[0]["guestPort"], json!(80));
+                assert_eq!(ports[0]["protocol"], json!("tcp"));
+                assert_eq!(ports[0]["exposeLan"], json!(false));
+                assert!(ports[0].get("label").is_none());
+                assert_eq!(ports[1]["hostPort"], json!(5353));
+                assert_eq!(ports[1]["guestPort"], json!(53));
+                assert_eq!(ports[1]["protocol"], json!("udp"));
+                assert_eq!(ports[1]["exposeLan"], json!(true));
+                assert_eq!(ports[1]["label"], json!("dns"));
+            }
+            "compose.up" => {
+                let (_, params) = recorded
+                    .iter()
+                    .find(|(method, _)| method == "compose.up")
+                    .unwrap_or_else(|| panic!("compose.up não chamou RPC: {output}"));
+                assert_eq!(params["projectPath"], json!("/tmp/app"));
+                assert_eq!(params["services"], json!(["web", "db"]));
+                assert_eq!(params["detach"], json!(true));
+            }
+            _ => {}
+        }
     }
+
+    // compose.up com --file: projectPath derivado do arquivo e file preservado.
+    let argv = catalog::build_argv(
+        "podstack_compose_up",
+        &json!({
+            "file": compose_file.to_string_lossy(),
+            "services": ["web", "db"],
+            "detach": false
+        }),
+    )
+    .expect("argv compose.up file");
+    let mut argv = argv;
+    argv.insert(1, "--socket".into());
+    argv.insert(2, socket.to_string_lossy().into_owned());
+    requests.lock().unwrap().clear();
+    let mut io = BufferIo::new();
+    let _code = run_async(argv, &mut io).await;
+    let recorded = requests.lock().unwrap().clone();
+    let (_, params) = recorded
+        .iter()
+        .find(|(method, _)| method == "compose.up")
+        .unwrap_or_else(|| panic!("compose.up --file não chamou RPC: {}", io.stderr));
+    assert_eq!(
+        params["file"],
+        json!(compose_file.to_string_lossy().into_owned())
+    );
+    assert_eq!(
+        params["projectPath"],
+        json!(dir.path().to_string_lossy().into_owned())
+    );
+    assert_eq!(params["services"], json!(["web", "db"]));
+    assert_eq!(params["detach"], json!(false));
+
     server.abort();
     assert!(
         failures.is_empty(),

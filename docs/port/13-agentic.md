@@ -118,15 +118,16 @@ mutações bem-sucedidas por `método:chave` e devolve o mesmo resultado em retr
 
 - Default **in-process**: `podstack_cli::run_async(argv, &mut BufferIo)` com
   env `PODSTACK_CAPABILITY`, `PODSTACK_OUTPUT=json`, `PODSTACK_NO_INPUT=1`,
-  `PODSTACK_AGENT_TOKEN_FILE` e `PODSTACK_SOCKET` (preferindo `agent.sock`
-  quando há token; `EnvGuard` restaura o ambiente ao final). Um lock serializa
-  chamadas in-process (o runner da CLI usa env do processo).
+  `PODSTACK_AGENT_TOKEN_FILE`/`PODSTACK_AGENT_TOKEN` (inline) e `PODSTACK_SOCKET`
+  (preferindo `agent.sock` quando há token de arquivo ou inline; `EnvGuard` restaura
+  o ambiente ao final). Um lock serializa chamadas in-process (o runner da CLI usa
+  env do processo).
 - Fallback `PODSTACK_MCP_EXEC=subprocess` (ou `--exec subprocess`) para
   diagnóstico/paridade: `env_clear()` + allowlist estrita (`HOME`, `USER`,
   `PATH` mínimo, `XDG_*`, `PODSTACK_AGENT_TOKEN_FILE`, `PODSTACK_SOCKET`,
   `PODSTACK_AGENT_SOCKET`, `PODSTACK_CONTROL_SOCKET`, `PODSTACK_PODMAN_SOCKET`,
-  `PODSTACK_LOG_LEVEL`), sem repassar `PODSTACK_AGENT_TOKEN`; `kill_on_drop`.
-  Nunca usa `sh -c`.
+  `PODSTACK_LOG_LEVEL`), repassando `PODSTACK_AGENT_TOKEN` apenas quando é o token do
+  contexto (inline), nunca herdado do ambiente amplo; `kill_on_drop`. Nunca usa `sh -c`.
 - `podstack_cli` é a interface congelada (`run_async(Vec<String>, &mut dyn CliIo) -> i32`,
   `BufferIo`); a implementação completa dos comandos é do agente de CLI em
   paralelo. Neste worktree os comandos de domínio ainda respondem
@@ -196,9 +197,9 @@ Arquivos: `crates/podstack-daemon/src/{agent,admin,server}.rs`.
 - **Idempotência:** o cache é escopado por método + cliente autenticado (ou `control`)
   + chave; reutilizar a mesma chave com params canônicos diferentes retorna
   `PODSTACK_CONFLICT` (`PODSTACK_IDEMPOTENCY_CONFLICT`), sem reexecutar a mutação.
-- **MCP/socket:** com `PODSTACK_AGENT_TOKEN_FILE` configurado, `podstack mcp` sempre
-  usa `PODSTACK_AGENT_SOCKET`/`agent.sock` e ignora `PODSTACK_SOCKET` (nunca desvia
-  para `control.sock` sem política/aprovação/auditoria).
+- **MCP/socket:** com `PODSTACK_AGENT_TOKEN_FILE` ou `PODSTACK_AGENT_TOKEN` (inline)
+  configurado, `podstack mcp` sempre usa `PODSTACK_AGENT_SOCKET`/`agent.sock` e ignora
+  `PODSTACK_SOCKET` (nunca desvia para `control.sock` sem política/aprovação/auditoria).
 
 ## 6. `podstack agent` e skill (`crates/podstack-agent`)
 

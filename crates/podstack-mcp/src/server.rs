@@ -401,14 +401,16 @@ pub struct McpServer {
     client: String,
     exec_mode: Option<String>,
     token_file: Option<PathBuf>,
+    agent_token: Option<String>,
     socket: Option<PathBuf>,
     output_max_bytes: Option<usize>,
 }
 
 impl McpServer {
     pub fn new(client: &str, exec_mode: Option<&str>) -> Self {
-        let token_file = std::env::var_os("PODSTACK_AGENT_TOKEN_FILE").map(PathBuf::from);
-        let socket = if token_file.is_some() {
+        let token_file = exec::env_token_file();
+        let agent_token = exec::env_inline_token();
+        let socket = if token_file.is_some() || agent_token.is_some() {
             Some(exec::agent_socket_target())
         } else {
             std::env::var_os("PODSTACK_SOCKET")
@@ -419,6 +421,7 @@ impl McpServer {
             client: client.to_string(),
             exec_mode: exec_mode.map(str::to_owned),
             token_file,
+            agent_token,
             socket,
             output_max_bytes: None,
         }
@@ -582,10 +585,10 @@ impl McpServer {
                             false,
                         )),
                         Ok(argv) => {
-                            let token_file = self.token_file.clone().or_else(|| {
-                                std::env::var_os("PODSTACK_AGENT_TOKEN_FILE").map(PathBuf::from)
-                            });
-                            let socket = if token_file.is_some() {
+                            let token_file = self.token_file.clone().or_else(exec::env_token_file);
+                            let agent_token =
+                                self.agent_token.clone().or_else(exec::env_inline_token);
+                            let socket = if token_file.is_some() || agent_token.is_some() {
                                 Some(exec::agent_socket_target())
                             } else {
                                 self.socket.clone().or_else(|| {
@@ -598,6 +601,7 @@ impl McpServer {
                                 client: self.client.clone(),
                                 capability: cap.id.to_string(),
                                 agent_token_file: token_file,
+                                agent_token,
                                 socket,
                             };
                             match exec::run_cli(argv, self.mode(), &ctx).await {

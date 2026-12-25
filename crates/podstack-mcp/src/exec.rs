@@ -39,6 +39,7 @@ pub struct ExecContext {
     pub client: String,
     pub capability: String,
     pub agent_token_file: Option<PathBuf>,
+    pub agent_token: Option<String>,
     pub socket: Option<PathBuf>,
 }
 
@@ -74,11 +75,25 @@ fn is_allowed_inherited_key(key: &str) -> bool {
 
 static IN_PROCESS_LOCK: AsyncMutex<()> = AsyncMutex::const_new(());
 
+pub(crate) fn env_token_file() -> Option<PathBuf> {
+    std::env::var_os("PODSTACK_AGENT_TOKEN_FILE")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+pub(crate) fn env_inline_token() -> Option<String> {
+    std::env::var("PODSTACK_AGENT_TOKEN")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
 fn resolve_token_file(ctx: &ExecContext) -> Option<PathBuf> {
-    if let Some(path) = &ctx.agent_token_file {
-        return Some(path.clone());
-    }
-    std::env::var_os("PODSTACK_AGENT_TOKEN_FILE").map(PathBuf::from)
+    ctx.agent_token_file.clone().or_else(env_token_file)
+}
+
+fn resolve_inline_token(ctx: &ExecContext) -> Option<String> {
+    ctx.agent_token.clone().or_else(env_inline_token)
 }
 
 /// Socket de agente configurado (PODSTACK_AGENT_SOCKET ou default por usuário).
@@ -109,7 +124,7 @@ fn select_socket(
 fn resolve_socket(ctx: &ExecContext) -> Option<PathBuf> {
     let env_socket = std::env::var_os("PODSTACK_SOCKET").map(PathBuf::from);
     let env_agent_socket = std::env::var_os("PODSTACK_AGENT_SOCKET").map(PathBuf::from);
-    let token_mode = resolve_token_file(ctx).is_some();
+    let token_mode = resolve_token_file(ctx).is_some() || resolve_inline_token(ctx).is_some();
     let selected = select_socket(
         token_mode,
         ctx.socket.as_deref(),
@@ -172,6 +187,7 @@ async fn run_in_process(argv: Vec<String>, ctx: &ExecContext) -> Result<ExecOutc
         "PODSTACK_OUTPUT",
         "PODSTACK_NO_INPUT",
         "PODSTACK_AGENT_TOKEN_FILE",
+        "PODSTACK_AGENT_TOKEN",
         "PODSTACK_SOCKET",
     ]);
     // Env exports para o runner da CLI; não logar token.
@@ -180,6 +196,9 @@ async fn run_in_process(argv: Vec<String>, ctx: &ExecContext) -> Result<ExecOutc
     std::env::set_var("PODSTACK_NO_INPUT", "1");
     if let Some(token_file) = resolve_token_file(ctx) {
         std::env::set_var("PODSTACK_AGENT_TOKEN_FILE", &token_file);
+    }
+    if let Some(token) = resolve_inline_token(ctx) {
+        std::env::set_var("PODSTACK_AGENT_TOKEN", token);
     }
     if let Some(socket) = resolve_socket(ctx) {
         std::env::set_var("PODSTACK_SOCKET", &socket);
@@ -219,6 +238,9 @@ pub fn subprocess_command(
     cmd.env("PATH", minimal_path);
     if let Some(token_file) = resolve_token_file(ctx) {
         cmd.env("PODSTACK_AGENT_TOKEN_FILE", token_file);
+    }
+    if let Some(token) = resolve_inline_token(ctx) {
+        cmd.env("PODSTACK_AGENT_TOKEN", token);
     }
     if let Some(socket) = resolve_socket(ctx) {
         cmd.env("PODSTACK_SOCKET", socket);
@@ -300,5 +322,61 @@ mod tests {
             ),
             Some(control)
         );
+    }
+
+    #[test]
+    fn env_token_combinations_force_agent_socket() {
+        use std::sync::Mutex;
+        static ENV_MUTEX: Mutex<()> = Mutex::new(());
+        let _guard = ENV_MUTEX.lock().unwrap();
+        let keys = [
+            "PODSTACK_AGENT_TOKEN_FILE",
+            "PODSTACK_AGENT_TOKEN",
+            "PODSTACK_SOCKET",
+            "PODSTACK_AGENT_SOCKET",
+            "PODSTACK_CONTROL_SOCKET",
+        ];
+        let saved: Vec<(&str, Option<std::ffi::OsString>)> = keys
+            .iter()
+            .map(|key| (*key, std::env::var_os(key)))
+            .collect();
+        let restore = || {
+            for (key, value) in &saved {
+                match value {
+                    Some(value) => std::env::set_var(key, value),
+                    None => std::env::remove_var(key),
+                }
+            }
+        };
+        let ctx = ExecContext::default();
+        let control = PathBuf::from("/tmp/control.sock");
+        let agent = PathBuf::from("/tmp/agent.sock");
+        std::env::set_var("PODSTACK_SOCKET", &control);
+        std::env::set_var("PODSTACK_AGENT_SOCKET", &agent);
+        std::env::remove_var("PODSTACK_CONTROL_SOCKET");
+
+        // Nenhum token → respeita PODSTACK_SOCKET (control).
+        std::env::remove_var("PODSTACK_AGENT_TOKEN_FILE");
+        std::env::remove_var("PODSTACK_AGENT_TOKEN");
+        assert_eq!(resolve_socket(&ctx), Some(control.clone()));
+
+        // Só arquivo → agent.sock.
+        std::env::set_var("PODSTACK_AGENT_TOKEN_FILE", "/tmp/client.token");
+        assert_eq!(resolve_socket(&ctx), Some(agent.clone()));
+
+        // Só token inline → agent.sock.
+        std::env::remove_var("PODSTACK_AGENT_TOKEN_FILE");
+        std::env::set_var("PODSTACK_AGENT_TOKEN", "tok-inline");
+        assert_eq!(resolve_socket(&ctx), Some(agent.clone()));
+
+        // Inline vazio não conta como token.
+        std::env::set_var("PODSTACK_AGENT_TOKEN", "   ");
+        assert_eq!(resolve_socket(&ctx), Some(control.clone()));
+
+        // Ambos definidos → agent.sock.
+        std::env::set_var("PODSTACK_AGENT_TOKEN", "tok-inline");
+        std::env::set_var("PODSTACK_AGENT_TOKEN_FILE", "/tmp/client.token");
+        assert_eq!(resolve_socket(&ctx), Some(agent));
+        restore();
     }
 }
