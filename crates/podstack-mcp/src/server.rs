@@ -408,9 +408,13 @@ pub struct McpServer {
 impl McpServer {
     pub fn new(client: &str, exec_mode: Option<&str>) -> Self {
         let token_file = std::env::var_os("PODSTACK_AGENT_TOKEN_FILE").map(PathBuf::from);
-        let socket = std::env::var_os("PODSTACK_SOCKET")
-            .or_else(|| std::env::var_os("PODSTACK_AGENT_SOCKET"))
-            .map(PathBuf::from);
+        let socket = if token_file.is_some() {
+            Some(exec::agent_socket_target())
+        } else {
+            std::env::var_os("PODSTACK_SOCKET")
+                .or_else(|| std::env::var_os("PODSTACK_AGENT_SOCKET"))
+                .map(PathBuf::from)
+        };
         Self {
             client: client.to_string(),
             exec_mode: exec_mode.map(str::to_owned),
@@ -578,17 +582,23 @@ impl McpServer {
                             false,
                         )),
                         Ok(argv) => {
-                            let ctx = ExecContext {
-                                client: self.client.clone(),
-                                capability: cap.id.to_string(),
-                                agent_token_file: self.token_file.clone().or_else(|| {
-                                    std::env::var_os("PODSTACK_AGENT_TOKEN_FILE").map(PathBuf::from)
-                                }),
-                                socket: self.socket.clone().or_else(|| {
+                            let token_file = self.token_file.clone().or_else(|| {
+                                std::env::var_os("PODSTACK_AGENT_TOKEN_FILE").map(PathBuf::from)
+                            });
+                            let socket = if token_file.is_some() {
+                                Some(exec::agent_socket_target())
+                            } else {
+                                self.socket.clone().or_else(|| {
                                     std::env::var_os("PODSTACK_SOCKET")
                                         .or_else(|| std::env::var_os("PODSTACK_AGENT_SOCKET"))
                                         .map(PathBuf::from)
-                                }),
+                                })
+                            };
+                            let ctx = ExecContext {
+                                client: self.client.clone(),
+                                capability: cap.id.to_string(),
+                                agent_token_file: token_file,
+                                socket,
                             };
                             match exec::run_cli(argv, self.mode(), &ctx).await {
                                 Err(message) => tool_error_result(error_object(

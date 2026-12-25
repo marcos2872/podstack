@@ -81,20 +81,44 @@ fn resolve_token_file(ctx: &ExecContext) -> Option<PathBuf> {
     std::env::var_os("PODSTACK_AGENT_TOKEN_FILE").map(PathBuf::from)
 }
 
+/// Socket de agente configurado (PODSTACK_AGENT_SOCKET ou default por usuário).
+pub(crate) fn agent_socket_target() -> PathBuf {
+    std::env::var_os("PODSTACK_AGENT_SOCKET")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| podstack_core::Paths::from_env().agent_socket)
+}
+
+fn select_socket(
+    token_mode: bool,
+    ctx_socket: Option<&std::path::Path>,
+    env_socket: Option<PathBuf>,
+    env_agent_socket: Option<PathBuf>,
+    default_agent_socket: PathBuf,
+) -> Option<PathBuf> {
+    if token_mode {
+        // Modo agente autenticado: nunca aceita PODSTACK_SOCKET/ctx como
+        // control.sock; política, aprovação e auditoria vivem no agent.sock.
+        return Some(env_agent_socket.unwrap_or(default_agent_socket));
+    }
+    ctx_socket
+        .map(PathBuf::from)
+        .or(env_socket)
+        .or(env_agent_socket)
+}
+
 fn resolve_socket(ctx: &ExecContext) -> Option<PathBuf> {
-    if let Some(path) = &ctx.socket {
-        return Some(path.clone());
-    }
-    if let Some(path) = std::env::var_os("PODSTACK_SOCKET") {
-        return Some(PathBuf::from(path));
-    }
-    if let Some(path) = std::env::var_os("PODSTACK_AGENT_SOCKET") {
-        return Some(PathBuf::from(path));
-    }
-    // Modo agente autenticado: o MCP fala com o agent.sock (onde vivem
-    // política, aprovação e auditoria), nunca com o control.sock humano.
-    if resolve_token_file(ctx).is_some() {
-        return Some(podstack_core::Paths::from_env().agent_socket);
+    let env_socket = std::env::var_os("PODSTACK_SOCKET").map(PathBuf::from);
+    let env_agent_socket = std::env::var_os("PODSTACK_AGENT_SOCKET").map(PathBuf::from);
+    let token_mode = resolve_token_file(ctx).is_some();
+    let selected = select_socket(
+        token_mode,
+        ctx.socket.as_deref(),
+        env_socket,
+        env_agent_socket,
+        podstack_core::Paths::from_env().agent_socket,
+    );
+    if selected.is_some() {
+        return selected;
     }
     std::env::var_os("PODSTACK_CONTROL_SOCKET").map(PathBuf::from)
 }
@@ -234,4 +258,47 @@ async fn run_subprocess(argv: Vec<String>, ctx: &ExecContext) -> Result<ExecOutc
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn token_mode_never_routes_to_control_socket() {
+        let control = PathBuf::from("/tmp/control.sock");
+        let agent = PathBuf::from("/tmp/agent.sock");
+        let default_agent = PathBuf::from("/tmp/default-agent.sock");
+        assert_eq!(
+            select_socket(
+                true,
+                Some(control.as_path()),
+                Some(control.clone()),
+                Some(agent.clone()),
+                default_agent.clone(),
+            ),
+            Some(agent.clone())
+        );
+        assert_eq!(
+            select_socket(
+                true,
+                Some(control.as_path()),
+                Some(control.clone()),
+                None,
+                default_agent.clone(),
+            ),
+            Some(default_agent.clone())
+        );
+        // Sem token, o override explícito continua valendo.
+        assert_eq!(
+            select_socket(
+                false,
+                Some(control.as_path()),
+                Some(agent.clone()),
+                None,
+                default_agent,
+            ),
+            Some(control)
+        );
+    }
 }

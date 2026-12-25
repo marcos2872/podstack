@@ -240,7 +240,7 @@ if [ "$PODSTACK_CAPABILITY" = "containers.logs" ]; then
   printf '{"api":1,"ok":true,"data":{"lines":["l1","l2","l3","l4","l5"]}}\n'
   exit 0
 fi
-printf '{"api":1,"ok":true,"data":{"cap":"%s","leak":"%s","noInput":"%s","output":"%s"}}\n' "$PODSTACK_CAPABILITY" "$PODSTACK_SENTINEL" "$PODSTACK_NO_INPUT" "$PODSTACK_OUTPUT"
+printf '{"api":1,"ok":true,"data":{"cap":"%s","leak":"%s","noInput":"%s","output":"%s","socket":"%s"}}\n' "$PODSTACK_CAPABILITY" "$PODSTACK_SENTINEL" "$PODSTACK_NO_INPUT" "$PODSTACK_OUTPUT" "$PODSTACK_SOCKET"
 "#,
     );
     // Variáveis de ambiente do processo de teste (usadas só neste teste).
@@ -248,13 +248,16 @@ printf '{"api":1,"ok":true,"data":{"cap":"%s","leak":"%s","noInput":"%s","output
     let prev_sentinel = std::env::var_os("PODSTACK_SENTINEL");
     let prev_token = std::env::var_os("PODSTACK_AGENT_TOKEN_FILE");
     let prev_socket = std::env::var_os("PODSTACK_SOCKET");
+    let prev_agent_socket = std::env::var_os("PODSTACK_AGENT_SOCKET");
+    let expected_agent_socket = dir.path().join("agent.sock");
     std::env::set_var("PODSTACK_MCP_BIN", &script);
     std::env::set_var("PODSTACK_SENTINEL", "LEAK_SHOULD_NOT_PASS");
     std::env::set_var(
         "PODSTACK_AGENT_TOKEN_FILE",
         dir.path().join("nao-existe.token"),
     );
-    std::env::set_var("PODSTACK_SOCKET", dir.path().join("nao-existe.sock"));
+    std::env::set_var("PODSTACK_SOCKET", dir.path().join("control.sock"));
+    std::env::set_var("PODSTACK_AGENT_SOCKET", &expected_agent_socket);
 
     let mut server = McpServer::new("test", Some("subprocess"));
 
@@ -273,6 +276,10 @@ printf '{"api":1,"ok":true,"data":{"cap":"%s","leak":"%s","noInput":"%s","output
     assert_eq!(envelope["data"]["leak"], json!(""));
     assert_eq!(envelope["data"]["noInput"], json!("1"));
     assert_eq!(envelope["data"]["output"], json!("json"));
+    assert_eq!(
+        envelope["data"]["socket"],
+        json!(expected_agent_socket.to_string_lossy())
+    );
     let text = result["content"][0]["text"].as_str().unwrap();
     assert_eq!(text, serde_json::to_string(envelope).unwrap());
 
@@ -336,6 +343,10 @@ printf '{"api":1,"ok":true,"data":{"cap":"%s","leak":"%s","noInput":"%s","output
     match prev_socket {
         Some(v) => std::env::set_var("PODSTACK_SOCKET", v),
         None => std::env::remove_var("PODSTACK_SOCKET"),
+    }
+    match prev_agent_socket {
+        Some(v) => std::env::set_var("PODSTACK_AGENT_SOCKET", v),
+        None => std::env::remove_var("PODSTACK_AGENT_SOCKET"),
     }
 }
 
