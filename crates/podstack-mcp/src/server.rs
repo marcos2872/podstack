@@ -238,46 +238,157 @@ fn truncate_utf8(text: &str, max_bytes: usize) -> &str {
     &text[..end]
 }
 
-/// Corta respostas acima de `agent.output.maxBytes` com marcador estruturado.
-fn truncate_output_envelope(mut envelope: Value, max_bytes: usize) -> Value {
-    let max_bytes = max_bytes.max(256);
-    let Ok(serialized) = serde_json::to_vec(&envelope) else {
-        return envelope;
-    };
-    if serialized.len() <= max_bytes {
-        return envelope;
-    }
-    let original_bytes = serialized.len();
-    let data_value = envelope.get("data").cloned().unwrap_or(Value::Null);
-    let data_text = redact_str(&serde_json::to_string(&data_value).unwrap_or_default());
-    let marker = json!({
-        "truncated": true,
-        "maxBytes": max_bytes,
-        "originalBytes": original_bytes,
-        "preview": "",
-    });
-    if let Some(obj) = envelope.as_object_mut() {
-        obj.insert("data".into(), marker);
-    }
-    let base_len = serde_json::to_vec(&envelope).map(|v| v.len()).unwrap_or(0);
-    let mut budget = max_bytes.saturating_sub(base_len).saturating_sub(64);
-    for _ in 0..8 {
-        let preview = truncate_utf8(&data_text, budget).to_string();
-        let mut candidate = envelope.clone();
-        if let Some(data) = candidate.get_mut("data").and_then(Value::as_object_mut) {
-            data.insert("preview".into(), json!(preview.clone()));
-            data.insert("previewBytes".into(), json!(preview.len()));
+fn json_len(value: &Value) -> Option<usize> {
+    serde_json::to_vec(value).ok().map(|bytes| bytes.len())
+}
+
+fn truncated_marker(structured: &Value, is_error: bool, max_bytes: usize) -> Value {
+    let original_bytes = json_len(structured).unwrap_or(0);
+    if is_error {
+        let code = structured
+            .get("code")
+            .cloned()
+            .unwrap_or_else(|| json!("PODSTACK_INTERNAL"));
+        let retryable = structured.get("retryable").cloned().unwrap_or(json!(false));
+        json!({
+            "code": code,
+            "message": "Erro truncado por agent.output.maxBytes.",
+            "retryable": retryable,
+            "truncated": true,
+            "maxBytes": max_bytes,
+            "originalBytes": original_bytes,
+            "preview": "",
+            "previewBytes": 0,
+        })
+    } else if structured.is_object() {
+        let mut envelope = structured.clone();
+        if let Some(obj) = envelope.as_object_mut() {
+            obj.insert(
+                "data".into(),
+                json!({
+                    "truncated": true,
+                    "maxBytes": max_bytes,
+                    "originalBytes": original_bytes,
+                    "preview": "",
+                    "previewBytes": 0,
+                }),
+            );
         }
-        let len = serde_json::to_vec(&candidate).map(|v| v.len()).unwrap_or(0);
-        envelope = candidate;
-        if len <= max_bytes || budget == 0 {
+        envelope
+    } else {
+        json!({
+            "truncated": true,
+            "maxBytes": max_bytes,
+            "originalBytes": original_bytes,
+            "preview": "",
+            "previewBytes": 0,
+        })
+    }
+}
+
+fn set_truncated_preview(result: &mut Value, is_error: bool, preview: &str) {
+    let Some(structured) = result
+        .get_mut("structuredContent")
+        .and_then(Value::as_object_mut)
+    else {
+        return;
+    };
+    let target = if is_error {
+        Some(structured)
+    } else {
+        structured.get_mut("data").and_then(Value::as_object_mut)
+    };
+    if let Some(obj) = target {
+        obj.insert("preview".into(), json!(preview));
+        obj.insert("previewBytes".into(), json!(preview.len()));
+    }
+}
+
+/// Garante que o resultado REAL de `tools/call` (`structuredContent` + `text`)
+/// caiba em `agent.output.maxBytes`. Em respostas pequenas preserva o contrato
+/// de repetir o envelope em `content[0].text`; em respostas grandes troca o
+/// texto por um marcador curto e corta o preview com UTF-8 válido e redaction.
+fn truncate_tool_result(mut result: Value, max_bytes: usize) -> Value {
+    let max_bytes = max_bytes.max(256);
+    let Some(initial_len) = json_len(&result) else {
+        return tool_error_result(error_object(
+            "PODSTACK_INTERNAL",
+            "Falha ao serializar/truncar a resposta da tool.",
+            Value::Null,
+            "Reduza o tamanho da saída ou aumente agent.output.maxBytes.",
+            false,
+        ));
+    };
+    if initial_len <= max_bytes {
+        return result;
+    }
+    let is_error = result
+        .get("isError")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let structured = result
+        .get("structuredContent")
+        .cloned()
+        .unwrap_or(Value::Null);
+    let source_text = if is_error {
+        redact_str(&serde_json::to_string(&structured).unwrap_or_default())
+    } else {
+        let data = structured.get("data").unwrap_or(&structured);
+        redact_str(&serde_json::to_string(data).unwrap_or_default())
+    };
+    let marker = truncated_marker(&structured, is_error, max_bytes);
+    let Some(obj) = result.as_object_mut() else {
+        return tool_error_result(error_object(
+            "PODSTACK_INTERNAL",
+            "Resposta da tool em formato inválido.",
+            Value::Null,
+            "Consulte os logs do servidor MCP.",
+            false,
+        ));
+    };
+    obj.insert("structuredContent".into(), marker);
+    obj.insert(
+        "content".into(),
+        json!([{"type": "text", "text": "[truncated]"}]),
+    );
+    obj.entry("isError").or_insert_with(|| json!(is_error));
+
+    let base_len = json_len(&result).unwrap_or(usize::MAX);
+    let mut budget = max_bytes.saturating_sub(base_len).saturating_sub(48);
+    for _ in 0..10 {
+        let preview = truncate_utf8(&source_text, budget).to_string();
+        let mut candidate = result.clone();
+        set_truncated_preview(&mut candidate, is_error, &preview);
+        let len = json_len(&candidate).unwrap_or(usize::MAX);
+        result = candidate;
+        if len <= max_bytes {
             break;
         }
         budget = budget.saturating_sub(len.saturating_sub(max_bytes).max(16) + 16);
     }
-    envelope
+    if json_len(&result).is_some_and(|len| len > max_bytes) {
+        if let Some(obj) = result.as_object_mut() {
+            obj.insert("content".into(), json!([{"type": "text", "text": ""}]));
+        }
+        set_truncated_preview(&mut result, is_error, "");
+    }
+    if json_len(&result).is_some_and(|len| len > max_bytes) {
+        let minimal = json!({
+            "content": [{"type": "text", "text": ""}],
+            "structuredContent": {
+                "truncated": true,
+                "maxBytes": max_bytes,
+                "preview": "",
+                "previewBytes": 0,
+            },
+            "isError": is_error,
+        });
+        if json_len(&minimal).is_some_and(|len| len <= max_bytes) {
+            return minimal;
+        }
+    }
+    result
 }
-
 fn normalize_args(args: Option<&Value>) -> Value {
     match args {
         None | Some(Value::Null) => Value::Object(Map::new()),
@@ -524,11 +635,10 @@ impl McpServer {
                                         if cap.long_operation {
                                             envelope = self.ensure_long_operation(envelope);
                                         }
-                                        envelope = truncate_output_envelope(
+                                        tool_success_result(
                                             envelope,
-                                            self.output_max_bytes(),
-                                        );
-                                        tool_success_result(envelope, catalog::untrusted_fields(cap.id))
+                                            catalog::untrusted_fields(cap.id),
+                                        )
                                     } else if let Some(envelope) = envelope_value {
                                         let err = error_from_envelope(&envelope, outcome.exit_code);
                                         tool_error_result(err)
@@ -553,6 +663,8 @@ impl McpServer {
                         }
                     }
                 };
+                // O cap de bytes vale para o resultado MCP final (sucesso e erro).
+                let tool_result = truncate_tool_result(tool_result, self.output_max_bytes());
                 // `tools/call` result: o envelope de erro já traz isError:true.
                 let mut response = ok_response(id, tool_result);
                 if let Some(obj) = response.get_mut("result").and_then(Value::as_object_mut) {
@@ -643,33 +755,65 @@ mod tests {
     use super::*;
 
     #[test]
-    fn output_limit_keeps_small_envelopes_and_truncates_large_ones() {
+    fn output_limit_keeps_small_results_and_bounds_final_success_result() {
         let small = json!({"api": 1, "ok": true, "data": {"items": []}});
-        assert_eq!(truncate_output_envelope(small.clone(), 1024), small);
+        let small_result = tool_success_result(small.clone(), &["data.items"]);
+        assert_eq!(
+            truncate_tool_result(small_result.clone(), 1024),
+            small_result
+        );
 
         let big = "x".repeat(5000);
         let envelope = json!({"api": 1, "ok": true, "data": {"blob": big}});
-        let out = truncate_output_envelope(envelope, 512);
-        assert_eq!(out["api"], json!(1));
-        assert_eq!(out["ok"], json!(true));
-        assert_eq!(out["data"]["truncated"], json!(true));
-        assert_eq!(out["data"]["maxBytes"], json!(512));
-        assert!(out["data"]["originalBytes"].as_u64().unwrap() > 5000);
-        assert!(out["data"]["preview"].is_string());
+        let result = tool_success_result(envelope, &["data.blob"]);
+        let out = truncate_tool_result(result, 512);
         let serialized = serde_json::to_vec(&out).unwrap();
         assert!(
             serialized.len() <= 512,
-            "envelope truncado excedeu o limite: {}",
+            "result truncado excedeu o limite: {}",
             serialized.len()
         );
+        assert_eq!(out["structuredContent"]["api"], json!(1));
+        assert_eq!(out["structuredContent"]["ok"], json!(true));
+        assert_eq!(out["structuredContent"]["data"]["truncated"], json!(true));
+        assert_eq!(out["structuredContent"]["data"]["maxBytes"], json!(512));
+        assert!(
+            out["structuredContent"]["data"]["originalBytes"]
+                .as_u64()
+                .unwrap()
+                > 5000
+        );
+        assert!(out["structuredContent"]["data"]["preview"].is_string());
+        assert_eq!(out["content"][0]["text"], json!("[truncated]"));
     }
 
     #[test]
-    fn output_limit_preserves_utf8_boundaries() {
+    fn output_limit_preserves_utf8_boundaries_and_bounds_errors() {
         let envelope = json!({"api": 1, "ok": true, "data": {"text": "ção".repeat(1000)}});
-        let out = truncate_output_envelope(envelope, 400);
-        let preview = out["data"]["preview"].as_str().expect("preview");
+        let result = tool_success_result(envelope, &["data.text"]);
+        let out = truncate_tool_result(result, 400);
+        let preview = out["structuredContent"]["data"]["preview"]
+            .as_str()
+            .expect("preview");
         assert!(std::str::from_utf8(preview.as_bytes()).is_ok());
         assert!(serde_json::to_vec(&out).unwrap().len() <= 400);
+
+        let err = error_object(
+            "PODSTACK_INTERNAL",
+            format!("falha {}", "ção".repeat(2000)),
+            json!({"detail": "detalhe ".repeat(2000)}),
+            "tente novamente",
+            true,
+        );
+        let result = tool_error_result(err);
+        let out = truncate_tool_result(result, 512);
+        assert!(serde_json::to_vec(&out).unwrap().len() <= 512);
+        assert_eq!(out["isError"], json!(true));
+        assert_eq!(out["structuredContent"]["code"], json!("PODSTACK_INTERNAL"));
+        assert_eq!(out["structuredContent"]["truncated"], json!(true));
+        let preview = out["structuredContent"]["preview"]
+            .as_str()
+            .expect("preview");
+        assert!(std::str::from_utf8(preview.as_bytes()).is_ok());
     }
 }
