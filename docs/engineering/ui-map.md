@@ -195,7 +195,7 @@ Ações da GUI no M3: criar container (diálogo), start/stop/restart/pause/unpau
 - Gráfico de linha (60 s) com tooltip; atualização 2 s.
 - Botão pausar/retomar.
 - **Machines (M4):** a aba **Stats** coleta de dentro da VM por SSH one-shot a cada 2 s
-  (`machines.stats.subscribe`) e mostra cards de CPU, RAM (usado/total), disco (usado/total),
+  (`machines.stats`, one-shot) e mostra cards de CPU, RAM (usado/total), disco (usado/total),
   rede ↓/↑ e I/O de disco (leitura/escrita), com sparklines de CPU/RAM (0–100) e rede
   (autoescala). Ao abrir a aba a subscription começa; ao sair, é cancelada. Estados vazios
   (“aguardando amostras”, machine parada) e erros de SSH aparecem no próprio painel.

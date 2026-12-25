@@ -1560,13 +1560,8 @@ async fn execute_command(
                     if let Some(enabled) = agent.get("enabled").and_then(Value::as_bool) {
                         policy.server_enabled = enabled;
                     }
-                    if let Some(policy_str) = agent.get("policy").and_then(Value::as_str) {
-                        policy.mode = match policy_str {
-                            "read-only" => podstack_core::PolicyMode::ReadOnly,
-                            "ask" => podstack_core::PolicyMode::Ask,
-                            _ => podstack_core::PolicyMode::Trusted,
-                        };
-                    }
+                    // A política efetiva vem dos settings (`settings.get`), que
+                    // são a mesma fonte usada pelo daemon em `agent.policy.get`.
                 }
             }
             let connections = match rpc_call(socket, "agent.connections.list", json!({})).await {
@@ -1721,20 +1716,9 @@ async fn execute_command(
             actor,
             result,
         } => {
-            let mut params = Map::new();
-            params.insert("limit".into(), json!(500));
-            if let Some(since) = since {
-                params.insert("since".into(), json!(since));
-            }
-            if let Some(actor) = actor {
-                params.insert("actor".into(), json!(actor));
-            }
-            if let Some(result) = result {
-                params.insert("result".into(), json!(result));
-            }
-            if let Some(value) =
-                list_call(socket, &tx, resource, "audit.query", Value::Object(params)).await
-            {
+            // O contrato do daemon filtra por `client`/`result`.
+            let params = audit_query_params(since, actor, result);
+            if let Some(value) = list_call(socket, &tx, resource, "audit.query", params).await {
                 let _ = tx.send(BackendEvent::Audit {
                     events: parse_audit_events(&value),
                 });
@@ -1841,6 +1825,25 @@ pub fn launch_terminal(argv: &[String]) -> Result<(), String> {
         Ok(_) => Ok(()),
         Err(err) => Err(format!("{}: {err}", line.join(" "))),
     }
+}
+
+pub(crate) fn audit_query_params(
+    since: Option<String>,
+    actor: Option<String>,
+    result: Option<String>,
+) -> Value {
+    let mut params = Map::new();
+    params.insert("limit".into(), json!(500));
+    if let Some(since) = since {
+        params.insert("since".into(), json!(since));
+    }
+    if let Some(actor) = actor {
+        params.insert("client".into(), json!(actor));
+    }
+    if let Some(result) = result {
+        params.insert("result".into(), json!(result));
+    }
+    Value::Object(params)
 }
 
 #[cfg(test)]
@@ -1998,6 +2001,24 @@ mod tests {
                 assert_ne!(a, b);
             }
         }
+    }
+
+    #[test]
+    fn audit_query_params_use_daemon_contract_names() {
+        let params = audit_query_params(
+            Some("2026-12-25T00:00:00Z".into()),
+            Some("claude-code".into()),
+            Some("denied-policy".into()),
+        );
+        assert_eq!(params["limit"], json!(500));
+        assert_eq!(params["since"], json!("2026-12-25T00:00:00Z"));
+        assert_eq!(params["client"], json!("claude-code"));
+        assert_eq!(params["result"], json!("denied-policy"));
+        assert!(params.get("actor").is_none());
+        let empty = audit_query_params(None, None, None);
+        assert_eq!(empty["limit"], json!(500));
+        assert!(empty.get("client").is_none());
+        assert!(empty.get("result").is_none());
     }
 
     #[test]

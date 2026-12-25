@@ -55,8 +55,10 @@ Observação: `PODSTACK_UNSUPPORTED` (-32010) é mapeado para o nome simbólico
 
 ## 2. Métodos implementados
 
-Todos os 77 nomes de `METHODS` são tratados (nenhum stub `NOT_IMPLEMENTED`). `system.df` e demais
-`system.*` continuam no `BuiltinService`; não há método `docker.*` no contrato congelado.
+Todos os nomes de `METHODS` são tratados (nenhum stub `NOT_IMPLEMENTED`). `system.df`,
+`system.stats.subscribe/unsubscribe` e `builds.prune` vivem no `EngineService`; os demais
+`system.*` (doctor/report/disk/emulation/logs/engineStart) no `BuiltinService`. Não há método
+`docker.*` no contrato congelado.
 
 ### 2.1 Containers
 
@@ -114,10 +116,10 @@ quota 150000/period 100000), `resource_limits.memory.limit` (MB → bytes),
 
 | Método | Resultado |
 |---|---|
-| `volumes.list` | `{items,total}` com `{name,driver,mountpoint,created,size,reclaimable,links,labels}`; tamanho/reclaimable/links vêm de `GET /system/df` (falha no df é ignorada, como no C++). |
+| `volumes.list` | `{items,total}` com `{name,driver,mountpoint,created,size,reclaimable,links,usageKnown,labels}`; tamanho/reclaimable/links vêm de `GET /system/df`; se o df falhar, campos vêm `null` e `usageKnown:false` (não inventa zero). |
 | `volumes.create` | `{name?, driver?, options?, labels?}` → JSON bruto do Libpod (`Name`, `Mountpoint`, ...). |
 | `volumes.remove` | `{name, force?}` → `{name, removed:true}`. |
-| `volumes.prune` | `{}` → `{reclaimedBytes, dryRun:false}`; `{dryRun:true}` → prévia `{dryRun:true, reclaimedBytes(estimativa), items:[{name,size,reclaimable,links,inUse:false}], count, total}` (volumes com `links == 0`). |
+| `volumes.prune` | `{}` → `{reclaimedBytes, dryRun:false}`; `{dryRun:true}` → prévia `{dryRun:true, reclaimedBytes(estimativa), items:[{name,size,reclaimable,links,inUse:false}], count, total, unknown}` (só volumes com `links == 0` e presentes no df; falha no `/system/df` retorna erro estável em vez de marcar tudo como livre). |
 | `volumes.clone` | `{source, destination}` → `{source, destination, ok:true}`; destino existente → conflito; copia o conteúdo do mountpoint no host (preserva dirs/arquivos/symlinks). |
 | `volumes.export` | `{name, path}` → `{name, path}`; tar+zstd (nível 3) do mountpoint, dirs 0755/arquivos 0644, ignora symlinks; rejeita `..` no destino. |
 | `volumes.import` | `{name, path, force?}` → `{name, path, ok:true}`; cria o volume se não existir; volume existente sem `force` → `PODSTACK_CONFLICT`; rejeita caminhos absolutos, `..`, symlinks/hardlinks. |
@@ -257,8 +259,8 @@ não há assinatura persistente (exceto `builds.unsubscribe`, que cancela um bui
 - Histórico de builds é em memória (perde no restart); logs ficam no state dir quando possível.
 - Sem helper/polkit: `containers.create(exposeLan)` e `containers.exposeLan` apenas validam e
   orientam o firewall; `applied:false`. `containers.remove` não fecha firewall.
-- Sem injeção de proxy/CA nos containers (CA/domínios fora do V1 por D3) e sem `system.df`
-  (continua no `BuiltinService`).
+- Sem injeção de proxy/CA nos containers (CA/domínios fora do V1 por D3). `system.df` é
+  implementado no `EngineService`; `builds.prune` remove builds finalizados e seus logs.
 - `checkpoint`/`restore` são best-effort e dependem de CRIU; não há teste hermético para CRIU.
 - Volumes clone/export/import/importHostPath acessam o mountpoint diretamente no host (rootless
   costuma funcionar; rootful pode falhar por permissão). Export/import usam tar+zstd em Rust

@@ -36,6 +36,7 @@ impl RunningDaemon {
                 .join("podman.sock")
                 .to_string_lossy()
                 .into_owned(),
+            engine_mode: "rootless".to_string(),
             machines_data_dir: Some(dir.path().join("machines")),
         };
         let mut paths = Paths::from_env();
@@ -478,6 +479,7 @@ async fn operations_track_machine_job_progress_success_and_cancel() {
             .join("podman.sock")
             .to_string_lossy()
             .into_owned(),
+        engine_mode: "rootless".to_string(),
         machines_data_dir: Some(dir.path().join("machines")),
     };
     let stub = Arc::new(StubMachines {
@@ -578,6 +580,201 @@ async fn operations_track_machine_job_progress_success_and_cancel() {
         .await
         .expect("list");
     assert!(list["total"].as_u64().unwrap_or(0) >= 2);
+    let _ = tx.send(());
+    let _ = handle.await;
+}
+
+#[tokio::test]
+async fn advertised_system_and_builds_prune_methods_have_handlers() {
+    let running = RunningDaemon::start(false).await;
+    let mut client = RpcClient::connect(&running.control).await.expect("connect");
+
+    let caps = client
+        .call("system.capabilities", json!({}))
+        .await
+        .expect("capabilities");
+    let methods: Vec<String> = caps["methods"]
+        .as_array()
+        .expect("methods")
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect();
+    for expected in [
+        "system.df",
+        "system.doctor",
+        "system.report",
+        "system.logs",
+        "system.stats.subscribe",
+        "system.stats.unsubscribe",
+        "system.disk",
+        "system.emulation",
+        "system.engineStart",
+        "builds.prune",
+    ] {
+        assert!(
+            methods.contains(&expected.to_string()),
+            "método ausente: {expected}"
+        );
+    }
+
+    // system.df existe: sem Podman devolve ENGINE_UNAVAILABLE, nunca METHOD_NOT_FOUND.
+    let df = client
+        .call("system.df", json!({"detailed": true}))
+        .await
+        .expect_err("engine indisponível");
+    assert_eq!(df.error_code(), "PODSTACK_ENGINE_UNAVAILABLE");
+
+    let doctor = client
+        .call("system.doctor", json!({"deep": true}))
+        .await
+        .expect("doctor");
+    assert!(doctor["checks"].is_array());
+
+    let report = client
+        .call("system.report", json!({}))
+        .await
+        .expect("report");
+    let report_path = report["path"].as_str().expect("path");
+    let metadata = std::fs::metadata(report_path).expect("report file");
+    assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+    assert_eq!(report["bytes"].as_u64().unwrap(), metadata.len());
+
+    let logs = client
+        .call("system.logs", json!({"tail": 10}))
+        .await
+        .expect("logs");
+    assert!(logs["lines"].is_array());
+
+    let stats = client
+        .call("system.stats.subscribe", json!({"intervalSeconds": 2}))
+        .await
+        .expect("stats");
+    assert_eq!(stats["samplesCount"], json!(1));
+    let unsub = client
+        .call(
+            "system.stats.unsubscribe",
+            json!({"subscriptionId": stats["subscriptionId"]}),
+        )
+        .await
+        .expect("stats unsubscribe");
+    assert_eq!(unsub["cancelled"], json!(false));
+
+    let disk = client.call("system.disk", json!({})).await.expect("disk");
+    assert!(disk["filesystems"].is_array());
+    let emu = client
+        .call("system.emulation", json!({}))
+        .await
+        .expect("emulation");
+    assert!(emu["handlers"].is_array());
+    let pruned = client
+        .call("builds.prune", json!({}))
+        .await
+        .expect("builds.prune");
+    assert_eq!(pruned["removed"], json!(0));
+
+    running.stop().await;
+}
+
+struct CountingService {
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+impl podstack_protocol::RpcService for CountingService {
+    fn handle<'a>(
+        &'a self,
+        method: &'a str,
+        params: Value,
+        _ctx: &'a podstack_protocol::CallContext,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Option<Result<Value, podstack_protocol::RpcError>>>
+                + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            if method != "containers.list" {
+                return None;
+            }
+            let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            Some(Ok(json!({
+                "items": [{"id": format!("c-{n}")}],
+                "total": 1,
+                "params": params,
+            })))
+        })
+    }
+
+    fn methods(&self) -> &'static [&'static str] {
+        &["containers.list"]
+    }
+}
+
+#[tokio::test]
+async fn idempotency_key_returns_cached_mutation_result() {
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::Arc;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let runtime_dir = dir.path().join("runtime");
+    let control = runtime_dir.join("control.sock");
+    std::fs::create_dir_all(&runtime_dir).expect("mkdir");
+    let mut paths = Paths::from_env();
+    paths.runtime_dir = runtime_dir.clone();
+    paths.control_socket = control.clone();
+    paths.data_dir = dir.path().join("data");
+    paths.config_file = dir.path().join("config.json");
+    paths.state_dir = dir.path().join("state");
+    paths.audit_dir = paths.state_dir.join("agent");
+    paths.token_dir = paths.data_dir.join("agent").join("tokens");
+    let config = DaemonConfig {
+        control_socket: control.clone(),
+        agent_socket: None,
+        engine_socket: dir
+            .path()
+            .join("podman.sock")
+            .to_string_lossy()
+            .into_owned(),
+        engine_mode: "rootless".to_string(),
+        machines_data_dir: Some(dir.path().join("machines")),
+    };
+    let stub = Arc::new(CountingService {
+        calls: AtomicUsize::new(0),
+    });
+    let mut services = podstack_daemon::ServiceSet::new();
+    services.register(stub.clone());
+    let daemon =
+        Daemon::with_services(config, services).with_agent_runtime(AgentRuntime::for_paths(paths));
+    let (tx, rx) = oneshot::channel::<()>();
+    let handle = tokio::spawn(async move {
+        daemon
+            .run_until(async move {
+                let _ = rx.await;
+            })
+            .await
+    });
+    assert!(wait_for_socket(&control, Duration::from_secs(3)).await);
+    let mut client = RpcClient::connect(&control).await.expect("connect");
+
+    let first = client
+        .call("containers.list", json!({"idempotencyKey": "k1"}))
+        .await
+        .expect("first");
+    assert_eq!(first["items"][0]["id"], json!("c-1"));
+    let retry = client
+        .call("containers.list", json!({"idempotencyKey": "k1"}))
+        .await
+        .expect("retry");
+    assert_eq!(retry, first);
+    assert_eq!(stub.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    let other = client
+        .call("containers.list", json!({"idempotencyKey": "k2"}))
+        .await
+        .expect("other key");
+    assert_eq!(other["items"][0]["id"], json!("c-2"));
+    assert_eq!(stub.calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+
     let _ = tx.send(());
     let _ = handle.await;
 }

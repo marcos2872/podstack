@@ -54,6 +54,24 @@ substituível: toda a autoridade vive no daemon.
   valida o subset JSON Schema usado (tipos, enums, `const`, faixas, tamanhos,
   patterns, `required`, `additionalProperties`, `anyOf`, arrays/objetos aninhados).
 
+## 2.1 Limites e conexões (daemon/MCP)
+
+- `agent.rateLimitPerMinute`: aplicado no `agent.sock` por cliente autenticado (janela
+deslizante de 60 s); excedente retorna `PODSTACK_PERMISSION_DENIED` com
+`data.code:"PODSTACK_RATE_LIMITED"`, `retryable:true` e `retryAfterMs`, auditado como
+`denied-rate-limit`.
+- `agent.callTimeoutSeconds`: aplicado ao dispatch de cada chamada de agente; estouro retorna
+`PODSTACK_TIMEOUT` (`retryable:true`). `agent.approval.timeoutSeconds` continua regendo a espera
+de aprovação.
+- `agent.output.maxBytes`: aplicado no MCP; respostas acima do teto viram
+`data:{truncated:true,maxBytes,originalBytes,preview,previewBytes}` (preview redigido e UTF-8
+seguro), mantendo o restante do envelope.
+- `agent.connections.list/revoke/revokeAll`: no `control.sock`, derivados dos tokens reais e da
+auditoria; `revoke` remove `<client>.token` e nega aprovações/sessões do cliente; `revokeAll`
+remove todos os tokens e aprovações pendentes. Negados no `agent.sock`.
+- `--idempotency-key`: o daemon guarda em memória (TTL 10 min, até 256 chaves) o resultado de
+mutações bem-sucedidas por `método:chave` e devolve o mesmo resultado em retries.
+
 ## 3. Servidor MCP stdio (`crates/podstack-mcp`)
 
 - Transporte: JSON-RPC 2.0 NDJSON (uma linha por mensagem) em stdin/stdout;

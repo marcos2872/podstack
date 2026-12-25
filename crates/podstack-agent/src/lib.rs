@@ -914,12 +914,17 @@ pub fn uninstall(client: &str, project: bool) -> Result<()> {
 
     let config_changed = write_config_entry(spec, project, &token_file, false)?;
     let skill_removed = remove_skill(&skill_dir)?;
-    // O token é compartilhado no diretório de dados do usuário. Ao remover uma
-    // instalação de projeto, preserve-o se houver instalação de usuário ativa.
+    // O token é compartilhado no diretório de dados do usuário: preserve-o
+    // enquanto houver instalação ativa no outro escopo (user ↔ project).
     let manifest_before = load_manifest(&paths);
-    let user_install_exists = manifest_for(&manifest_before, client, "user").is_some()
-        || config_contains_entry(spec, false, &token_file);
-    let remove_token = !project || !user_install_exists;
+    let other_scope_install_exists = if project {
+        manifest_for(&manifest_before, client, "user").is_some()
+            || config_contains_entry(spec, false, &token_file)
+    } else {
+        manifest_for(&manifest_before, client, "project").is_some()
+            || config_contains_entry(spec, true, &token_file)
+    };
+    let remove_token = !other_scope_install_exists;
     let token_removed = if token_file.exists() && remove_token {
         fs::remove_file(&token_file)?;
         true
@@ -1200,7 +1205,7 @@ pub fn doctor_report() -> Value {
     }
     json!({
         "version": env!("CARGO_PKG_VERSION"),
-        "ok": checks.iter().all(|c| c["severity"] != "error" || c["ok"].as_bool().unwrap_or(true)),
+        "ok": checks.iter().all(|c| c["ok"].as_bool().unwrap_or(false)),
         "checks": checks,
     })
 }

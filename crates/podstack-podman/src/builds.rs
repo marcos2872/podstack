@@ -5,9 +5,8 @@
 
 use crate::archive::build_context_tar;
 use crate::util::{
-    coded_error, enc, invalid_params, invalid_params_detail, labels_from_params, not_found,
-    param_i64, param_str, require_id, require_str, string_list_from_value, timestamp_from_value,
-    value_to_string, HandlerResult,
+    coded_error, invalid_params, invalid_params_detail, labels_from_params, not_found, param_i64,
+    param_str, require_id, require_str, value_to_string, HandlerResult,
 };
 use crate::Inner;
 use podstack_core::Paths;
@@ -703,10 +702,121 @@ pub async fn unsubscribe(inner: &Arc<Inner>, params: &Value) -> HandlerResult<Va
     }))
 }
 
-#[allow(dead_code)]
-fn _unused_helpers(value: &Value) -> String {
-    let _ = enc("");
-    let _ = timestamp_from_value(None);
-    let _ = string_list_from_value(Some(value));
-    String::new()
+/// `builds.prune`: remove registros/logs de builds já finalizados.
+pub async fn prune(inner: &Arc<Inner>, params: &Value) -> HandlerResult<Value> {
+    let dry_run =
+        crate::util::param_bool(params, &["dryRun", "dry_run", "preview"]).unwrap_or(false);
+    let active: std::collections::HashSet<String> = {
+        let guard = match inner.active_builds.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.keys().cloned().collect()
+    };
+    if dry_run {
+        let store = match inner.builds.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let (records, _) = store.list(500, 0);
+        let removable = records
+            .iter()
+            .filter(|record| !active.contains(&record.id) && record.status != "running")
+            .count();
+        return Ok(json!({
+            "dryRun": true,
+            "reclaimedBytes": 0,
+            "removed": removable,
+            "builds": removable,
+        }));
+    }
+    let removed: Vec<BuildRecord> = {
+        let mut store = match inner.builds.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let removable: Vec<String> = store
+            .list(500, 0)
+            .0
+            .into_iter()
+            .filter(|record| !active.contains(&record.id) && record.status != "running")
+            .map(|record| record.id)
+            .collect();
+        removable
+            .into_iter()
+            .filter_map(|id| store.remove(&id))
+            .collect()
+    };
+    for record in &removed {
+        if !record.log_path.is_empty() {
+            let _ = tokio::fs::remove_file(&record.log_path).await;
+        }
+    }
+    Ok(json!({
+        "dryRun": false,
+        "reclaimedBytes": 0,
+        "removed": removed.len(),
+        "builds": removed.len(),
+    }))
+}
+
+#[cfg(test)]
+mod prune_tests {
+    use super::*;
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+
+    fn record(id: &str, status: &str, log_path: &str) -> BuildRecord {
+        BuildRecord {
+            id: id.to_string(),
+            image_ref: "local/app:dev".into(),
+            status: status.to_string(),
+            started_at: String::new(),
+            finished_at: String::new(),
+            duration_ms: 0,
+            trigger: "test".into(),
+            context_path: String::new(),
+            dockerfile: String::new(),
+            log_path: log_path.to_string(),
+            error: String::new(),
+            platforms: Vec::new(),
+            steps: Vec::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn prune_removes_finished_builds_and_keeps_active() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let log = dir.path().join("done.log");
+        std::fs::write(&log, b"log").unwrap();
+        let mut store = BuildStore::default();
+        store.insert(record("done", "succeeded", &log.to_string_lossy()));
+        store.insert(record("running", "running", ""));
+        let inner = Arc::new(Inner {
+            client: crate::client::LibpodClient::new(""),
+            builds: Mutex::new(store),
+            active_builds: Mutex::new(HashMap::from([(
+                "running".to_string(),
+                Arc::new(BuildControl::new()),
+            )])),
+            compose_provider: Mutex::new(None),
+            compose_locks: Mutex::new(HashMap::new()),
+            next_id: std::sync::atomic::AtomicU64::new(0),
+        });
+
+        let dry = prune(&inner, &json!({"dryRun": true})).await.unwrap();
+        assert_eq!(dry["dryRun"], true);
+        assert_eq!(dry["removed"], 1);
+        {
+            let guard = inner.builds.lock().unwrap();
+            assert!(guard.get("done").is_some(), "dry-run não remove");
+        }
+
+        let pruned = prune(&inner, &json!({})).await.unwrap();
+        assert_eq!(pruned["removed"], 1);
+        assert!(!log.exists(), "log do build removido deve ser apagado");
+        let guard = inner.builds.lock().unwrap();
+        assert!(guard.get("done").is_none());
+        assert!(guard.get("running").is_some());
+    }
 }

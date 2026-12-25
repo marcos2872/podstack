@@ -38,6 +38,8 @@ pub async fn subscribe(inner: &Arc<Inner>, params: &Value) -> HandlerResult<Valu
         &[
             "followSeconds",
             "follow_seconds",
+            "forSeconds",
+            "for_seconds",
             "durationSeconds",
             "duration_seconds",
         ],

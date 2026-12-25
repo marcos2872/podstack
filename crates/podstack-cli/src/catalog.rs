@@ -1435,7 +1435,7 @@ fn commands() -> Vec<Value> {
         &["machines stats"],
         "Métricas de CPU/memória/rede/disco da máquina",
         "R",
-        &["machines.stats", "machines.stats.subscribe"],
+        &["machines.stats"],
         &["id"],
         &["--once|-|bool|Uma amostra", "--interval|-|value|Intervalo"],
         true,

@@ -776,7 +776,7 @@ async fn container_create_lifecycle_logs_stats_exec_files_and_misc() {
     assert_eq!(call.method, "containers.logs.subscribe");
     assert_eq!(call.params["tail"], json!(10));
     assert_eq!(call.params["follow"], json!(true));
-    assert_eq!(call.params["forSeconds"], json!(10));
+    assert_eq!(call.params["followSeconds"], json!(10));
 
     let (code, io) = run_sock(
         &server,
@@ -1192,7 +1192,9 @@ async fn compose_build_and_machine_calls() {
                 {"id": "p1", "hostPort": 8080, "guestPort": 80, "protocol": "tcp"}
             ]
         })),
-        "machines.console.read" => Ok(json!({"id": "dev", "data": "boot ok\n"})),
+        "machines.console.read" | "machines.console" => {
+            Ok(json!({"id": "dev", "data": "boot ok\n"}))
+        }
         "machines.stats" => Ok(json!({
             "ts": 1794180316689u64, "cpuPercent": 12.5, "memUsed": 1024,
             "memTotal": 2048, "memPercent": 50.0, "netRx": 0, "netTx": 0,
@@ -1512,6 +1514,10 @@ async fn compose_build_and_machine_calls() {
     let (code, io) = run_sock(&server, &["machine", "console", "dev", "--no-follow"], &[]).await;
     assert_eq!(code, 0);
     assert_eq!(io.stdout, "boot ok\n");
+    let (code, io) = run_sock(&server, &["machine", "console", "dev"], &[]).await;
+    assert_eq!(code, 0);
+    assert_eq!(server.last().method, "machines.console");
+    assert_eq!(io.stdout, "boot ok\n");
 
     // stats --once usa machines.stats.
     let (code, io) = run_sock(
@@ -1530,8 +1536,8 @@ async fn compose_build_and_machine_calls() {
     )
     .await;
     assert_eq!(code, 0);
-    assert_eq!(server.last().method, "machines.stats.subscribe");
-    assert_eq!(server.last().params["intervalSeconds"], json!(2));
+    assert_eq!(server.last().method, "machines.stats");
+    assert_eq!(server.last().params["id"], json!("dev"));
 
     // files
     let (code, _) = run_sock(
@@ -1974,7 +1980,7 @@ async fn system_config_event_job_audit_kube_setup_update() {
         call.params["types"],
         json!(["container.start", "container.stop"])
     );
-    assert_eq!(call.params["forSeconds"], json!(10));
+    assert_eq!(call.params["followSeconds"], json!(10));
     let (code, io) = run_sock(&server, &["events", "subscribe", "--output", "jsonl"], &[]).await;
     assert_eq!(code, 0);
     let lines = io.stdout_jsonl();

@@ -122,7 +122,7 @@ sucesso; em modo humano o exit remoto (0–255) é devolvido.
   `containers.stats.subscribe`, `compose.logs.subscribe`, `machines.logs`,
   `machines.console(.read)`, `machines.stats(.subscribe)`,
   `events.subscribe`, `system.logs`, `k8s.logs.subscribe`. `--follow` sem
-  `--for` usa janela de 10 s (`forSeconds`).
+  `--for` usa janela de 10 s (`followSeconds`).
 - Jobs: mutações com `--wait` detectam `jobId`/`operationId`/`buildId` e
   consultam `operations.get` → `jobs.get` → `builds.get` (fallback em
   `METHOD_NOT_FOUND`) até estado terminal, com timeout (`--timeout`, default
@@ -170,11 +170,15 @@ Sem Podman/QEMU reais.
   notificações nem cancelamento por SIGINT (cancelamento do servidor via
   erro/estado `cancelled` → exit 9). `--for` limita a janela lógica.
 - `build logs` chama `builds.logs` e faz fallback para `builds.get` em
-  `METHOD_NOT_FOUND`; `k8s.portforward.list`/`builds.prune`/`updates.install`/
-  `system.logs`/`audit.*`/`operations.*`/`jobs.*`/`machines.exec` dependem do
+  `METHOD_NOT_FOUND`; `k8s.portforward.list`/`updates.install`/`jobs.*` dependem do
   daemon correspondente e retornam `PODSTACK_METHOD_NOT_FOUND` se ausentes.
+  `system.df`, `system.doctor`, `system.report`, `system.logs`, `system.stats`,
+  `system.disk`, `system.emulation`, `system.engineStart` e `builds.prune` têm
+  handlers no daemon (`system.logs` lê `<state>/logs`; `machine stats` usa
+  `machines.stats` one-shot).
 - `container exec`/`machine exec`/`ssh` são one-shot não-TTY; `machine ssh`
   abre `ssh` herdando IO somente quando stdin é TTY e não há comando; em
   `--json`/não-TTY devolve o handshake/dados redigidos.
 - `system report`, `setup.*` e `update install` são expostos por paridade, mas
   a política/aprovação/consentimento efetiva é responsabilidade do daemon.
+  `--for`/`--follow` enviam `followSeconds` (o engine aceita `forSeconds` como alias).

@@ -611,3 +611,31 @@ fn project_uninstall_preserves_shared_user_token() {
     );
     std::env::set_current_dir(env.saved_cwd.clone()).unwrap();
 }
+
+#[test]
+fn uninstall_preserves_shared_token_while_other_scope_exists() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let env = TestEnv::new();
+    let project_dir = env.dir.path().join("project");
+    fs::create_dir_all(&project_dir).expect("project dir");
+    std::env::set_current_dir(&project_dir).expect("cwd project");
+
+    agent::install("claude-code", false, false).expect("install user");
+    agent::install("claude-code", true, false).expect("install project");
+    let token_file = env.token_file("claude-code");
+    assert!(token_file.is_file());
+
+    // Remover a instalação de usuário não apaga o token compartilhado do projeto.
+    agent::uninstall("claude-code", false).expect("uninstall user");
+    assert!(
+        token_file.is_file(),
+        "token compartilhado deveria permanecer com a instalação de projeto"
+    );
+
+    // Remover o projeto (última instalação) apaga o token.
+    agent::uninstall("claude-code", true).expect("uninstall project");
+    assert!(
+        !token_file.exists(),
+        "token deveria ser removido ao remover o projeto"
+    );
+}

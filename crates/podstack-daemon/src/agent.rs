@@ -16,7 +16,7 @@ use podstack_core::settings::Settings;
 use podstack_protocol::{codes, RpcError};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -87,7 +87,10 @@ pub struct AgentRuntime {
     audit: Mutex<AuditLog>,
     operations: Mutex<OperationStore>,
     approvals: Mutex<ApprovalState>,
+    rate_limits: Mutex<HashMap<String, VecDeque<Instant>>>,
+    idempotency: Mutex<HashMap<String, (Instant, Value)>>,
     approval_timeout_override: Option<Duration>,
+    call_timeout_override: Option<Duration>,
 }
 
 impl std::fmt::Debug for AgentRuntime {
@@ -148,6 +151,39 @@ pub fn args_hash(args: &Value) -> String {
     let mut hasher = Sha256::new();
     hasher.update(canonical.as_bytes());
     format!("sha256:{}", hex_encode(&hasher.finalize()))
+}
+
+/// Lê o JSONL de auditoria tolerando linhas vazias/corrompidas.
+pub(crate) fn read_audit_entries(path: &std::path::Path) -> Vec<Value> {
+    let Ok(contents) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    contents
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .collect()
+}
+
+fn audit_client_id(entry: &Value) -> Option<&str> {
+    match entry.get("client") {
+        Some(Value::String(s)) => Some(s.as_str()),
+        Some(Value::Object(obj)) => obj.get("id").and_then(Value::as_str),
+        _ => None,
+    }
+}
+
+fn audit_client_name(entry: &Value) -> Option<&str> {
+    match entry.get("client") {
+        Some(Value::String(s)) => Some(s.as_str()),
+        Some(Value::Object(obj)) => obj.get("name").and_then(Value::as_str),
+        _ => None,
+    }
+}
+
+/// Casa o filtro de cliente com `client.id` ou `client.name` do registro.
+pub(crate) fn entry_matches_client(entry: &Value, filter: &str) -> bool {
+    audit_client_id(entry) == Some(filter) || audit_client_name(entry) == Some(filter)
 }
 
 /// Extrai alvo legível/canônico dos parâmetros de uma chamada.
@@ -228,7 +264,10 @@ impl AgentRuntime {
             audit: Mutex::new(audit),
             operations: Mutex::new(operations),
             approvals: Mutex::new(ApprovalState::default()),
+            rate_limits: Mutex::new(HashMap::new()),
+            idempotency: Mutex::new(HashMap::new()),
             approval_timeout_override: None,
+            call_timeout_override: None,
         };
         runtime.run_audit_cleanup();
         runtime
@@ -237,6 +276,12 @@ impl AgentRuntime {
     /// Sobrescreve o timeout de aprovação (testes/dev; default vem de settings).
     pub fn with_approval_timeout(mut self, timeout: Duration) -> Self {
         self.approval_timeout_override = Some(timeout);
+        self
+    }
+
+    /// Sobrescreve o timeout de chamada de agente (testes/dev; default vem de settings).
+    pub fn with_call_timeout(mut self, timeout: Duration) -> Self {
+        self.call_timeout_override = Some(timeout);
         self
     }
 
@@ -311,6 +356,86 @@ impl AgentRuntime {
             "approvalTimeoutSeconds": settings.u64_value("agent.approval.timeoutSeconds").unwrap_or(120),
             "auditRetentionDays": settings.u64_value("agent.audit.retentionDays").unwrap_or(30),
         })
+    }
+
+    /// Timeout de chamada de ferramenta efetivo (`agent.callTimeoutSeconds`).
+    pub fn call_timeout(&self) -> Duration {
+        if let Some(override_timeout) = self.call_timeout_override {
+            return override_timeout;
+        }
+        let seconds = self
+            .settings()
+            .u64_value("agent.callTimeoutSeconds")
+            .unwrap_or(30);
+        Duration::from_secs(seconds.max(1))
+    }
+
+    /// Resultado em cache para uma chave de idempotência (TTL curto, memória).
+    pub fn idempotency_get(&self, key: &str) -> Option<Value> {
+        let now = Instant::now();
+        let mut guard = match self.idempotency.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.retain(|_, (at, _)| now.duration_since(*at) < Duration::from_secs(600));
+        guard.get(key).map(|(_, value)| value.clone())
+    }
+
+    /// Guarda o resultado de uma mutação idempotente bem-sucedida.
+    pub fn idempotency_put(&self, key: &str, value: &Value) {
+        let mut guard = match self.idempotency.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if guard.len() >= 256 && !guard.contains_key(key) {
+            if let Some(oldest) = guard
+                .iter()
+                .min_by_key(|(_, (at, _))| *at)
+                .map(|(key, _)| key.clone())
+            {
+                guard.remove(&oldest);
+            }
+        }
+        guard.insert(key.to_string(), (Instant::now(), value.clone()));
+    }
+
+    /// Aplica o rate limit por cliente (`agent.rateLimitPerMinute`).
+    pub fn check_rate_limit(&self, client_id: &str, limit_per_minute: u64) -> Result<(), RpcError> {
+        let limit = limit_per_minute.max(1) as usize;
+        let window = Duration::from_secs(60);
+        let now = Instant::now();
+        let mut guard = match self.rate_limits.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let entries = guard.entry(client_id.to_string()).or_default();
+        while let Some(front) = entries.front() {
+            if now.duration_since(*front) >= window {
+                entries.pop_front();
+            } else {
+                break;
+            }
+        }
+        if entries.len() >= limit {
+            let retry_after_ms = entries
+                .front()
+                .map(|at| window.saturating_sub(now.duration_since(*at)).as_millis() as u64)
+                .unwrap_or(0);
+            return Err(RpcError::with_data(
+                codes::PODSTACK_PERMISSION_DENIED,
+                format!(
+                    "Limite de {limit_per_minute} chamadas por minuto excedido para o cliente '{client_id}'."
+                ),
+                json!({
+                    "code": "PODSTACK_RATE_LIMITED",
+                    "retryable": true,
+                    "retryAfterMs": retry_after_ms,
+                    "remediation": "Aguarde a janela de 1 minuto ou ajuste agent.rateLimitPerMinute nas configurações.",
+                }),
+            ));
+        }
+        entries.push_back(now);
+        Ok(())
     }
 
     /// Timeout de aprovação efetivo.
@@ -656,6 +781,175 @@ impl AgentRuntime {
         json!({"items": items, "total": total})
     }
 
+    fn revoke_approvals(&self, client_id: Option<&str>) -> usize {
+        let mut state = match self.approvals.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        match client_id {
+            Some(id) => state.sessions.retain(|session| session.client_id != id),
+            None => state.sessions.clear(),
+        }
+        let mut denied = 0usize;
+        state.pending.retain(|_, pending| {
+            let target = client_id.map(|id| pending.client_id == id).unwrap_or(true);
+            if target {
+                if let Some(tx) = pending.decision_tx.take() {
+                    let _ = tx.send(ApprovalDecision::Deny);
+                }
+                denied += 1;
+                false
+            } else {
+                true
+            }
+        });
+        denied
+    }
+
+    /// Conexões de agente derivadas dos tokens reais e da auditoria.
+    pub fn connections_json(&self) -> Value {
+        let settings = self.settings();
+        let scope = match settings.policy_mode() {
+            podstack_core::policy::PolicyMode::ReadOnly => "read-only",
+            podstack_core::policy::PolicyMode::Ask => "ask",
+            podstack_core::policy::PolicyMode::Trusted => "trusted",
+        };
+        let entries = read_audit_entries(&self.audit_path());
+        let items: Vec<Value> = self
+            .token_files()
+            .into_iter()
+            .map(|(client, path)| {
+                let token = fs::read_to_string(&path).unwrap_or_default();
+                let token = token.trim();
+                let session = if token.is_empty() {
+                    client.clone()
+                } else {
+                    let digest = Sha256::digest(token.as_bytes());
+                    hex_encode(&digest).chars().take(8).collect()
+                };
+                let matching: Vec<&Value> = entries
+                    .iter()
+                    .filter(|entry| audit_client_id(entry) == Some(client.as_str()))
+                    .collect();
+                let name = matching
+                    .iter()
+                    .rev()
+                    .find_map(|entry| audit_client_name(entry))
+                    .filter(|name| !name.trim().is_empty())
+                    .unwrap_or(client.as_str())
+                    .to_string();
+                let last = matching.last();
+                let calls_allowed = matching
+                    .iter()
+                    .filter(|entry| {
+                        let decision = entry.get("decision").and_then(Value::as_str).unwrap_or("");
+                        decision.starts_with("auto-allow") || decision.starts_with("approved")
+                    })
+                    .count();
+                let calls_denied = matching
+                    .iter()
+                    .filter(|entry| {
+                        let decision = entry.get("decision").and_then(Value::as_str).unwrap_or("");
+                        decision.starts_with("denied") || decision == "timeout"
+                    })
+                    .count();
+                let pid = last
+                    .and_then(|entry| entry.get("client"))
+                    .and_then(|client| client.get("pid"))
+                    .and_then(Value::as_u64);
+                let since = fs::metadata(&path)
+                    .ok()
+                    .and_then(|meta| meta.modified().ok())
+                    .map(|time| {
+                        chrono::DateTime::<Utc>::from(time)
+                            .to_rfc3339_opts(SecondsFormat::Millis, true)
+                    });
+                json!({
+                    "id": client,
+                    "session": session,
+                    "client": name,
+                    "scope": scope,
+                    "since": since,
+                    "lastAction": last.and_then(|entry| entry.get("tool")).cloned(),
+                    "lastActivityAt": last.and_then(|entry| entry.get("ts")).cloned(),
+                    "callsAllowed": calls_allowed,
+                    "callsDenied": calls_denied,
+                    "pid": pid,
+                    "tokenPresent": !token.is_empty(),
+                })
+            })
+            .collect();
+        let total = items.len();
+        json!({"items": items, "total": total})
+    }
+
+    /// Revoga o token de um cliente e suas aprovações/sessões (real).
+    pub fn revoke_connection(&self, id: &str) -> Result<Value, RpcError> {
+        let id = id.trim();
+        if id.is_empty()
+            || id.starts_with('.')
+            || !id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        {
+            return Err(RpcError::invalid_params(
+                "Identificador de conexão inválido.",
+            ));
+        }
+        let path = self.paths.token_dir.join(format!("{id}.token"));
+        let mut removed = false;
+        match fs::symlink_metadata(&path) {
+            Ok(_) => {
+                fs::remove_file(&path).map_err(|err| {
+                    RpcError::with_data(
+                        codes::JSONRPC_INTERNAL_ERROR,
+                        "Falha ao revogar o token do cliente.",
+                        json!({"detail": err.to_string()}),
+                    )
+                })?;
+                removed = true;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(RpcError::with_data(
+                    codes::JSONRPC_INTERNAL_ERROR,
+                    "Falha ao inspecionar o token do cliente.",
+                    json!({"detail": err.to_string()}),
+                ));
+            }
+        }
+        let approvals_denied = self.revoke_approvals(Some(id));
+        Ok(json!({
+            "id": id,
+            "revoked": removed,
+            "approvalsDenied": approvals_denied,
+        }))
+    }
+
+    /// Revoga todos os tokens de clientes e aprovações pendentes (real).
+    pub fn revoke_all_connections(&self) -> Result<Value, RpcError> {
+        let mut clients = Vec::new();
+        for (client, path) in self.token_files() {
+            match fs::remove_file(&path) {
+                Ok(()) => clients.push(client),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => {
+                    return Err(RpcError::with_data(
+                        codes::JSONRPC_INTERNAL_ERROR,
+                        "Falha ao revogar os tokens dos clientes.",
+                        json!({"detail": err.to_string()}),
+                    ));
+                }
+            }
+        }
+        let approvals_denied = self.revoke_approvals(None);
+        Ok(json!({
+            "revoked": clients.len(),
+            "clients": clients,
+            "approvalsDenied": approvals_denied,
+        }))
+    }
+
     pub fn status_json(&self) -> Value {
         let pending = self.pending_approvals();
         let operations = self.ops_list(None, None);
@@ -706,6 +1000,9 @@ pub fn is_agent_admin_method(method: &str) -> bool {
         method,
         "agent.approvals.list"
             | "agent.approvals.decide"
+            | "agent.connections.list"
+            | "agent.connections.revoke"
+            | "agent.connections.revokeAll"
             | "audit.query"
             | "audit.export"
             | "audit.verify"

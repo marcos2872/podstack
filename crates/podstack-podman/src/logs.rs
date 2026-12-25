@@ -255,7 +255,12 @@ pub async fn logs_subscribe(inner: &Arc<Inner>, params: &Value) -> HandlerResult
     let follow_param = param_bool(params, &["follow"]);
     let follow_seconds_raw = param_f64(
         params,
-        &["followSeconds", "follow_seconds", "durationSeconds"],
+        &[
+            "followSeconds",
+            "follow_seconds",
+            "forSeconds",
+            "durationSeconds",
+        ],
     );
     let window = follow_seconds_raw
         .unwrap_or(1.0)
@@ -358,7 +363,12 @@ pub async fn stats_subscribe(inner: &Arc<Inner>, params: &Value) -> HandlerResul
         .clamp(1, 60);
     let follow_seconds = param_f64(
         params,
-        &["followSeconds", "follow_seconds", "durationSeconds"],
+        &[
+            "followSeconds",
+            "follow_seconds",
+            "forSeconds",
+            "durationSeconds",
+        ],
     );
     let samples_param = param_i64(params, &["samples", "count", "maxSamples", "max_samples"]);
     let samples = match samples_param {

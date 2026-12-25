@@ -50,6 +50,8 @@ async fn main() -> ExitCode {
     // `agent.mcp.enabled` (default false) controla a abertura do agent.sock.
     let settings =
         Settings::load(&paths.config_file).unwrap_or_else(|_| Settings::defaults_for(&paths));
+    // `engine.socket`/`engine.mode` migrados do config.json valem no startup.
+    config.apply_settings(&settings);
     let agent_enabled = settings.bool_value("agent.mcp.enabled").unwrap_or(false);
     config.agent_socket = agent_enabled.then(|| paths.agent_socket.clone());
     if args.no_agent {

@@ -93,9 +93,12 @@ impl App<'_> {
                 let follow = parsed.has("follow");
                 params.insert("follow".into(), json!(follow));
                 if let Some(duration) = self.globals.for_duration {
-                    params.insert("forSeconds".into(), json!(duration_ceil_seconds(duration)));
+                    params.insert(
+                        "followSeconds".into(),
+                        json!(duration_ceil_seconds(duration)),
+                    );
                 } else if follow {
-                    params.insert("forSeconds".into(), json!(10));
+                    params.insert("followSeconds".into(), json!(10));
                 }
                 let data = self
                     .call("system.logs", Value::Object(params), false)
@@ -435,7 +438,10 @@ impl App<'_> {
             .globals
             .for_duration
             .unwrap_or_else(|| std::time::Duration::from_secs(10));
-        params.insert("forSeconds".into(), json!(duration_ceil_seconds(duration)));
+        params.insert(
+            "followSeconds".into(),
+            json!(duration_ceil_seconds(duration)),
+        );
         let data = self
             .call("events.subscribe", Value::Object(params), false)
             .await?;
@@ -755,9 +761,12 @@ impl App<'_> {
                 let follow = parsed.has("follow");
                 params.insert("follow".into(), json!(follow));
                 if let Some(duration) = self.globals.for_duration {
-                    params.insert("forSeconds".into(), json!(duration_ceil_seconds(duration)));
+                    params.insert(
+                        "followSeconds".into(),
+                        json!(duration_ceil_seconds(duration)),
+                    );
                 } else if follow {
-                    params.insert("forSeconds".into(), json!(10));
+                    params.insert("followSeconds".into(), json!(10));
                 }
                 let data = self
                     .call("k8s.logs.subscribe", Value::Object(params), false)

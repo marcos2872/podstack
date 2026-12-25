@@ -11,6 +11,8 @@ use crate::catalog;
 use crate::exec::{self, ExecContext, ExecMode};
 use anyhow::Context;
 use podstack_core::redact::{redact_json, redact_str};
+use podstack_core::settings::Settings;
+use podstack_core::Paths;
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -225,6 +227,57 @@ fn apply_stream_limits(cap_id: &str, args: &Value, mut envelope: Value) -> Value
     envelope
 }
 
+fn truncate_utf8(text: &str, max_bytes: usize) -> &str {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+/// Corta respostas acima de `agent.output.maxBytes` com marcador estruturado.
+fn truncate_output_envelope(mut envelope: Value, max_bytes: usize) -> Value {
+    let max_bytes = max_bytes.max(256);
+    let Ok(serialized) = serde_json::to_vec(&envelope) else {
+        return envelope;
+    };
+    if serialized.len() <= max_bytes {
+        return envelope;
+    }
+    let original_bytes = serialized.len();
+    let data_value = envelope.get("data").cloned().unwrap_or(Value::Null);
+    let data_text = redact_str(&serde_json::to_string(&data_value).unwrap_or_default());
+    let marker = json!({
+        "truncated": true,
+        "maxBytes": max_bytes,
+        "originalBytes": original_bytes,
+        "preview": "",
+    });
+    if let Some(obj) = envelope.as_object_mut() {
+        obj.insert("data".into(), marker);
+    }
+    let base_len = serde_json::to_vec(&envelope).map(|v| v.len()).unwrap_or(0);
+    let mut budget = max_bytes.saturating_sub(base_len).saturating_sub(64);
+    for _ in 0..8 {
+        let preview = truncate_utf8(&data_text, budget).to_string();
+        let mut candidate = envelope.clone();
+        if let Some(data) = candidate.get_mut("data").and_then(Value::as_object_mut) {
+            data.insert("preview".into(), json!(preview.clone()));
+            data.insert("previewBytes".into(), json!(preview.len()));
+        }
+        let len = serde_json::to_vec(&candidate).map(|v| v.len()).unwrap_or(0);
+        envelope = candidate;
+        if len <= max_bytes || budget == 0 {
+            break;
+        }
+        budget = budget.saturating_sub(len.saturating_sub(max_bytes).max(16) + 16);
+    }
+    envelope
+}
+
 fn normalize_args(args: Option<&Value>) -> Value {
     match args {
         None | Some(Value::Null) => Value::Object(Map::new()),
@@ -238,6 +291,7 @@ pub struct McpServer {
     exec_mode: Option<String>,
     token_file: Option<PathBuf>,
     socket: Option<PathBuf>,
+    output_max_bytes: Option<usize>,
 }
 
 impl McpServer {
@@ -251,7 +305,26 @@ impl McpServer {
             exec_mode: exec_mode.map(str::to_owned),
             token_file,
             socket,
+            output_max_bytes: None,
         }
+    }
+
+    /// Sobrescreve `agent.output.maxBytes` (testes/dev).
+    pub fn with_output_max_bytes(mut self, max_bytes: usize) -> Self {
+        self.output_max_bytes = Some(max_bytes);
+        self
+    }
+
+    fn output_max_bytes(&self) -> usize {
+        if let Some(max_bytes) = self.output_max_bytes {
+            return max_bytes;
+        }
+        let paths = Paths::from_env();
+        Settings::load(&paths.config_file)
+            .ok()
+            .and_then(|settings| settings.u64_value("agent.output.maxBytes"))
+            .map(|value| value as usize)
+            .unwrap_or(65536)
     }
 
     fn mode(&self) -> ExecMode {
@@ -451,6 +524,10 @@ impl McpServer {
                                         if cap.long_operation {
                                             envelope = self.ensure_long_operation(envelope);
                                         }
+                                        envelope = truncate_output_envelope(
+                                            envelope,
+                                            self.output_max_bytes(),
+                                        );
                                         tool_success_result(envelope, catalog::untrusted_fields(cap.id))
                                     } else if let Some(envelope) = envelope_value {
                                         let err = error_from_envelope(&envelope, outcome.exit_code);
@@ -559,4 +636,40 @@ pub async fn run_stdio(client: &str, exec_mode: Option<&str>) -> anyhow::Result<
 /// Compatibilidade: lista de tools expostas (ordem determinística).
 pub fn tool_count() -> usize {
     catalog::manifest_json()["toolCount"].as_u64().unwrap_or(0) as usize
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn output_limit_keeps_small_envelopes_and_truncates_large_ones() {
+        let small = json!({"api": 1, "ok": true, "data": {"items": []}});
+        assert_eq!(truncate_output_envelope(small.clone(), 1024), small);
+
+        let big = "x".repeat(5000);
+        let envelope = json!({"api": 1, "ok": true, "data": {"blob": big}});
+        let out = truncate_output_envelope(envelope, 512);
+        assert_eq!(out["api"], json!(1));
+        assert_eq!(out["ok"], json!(true));
+        assert_eq!(out["data"]["truncated"], json!(true));
+        assert_eq!(out["data"]["maxBytes"], json!(512));
+        assert!(out["data"]["originalBytes"].as_u64().unwrap() > 5000);
+        assert!(out["data"]["preview"].is_string());
+        let serialized = serde_json::to_vec(&out).unwrap();
+        assert!(
+            serialized.len() <= 512,
+            "envelope truncado excedeu o limite: {}",
+            serialized.len()
+        );
+    }
+
+    #[test]
+    fn output_limit_preserves_utf8_boundaries() {
+        let envelope = json!({"api": 1, "ok": true, "data": {"text": "ção".repeat(1000)}});
+        let out = truncate_output_envelope(envelope, 400);
+        let preview = out["data"]["preview"].as_str().expect("preview");
+        assert!(std::str::from_utf8(preview.as_bytes()).is_ok());
+        assert!(serde_json::to_vec(&out).unwrap().len() <= 400);
+    }
 }

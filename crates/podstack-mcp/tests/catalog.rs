@@ -780,3 +780,19 @@ fn build_argv_errors_on_missing_required_and_prune_confirm() {
         vec!["podstack", "volume", "prune", "--json"]
     );
 }
+
+#[test]
+fn unknown_schema_pattern_is_rejected_conservatively() {
+    // `containers.rs`/`containers.rename` usam padrão reconhecido; um nome com
+    // caracteres fora do padrão precisa falhar.
+    assert!(catalog::validate_arguments(
+        "podstack_containers_rename",
+        &json!({"id": "web", "name": "nome inválido!"})
+    )
+    .is_err());
+    assert!(catalog::validate_arguments(
+        "podstack_containers_rename",
+        &json!({"id": "web", "name": "nome-valido_1"})
+    )
+    .is_ok());
+}

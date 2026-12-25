@@ -3,7 +3,7 @@
 //! Ficam disponíveis no `control.sock` (humano/GUI/CLI); o `agent.sock` nega
 //! `agent.approvals.*` e `audit.*`.
 
-use crate::agent::AgentRuntime;
+use crate::agent::{entry_matches_client, read_audit_entries, AgentRuntime};
 use podstack_core::audit::AuditLog;
 use podstack_core::path_guard::canonical_write_target;
 use podstack_core::policy::ApprovalDecision;
@@ -37,6 +37,9 @@ pub const ADMIN_METHODS: &[&str] = &[
     "agent.policy.get",
     "agent.approvals.list",
     "agent.approvals.decide",
+    "agent.connections.list",
+    "agent.connections.revoke",
+    "agent.connections.revokeAll",
     "audit.query",
     "audit.export",
     "audit.verify",
@@ -74,17 +77,6 @@ fn parse_decision(raw: &str) -> Result<ApprovalDecision, RpcError> {
             "decisão inválida '{other}' (use allow-once, allow-session ou deny)"
         ))),
     }
-}
-
-fn read_audit_entries(path: &Path) -> Vec<Value> {
-    let Ok(contents) = std::fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    contents
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .collect()
 }
 
 fn entry_client(entry: &Value) -> Option<&str> {
@@ -164,7 +156,7 @@ fn export_entries(entries: &[Value], format: &str) -> Result<(String, &'static s
     }
 }
 
-fn write_export_0600(path: &Path, contents: &str) -> Result<(), RpcError> {
+pub(crate) fn write_export_0600(path: &Path, contents: &str) -> Result<(), RpcError> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() && !parent.exists() {
             std::fs::create_dir_all(parent).map_err(|err| {
@@ -263,12 +255,27 @@ impl RpcService for AgentAdminService {
                         "request": request,
                     }))
                 })(),
+                "agent.connections.list" => Ok(runtime.connections_json()),
+                "agent.connections.revoke" => (|| {
+                    let id = params
+                        .get("id")
+                        .or_else(|| params.get("client"))
+                        .or_else(|| params.get("session"))
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| RpcError::invalid_params("id da conexão ausente"))?;
+                    runtime.revoke_connection(id)
+                })(),
+                "agent.connections.revokeAll" => runtime.revoke_all_connections(),
                 "audit.query" => {
                     let entries = read_audit_entries(&runtime.audit_path());
-                    let client_filter = params.get("client").and_then(Value::as_str);
+                    let client_filter = params
+                        .get("client")
+                        .or_else(|| params.get("actor"))
+                        .and_then(Value::as_str);
                     let tool_filter = params.get("tool").and_then(Value::as_str);
                     let capability_filter = params.get("capability").and_then(Value::as_str);
                     let decision_filter = params.get("decision").and_then(Value::as_str);
+                    let result_filter = params.get("result").and_then(Value::as_str);
                     let risk_filter = params.get("risk").and_then(Value::as_i64);
                     let since = params.get("since").and_then(Value::as_str);
                     let until = params.get("until").and_then(Value::as_str);
@@ -293,7 +300,7 @@ impl RpcService for AgentAdminService {
                                 }
                             }
                             if let Some(client) = client_filter {
-                                if entry_client(entry) != Some(client) {
+                                if !entry_matches_client(entry, client) {
                                     return false;
                                 }
                             }
@@ -311,6 +318,28 @@ impl RpcService for AgentAdminService {
                             }
                             if let Some(decision) = decision_filter {
                                 if entry.get("decision").and_then(Value::as_str) != Some(decision) {
+                                    return false;
+                                }
+                            }
+                            if let Some(result) = result_filter {
+                                let wanted = result.to_ascii_lowercase();
+                                let status = entry
+                                    .get("result")
+                                    .and_then(|r| r.get("status"))
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("");
+                                let code = entry
+                                    .get("result")
+                                    .and_then(|r| r.get("code"))
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("");
+                                let decision =
+                                    entry.get("decision").and_then(Value::as_str).unwrap_or("");
+                                let matched = [status, code, decision].iter().any(|value| {
+                                    value.eq_ignore_ascii_case(&wanted)
+                                        || value.to_ascii_lowercase().contains(&wanted)
+                                });
+                                if !matched {
                                     return false;
                                 }
                             }

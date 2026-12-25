@@ -1146,7 +1146,8 @@ fn simple_pattern_match(pattern: &str, text: &str) -> bool {
                 c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '.' | '-')
             })
     } else {
-        true
+        // Padrão não reconhecido: conservador (não aceita qualquer string).
+        false
     }
 }
 

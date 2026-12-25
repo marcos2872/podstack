@@ -200,9 +200,12 @@ impl App<'_> {
                 let follow = parsed.has("follow");
                 params.insert("follow".into(), json!(follow));
                 if let Some(duration) = self.globals.for_duration {
-                    params.insert("forSeconds".into(), json!(duration_ceil_seconds(duration)));
+                    params.insert(
+                        "followSeconds".into(),
+                        json!(duration_ceil_seconds(duration)),
+                    );
                 } else if follow {
-                    params.insert("forSeconds".into(), json!(10));
+                    params.insert("followSeconds".into(), json!(10));
                 }
                 let data = self
                     .call("compose.logs.subscribe", Value::Object(params), false)
@@ -303,9 +306,12 @@ impl App<'_> {
                 let follow = parsed.has("follow");
                 params.insert("follow".into(), json!(follow));
                 if let Some(duration) = self.globals.for_duration {
-                    params.insert("forSeconds".into(), json!(duration_ceil_seconds(duration)));
+                    params.insert(
+                        "followSeconds".into(),
+                        json!(duration_ceil_seconds(duration)),
+                    );
                 } else if follow {
-                    params.insert("forSeconds".into(), json!(10));
+                    params.insert("followSeconds".into(), json!(10));
                 }
                 let data = match self
                     .call("builds.logs", Value::Object(params.clone()), false)
@@ -548,9 +554,12 @@ impl App<'_> {
                         .await?
                 } else {
                     if let Some(duration) = self.globals.for_duration {
-                        params.insert("forSeconds".into(), json!(duration_ceil_seconds(duration)));
+                        params.insert(
+                            "followSeconds".into(),
+                            json!(duration_ceil_seconds(duration)),
+                        );
                     } else if parsed.has("follow") {
-                        params.insert("forSeconds".into(), json!(10));
+                        params.insert("followSeconds".into(), json!(10));
                     }
                     self.call("machines.console", Value::Object(params), false)
                         .await?
@@ -617,24 +626,16 @@ impl App<'_> {
                     "id",
                     "machine stats <id> [--once|--interval]",
                 )?;
-                let data = if let Some(interval) = parsed.value("interval") {
-                    let duration = crate::globals::parse_duration(interval).ok_or_else(|| {
+                if let Some(interval) = parsed.value("interval") {
+                    crate::globals::parse_duration(interval).ok_or_else(|| {
                         self.usage(self.tr("intervalo inválido", "invalid interval"))
                     })?;
-                    self.call(
-                        "machines.stats.subscribe",
-                        json!({
-                            "id": id,
-                            "intervalSeconds": duration_ceil_seconds(duration),
-                        }),
-                        false,
-                    )
-                    .await?
-                } else {
-                    let _ = parsed.has("once");
-                    self.call("machines.stats", json!({"id": id}), false)
-                        .await?
-                };
+                }
+                let _ = parsed.has("once");
+                // Sem canal de notificações no transporte atual: uma amostra.
+                let data = self
+                    .call("machines.stats", json!({"id": id}), false)
+                    .await?;
                 let events = stats_events_from_value(&data, "machine");
                 Ok(CommandOutput::new(data).with_events(events))
             }

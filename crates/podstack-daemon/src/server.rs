@@ -116,7 +116,10 @@ impl Daemon {
         };
         let mut services = ServiceSet::new();
         services.register(Arc::new(
-            BuiltinService::new(config.engine_socket.clone()).with_capabilities(capabilities),
+            BuiltinService::new(config.engine_socket.clone())
+                .with_engine_mode(config.engine_mode.clone())
+                .with_runtime(Arc::clone(&runtime))
+                .with_capabilities(capabilities),
         ));
         services.register(Arc::new(EngineService::new(config.engine_socket.clone())));
         services.register(Arc::new(machines));
@@ -478,6 +481,25 @@ async fn handle_agent_request(
         }));
     };
 
+    let rate_limit = runtime
+        .settings()
+        .u64_value("agent.rateLimitPerMinute")
+        .unwrap_or(60);
+    if let Err(err) = runtime.check_rate_limit(&identity.id, rate_limit) {
+        audit(
+            &runtime,
+            method,
+            method,
+            method,
+            RiskClass::Read,
+            "denied-rate-limit",
+            None,
+            json!({"status": "error", "code": "PODSTACK_RATE_LIMITED"}),
+            started.elapsed().as_millis() as u64,
+        );
+        return Err(err);
+    }
+
     if is_agent_admin_method(method) {
         audit(
             &runtime,
@@ -671,7 +693,27 @@ async fn handle_agent_request(
     }
 
     let ctx = CallContext::from_request(request);
-    let result = dispatch_with_operations(services, runtime_handle, method, params, &ctx).await;
+    let call_timeout = runtime.call_timeout();
+    let result = match tokio::time::timeout(
+        call_timeout,
+        dispatch_with_operations(services, runtime_handle, method, params, &ctx),
+    )
+    .await
+    {
+        Ok(result) => result,
+        Err(_) => Err(RpcError::with_data(
+            podstack_protocol::codes::PODSTACK_TIMEOUT,
+            format!(
+                "Chamada '{method}' excedeu o timeout de {}s.",
+                call_timeout.as_secs().max(1)
+            ),
+            json!({
+                "retryable": true,
+                "timeoutSeconds": call_timeout.as_secs(),
+                "remediation": "Aumente agent.callTimeoutSeconds ou use operações longas/assíncronas.",
+            }),
+        )),
+    };
     let duration_ms = started.elapsed().as_millis() as u64;
     let result_field = match &result {
         Ok(value) => json!({
@@ -706,7 +748,22 @@ pub(crate) async fn dispatch_with_operations(
     params: Value,
     ctx: &CallContext,
 ) -> Result<Value, RpcError> {
+    let runtime = current_runtime(runtime_handle);
+    let cache_key = params
+        .get("idempotencyKey")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+        .map(|key| format!("{method}:{key}"));
+    if let Some(key) = &cache_key {
+        if let Some(cached) = runtime.idempotency_get(key) {
+            return Ok(cached);
+        }
+    }
     let result = services.dispatch(method, params, ctx).await?;
+    if let Some(key) = &cache_key {
+        runtime.idempotency_put(key, &result);
+    }
     maybe_track_operation(services, runtime_handle, method, &result);
     Ok(result)
 }

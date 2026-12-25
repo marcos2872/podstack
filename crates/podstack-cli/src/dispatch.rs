@@ -7,11 +7,10 @@ use crate::app::{
     parse_size_flag, parse_u64, split_repo_tag, App,
 };
 use crate::errors::CliFailure;
-use crate::globals::{Globals, OutputFormat};
+use crate::globals::Globals;
 use crate::output::{line_events_from_value, stats_events_from_value, CommandOutput};
 use crate::CliIo;
 use serde_json::{json, Map, Value};
-use std::time::Duration;
 
 pub async fn execute(
     globals: Globals,
@@ -433,9 +432,12 @@ impl App<'_> {
                     .for_duration
                     .or_else(|| parsed.value("for").and_then(crate::globals::parse_duration))
                 {
-                    params.insert("forSeconds".into(), json!(duration_ceil_seconds(duration)));
+                    params.insert(
+                        "followSeconds".into(),
+                        json!(duration_ceil_seconds(duration)),
+                    );
                 } else if follow {
-                    params.insert("forSeconds".into(), json!(10));
+                    params.insert("followSeconds".into(), json!(10));
                 }
                 let data = self
                     .call("containers.logs.subscribe", Value::Object(params), false)
@@ -1174,5 +1176,3 @@ pub fn derive_ids(data: &Value) -> Vec<String> {
     }
     out
 }
-
-pub fn _unused_output_format(_: OutputFormat, _: Duration) {}

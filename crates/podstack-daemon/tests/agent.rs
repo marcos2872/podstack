@@ -59,6 +59,15 @@ async fn start(
     configure: impl FnOnce(&Paths, &mut Settings),
     approval_timeout: Option<Duration>,
 ) -> Running {
+    start_inner(configure, approval_timeout, None, None).await
+}
+
+async fn start_inner(
+    configure: impl FnOnce(&Paths, &mut Settings),
+    approval_timeout: Option<Duration>,
+    call_timeout: Option<Duration>,
+    extra_services: Option<podstack_daemon::ServiceSet>,
+) -> Running {
     let dir = tempfile::tempdir().expect("tempdir");
     let runtime_dir = dir.path().join("runtime");
     let control = runtime_dir.join("control.sock");
@@ -88,17 +97,25 @@ async fn start(
     }
     let audit_file = paths.audit_file();
 
-    let config = DaemonConfig {
+    let mut config = DaemonConfig {
         control_socket: control.clone(),
         agent_socket: Some(agent.clone()),
         engine_socket: paths.podman_socket.to_string_lossy().into_owned(),
+        engine_mode: "rootless".to_string(),
         machines_data_dir: Some(dir.path().join("machines")),
     };
+    config.apply_settings(&settings);
     let mut runtime = AgentRuntime::for_paths(paths);
     if let Some(timeout) = approval_timeout {
         runtime = runtime.with_approval_timeout(timeout);
     }
-    let daemon = Daemon::new(config).with_agent_runtime(runtime);
+    if let Some(timeout) = call_timeout {
+        runtime = runtime.with_call_timeout(timeout);
+    }
+    let daemon = match extra_services {
+        Some(services) => Daemon::with_services(config, services).with_agent_runtime(runtime),
+        None => Daemon::new(config).with_agent_runtime(runtime),
+    };
     let (tx, rx) = oneshot::channel::<()>();
     let handle = tokio::spawn(async move {
         daemon
@@ -845,4 +862,241 @@ fn validate_local_paths_covers_file_compose_build_and_machine_fields() {
     )
     .unwrap_err();
     assert_eq!(err.error_code(), "PODSTACK_INVALID_PARAMS");
+}
+
+#[tokio::test]
+async fn connections_list_revoke_and_revoke_all_are_real() {
+    let running = start(|_, _| {}, None).await;
+    let mut agent = running.agent_client().await;
+    let _ = agent.call("containers.list", json!({"all": true})).await;
+    let mut control = running.control().await;
+
+    let listed = control
+        .call("agent.connections.list", json!({}))
+        .await
+        .expect("connections.list");
+    assert_eq!(listed["total"], json!(1));
+    let item = &listed["items"][0];
+    assert_eq!(item["id"], json!("claude-code"));
+    assert_eq!(item["client"], json!("Claude Code"));
+    assert_eq!(item["scope"], json!("trusted"));
+    assert_eq!(item["tokenPresent"], json!(true));
+    assert!(item["callsAllowed"].as_u64().unwrap_or(0) >= 1);
+    assert_eq!(item["session"].as_str().unwrap().len(), 8);
+
+    // id inválido/escape é rejeitado.
+    let invalid = control
+        .call("agent.connections.revoke", json!({"id": "../claude-code"}))
+        .await
+        .expect_err("id inválido");
+    assert_eq!(invalid.error_code(), "PODSTACK_INVALID_PARAMS");
+
+    let revoked = control
+        .call("agent.connections.revoke", json!({"id": "claude-code"}))
+        .await
+        .expect("revoke");
+    assert_eq!(revoked["revoked"], json!(true));
+    assert!(
+        !running.token_file.exists(),
+        "token deveria ter sido removido"
+    );
+
+    // Token revogado não autentica mais.
+    let mut raw = podstack_protocol::RpcClient::connect(&running.agent)
+        .await
+        .expect("connect agent");
+    let denied = raw
+        .call(
+            "agent.hello",
+            json!({"token": "tok_test_secret_123", "client": "Claude Code"}),
+        )
+        .await
+        .expect_err("token revogado");
+    assert_eq!(denied.error_code(), "PODSTACK_PERMISSION_DENIED");
+
+    // revokeAll remove todos os tokens restantes.
+    let extra = running.token_file.parent().unwrap().join("codex.token");
+    std::fs::write(&extra, "tok_codex\n").expect("token extra");
+    let all = control
+        .call("agent.connections.revokeAll", json!({}))
+        .await
+        .expect("revokeAll");
+    assert_eq!(all["revoked"], json!(1));
+    assert_eq!(all["clients"], json!(["codex"]));
+    assert!(!extra.exists());
+    let empty = control
+        .call("agent.connections.list", json!({}))
+        .await
+        .expect("list vazia");
+    assert_eq!(empty["total"], json!(0));
+}
+
+#[tokio::test]
+async fn audit_query_filters_client_alias_and_result() {
+    let running = start(|_, _| {}, None).await;
+    let mut agent = running.agent_client().await;
+    let _ = agent.call("containers.list", json!({"all": true})).await;
+    // Método admin negado gera decisão denied-policy.
+    let denied = agent
+        .call("agent.approvals.list", json!({}))
+        .await
+        .expect_err("negado");
+    assert_eq!(denied.error_code(), "PODSTACK_PERMISSION_DENIED");
+    let mut control = running.control().await;
+
+    let by_id = control
+        .call("audit.query", json!({"client": "claude-code"}))
+        .await
+        .expect("by id");
+    assert_eq!(by_id["total"], json!(3));
+    let by_actor_name = control
+        .call("audit.query", json!({"actor": "Claude Code"}))
+        .await
+        .expect("by actor name");
+    assert_eq!(by_actor_name["total"], json!(3));
+    let by_result_ok = control
+        .call("audit.query", json!({"result": "ok"}))
+        .await
+        .expect("by result ok");
+    assert_eq!(by_result_ok["total"], json!(1)); // hello
+    let by_result_denied = control
+        .call("audit.query", json!({"result": "denied-policy"}))
+        .await
+        .expect("by result denied");
+    assert_eq!(by_result_denied["total"], json!(1));
+    let by_result_code = control
+        .call(
+            "audit.query",
+            json!({"result": "PODSTACK_PERMISSION_DENIED"}),
+        )
+        .await
+        .expect("by result code");
+    assert_eq!(by_result_code["total"], json!(1));
+}
+
+#[tokio::test]
+async fn agent_rate_limit_is_enforced_per_client() {
+    let running = start(
+        |_, settings| {
+            settings
+                .set("agent.rateLimitPerMinute", json!(10))
+                .expect("rate limit");
+        },
+        None,
+    )
+    .await;
+    let mut agent = running.agent_client().await;
+    for idx in 0..10 {
+        agent
+            .call("agent.policy.get", json!({}))
+            .await
+            .unwrap_or_else(|err| panic!("chamada {idx} deveria passar: {err:?}"));
+    }
+    let limited = agent
+        .call("agent.policy.get", json!({}))
+        .await
+        .expect_err("11ª chamada limitada");
+    assert_eq!(limited.error_code(), "PODSTACK_PERMISSION_DENIED");
+    let data = limited.data.expect("data");
+    assert_eq!(data["code"], json!("PODSTACK_RATE_LIMITED"));
+    assert_eq!(data["retryable"], json!(true));
+    assert!(data["retryAfterMs"].as_u64().is_some());
+}
+
+struct SlowService;
+
+impl podstack_protocol::RpcService for SlowService {
+    fn handle<'a>(
+        &'a self,
+        method: &'a str,
+        _params: Value,
+        _ctx: &'a podstack_protocol::CallContext,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Option<Result<Value, RpcError>>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            if method == "containers.list" {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                return Some(Ok(json!({"items": [], "total": 0})));
+            }
+            None
+        })
+    }
+
+    fn methods(&self) -> &'static [&'static str] {
+        &["containers.list"]
+    }
+}
+
+#[tokio::test]
+async fn agent_call_timeout_returns_stable_timeout_error() {
+    let mut services = podstack_daemon::ServiceSet::new();
+    services.register(std::sync::Arc::new(SlowService));
+    let running = start_inner(
+        |_, _| {},
+        None,
+        Some(Duration::from_millis(60)),
+        Some(services),
+    )
+    .await;
+    let mut agent = running.agent_client().await;
+    let err = agent
+        .call("containers.list", json!({"all": true}))
+        .await
+        .expect_err("timeout");
+    assert_eq!(err.error_code(), "PODSTACK_TIMEOUT");
+    let data = err.data.expect("data");
+    assert_eq!(data["retryable"], json!(true));
+}
+
+#[tokio::test]
+async fn system_status_reflects_configured_engine_and_policy() {
+    let running = start(
+        |_, settings| {
+            settings
+                .set("engine.socket", json!("/run/podman/podman.sock"))
+                .expect("socket");
+            settings.set("engine.mode", json!("rootful")).expect("mode");
+            settings
+                .set("agent.policy", json!("read-only"))
+                .expect("policy");
+            settings
+                .set("agent.exec.enabled", json!(false))
+                .expect("exec");
+            settings
+                .set("agent.files.enabled", json!(false))
+                .expect("files");
+        },
+        None,
+    )
+    .await;
+    let mut control = running.control().await;
+    let status = control
+        .call("system.status", json!({}))
+        .await
+        .expect("status");
+    assert_eq!(status["engine"]["mode"], json!("rootful"));
+    assert_eq!(status["engine"]["socket"], json!("/run/podman/podman.sock"));
+    assert_eq!(status["engine"]["reachable"], json!(false));
+    assert_eq!(status["agent"]["policy"], json!("read-only"));
+    assert_eq!(status["agent"]["execEnabled"], json!(false));
+    assert_eq!(status["agent"]["filesEnabled"], json!(false));
+
+    let hello = control
+        .call("system.hello", json!({"api": 1}))
+        .await
+        .expect("hello");
+    assert_eq!(hello["podman"]["mode"], json!("rootful"));
+    assert_eq!(hello["podman"]["socket"], json!("/run/podman/podman.sock"));
+}
+
+#[tokio::test]
+async fn agent_socket_denies_connections_admin_methods() {
+    let running = start(|_, _| {}, None).await;
+    let mut agent = running.agent_client().await;
+    let denied = agent
+        .call("agent.connections.list", json!({}))
+        .await
+        .expect_err("negado");
+    assert_eq!(denied.error_code(), "PODSTACK_PERMISSION_DENIED");
 }

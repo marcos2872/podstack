@@ -192,6 +192,23 @@ fn containers_list_inspect_lifecycle_top_changes() {
         assert_eq!(stopped["total"], 1);
         assert_eq!(stopped["items"][0]["id"], "c222222222222");
 
+        let exited = call_ok(
+            &service,
+            "containers.list",
+            json!({"all": true, "state": "exited"}),
+        )
+        .await;
+        assert_eq!(exited["total"], 1);
+        assert_eq!(exited["items"][0]["id"], "c222222222222");
+        let running_only = call_ok(
+            &service,
+            "containers.list",
+            json!({"all": true, "state": "running"}),
+        )
+        .await;
+        assert_eq!(running_only["total"], 1);
+        assert_eq!(running_only["items"][0]["id"], "c111111111111");
+
         let filtered = call_ok(
             &service,
             "containers.list",
@@ -1791,5 +1808,137 @@ fn builds_single_platform_logs_history_remove_and_errors() {
             .await
             .expect_err("removido");
         assert_eq!(missing.error_code(), "PODSTACK_NOT_FOUND");
+    });
+}
+
+#[test]
+fn volumes_prune_dry_run_does_not_mark_unused_when_df_fails() {
+    let runtime = rt();
+    runtime.block_on(async {
+        let server = MockServer::start(|request| {
+            let path = request.decoded_path();
+            let method = request.method.as_str();
+            if method == "GET" && path.ends_with("/volumes/json") {
+                return Some(MockResponse::json(
+                    200,
+                    json!([
+                        {"Name": "data", "Driver": "local", "Mountpoint": "/var/lib/data"},
+                        {"Name": "cache", "Driver": "local", "Mountpoint": "/var/lib/cache"}
+                    ]),
+                ));
+            }
+            if method == "GET" && path.ends_with("/system/df") {
+                return Some(MockResponse::json(500, json!({"cause": "indisponível"})));
+            }
+            None
+        })
+        .await;
+        let service = EngineService::new(server.socket_path());
+
+        let listed = call_ok(&service, "volumes.list", json!({})).await;
+        assert_eq!(listed["total"], json!(2));
+        for item in listed["items"].as_array().expect("items") {
+            assert!(
+                item["size"].is_null(),
+                "size deveria ser desconhecido: {item}"
+            );
+            assert!(
+                item["links"].is_null(),
+                "links deveria ser desconhecido: {item}"
+            );
+            assert_eq!(item["usageKnown"], json!(false));
+        }
+
+        let dry = call(&service, "volumes.prune", json!({"dryRun": true}))
+            .await
+            .expect_err("dry-run deve falhar quando df falha");
+        assert_eq!(dry.error_code(), "PODSTACK_INTERNAL");
+        assert_eq!(server.count("POST", "/volumes/prune"), 0);
+    });
+}
+
+#[test]
+fn system_df_sections_and_stats_sample() {
+    let runtime = rt();
+    runtime.block_on(async {
+        let server = MockServer::start(|request| {
+            let path = request.decoded_path();
+            if request.method == "GET" && path.ends_with("/system/df") {
+                return Some(MockResponse::json(
+                    200,
+                    json!({
+                        "Images": [
+                            {"Id": "img1", "RepoTags": [], "Size": 100, "UniqueSize": 80, "Containers": 0},
+                            {"Id": "img2", "RepoTags": ["local/app:1"], "Size": 200, "UniqueSize": 150, "Containers": 1}
+                        ],
+                        "Containers": [
+                            {"Id": "c1", "Names": ["/web"], "Status": "running", "SizeRw": 30},
+                            {"Id": "c2", "Names": ["/old"], "State": "exited", "SizeRw": 40}
+                        ],
+                        "Volumes": [
+                            {"Name": "data", "Size": 60, "ReclaimableSize": 0, "Links": 1},
+                            {"Name": "cache", "Size": 20, "ReclaimableSize": 20, "Links": 0}
+                        ]
+                    }),
+                ));
+            }
+            if request.method == "GET" && path.ends_with("/containers/json") {
+                return Some(MockResponse::json(
+                    200,
+                    json!([{"Id": "c1", "Names": ["/web"]}]),
+                ));
+            }
+            if request.method == "GET" && path.ends_with("/containers/stats") {
+                return Some(MockResponse::json(
+                    200,
+                    json!([{
+                        "ContainerID": "c1",
+                        "CPU": 1.5,
+                        "MemUsage": 1024,
+                        "MemLimit": 4096,
+                        "MemPerc": 25.0,
+                        "NetInput": 10,
+                        "NetOutput": 20,
+                        "PIDs": 3
+                    }]),
+                ));
+            }
+            None
+        })
+        .await;
+        let service = EngineService::new(server.socket_path());
+
+        let df = call_ok(&service, "system.df", json!({"detailed": true})).await;
+        assert_eq!(df["detailed"], json!(true));
+        assert_eq!(df["sections"]["images"]["count"], json!(2));
+        assert_eq!(df["sections"]["images"]["reclaimableBytes"], json!(80));
+        assert_eq!(df["sections"]["containers"]["count"], json!(2));
+        assert_eq!(df["sections"]["containers"]["reclaimableBytes"], json!(40));
+        assert_eq!(df["sections"]["volumes"]["count"], json!(2));
+        assert_eq!(df["sections"]["volumes"]["reclaimableBytes"], json!(20));
+        assert_eq!(df["sections"]["volumes"]["items"][0]["inUse"], json!(true));
+        assert_eq!(df["totalReclaimableBytes"], json!(140));
+        assert!(df["json"]["Images"].is_array());
+
+        let brief = call_ok(&service, "system.df", json!({"detailed": false})).await;
+        assert_eq!(brief["detailed"], json!(false));
+        assert!(brief["sections"]["images"].get("items").is_none());
+
+        let stats = call_ok(&service, "system.stats.subscribe", json!({"intervalSeconds": 2})).await;
+        assert_eq!(stats["samplesCount"], json!(1));
+        assert_eq!(stats["samples"].as_array().unwrap().len(), 1);
+        assert!(stats["host"]["cpuPercent"].is_number());
+        assert!(stats["host"]["memTotal"].is_number());
+        assert_eq!(stats["containers"].as_array().unwrap().len(), 1);
+        assert_eq!(stats["containers"][0]["name"], json!("web"));
+        assert_eq!(stats["containers"][0]["cpuPercent"], json!(1.5));
+        assert_eq!(stats["containers"][0]["memUsed"], json!(1024));
+        let unsub = call_ok(
+            &service,
+            "system.stats.unsubscribe",
+            json!({"subscriptionId": stats["subscriptionId"]}),
+        )
+        .await;
+        assert_eq!(unsub["cancelled"], json!(false));
     });
 }

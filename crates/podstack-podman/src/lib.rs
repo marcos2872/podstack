@@ -27,6 +27,7 @@ mod images;
 mod logs;
 mod networks;
 mod pods;
+mod system;
 mod util;
 mod volumes;
 
@@ -126,7 +127,12 @@ pub const METHODS: &[&str] = &[
     "builds.list",
     "builds.get",
     "builds.remove",
+    "builds.prune",
     "builds.unsubscribe",
+    // system
+    "system.df",
+    "system.stats.subscribe",
+    "system.stats.unsubscribe",
     // events
     "events.subscribe",
     "events.unsubscribe",
@@ -282,7 +288,12 @@ async fn dispatch(inner: &Arc<Inner>, method: &str, params: &Value) -> Result<Va
         "builds.list" => builds::list(inner, params).await,
         "builds.get" => builds::get(inner, params).await,
         "builds.remove" => builds::remove(inner, params).await,
+        "builds.prune" => builds::prune(inner, params).await,
         "builds.unsubscribe" => builds::unsubscribe(inner, params).await,
+        // system
+        "system.df" => system::df(inner, params).await,
+        "system.stats.subscribe" => system::stats_subscribe(inner, params).await,
+        "system.stats.unsubscribe" => system::stats_unsubscribe(inner, params).await,
         // events
         "events.subscribe" => events::subscribe(inner, params).await,
         "events.unsubscribe" => logs::unsubscribe(inner, params, "events").await,

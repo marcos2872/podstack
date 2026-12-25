@@ -105,15 +105,16 @@ interface Subscription { subscriptionId: string }
 | Método | Params | Result |
 |---|---|---|
 | `system.disk` | `{}` | `{checkedAt, thresholdPercent, low, filesystems:[{path, kind, totalBytes, freeBytes, availableBytes, usedPercent}], errors:[]}` |
-| `system.engineStart` | `{}` | `{started, socket}` — ativa o `podman.socket` rootless (`systemctl --user start`) e refaz o ping; no modo rootful retorna `PODSTACK_UNSUPPORTED` com a remediação administrativa |
 | `system.emulation` | `{}` | `{hostArch, handlers:[{name,interpreter,enabled}], foreignEmulation}` |
 | `system.hello` | `{client, version, api}` | `{apiVersion, daemonVersion, podman:{version,api,socket,rootless}}` |
 | `system.status` | `{}` | `{apiVersion, daemonVersion, state, engine:{mode, socket, reachable, version, apiVersion, note?}, agent:{policy, execEnabled, filesEnabled}}` — `engine.reachable` é sondado de forma assíncrona e curta em `GET /version` (fallback `/_ping`); `engine.version`/`engine.apiVersion` vêm do Podman (ou `null`); `note` só aparece quando o socket está indisponível/timeout/resposta inválida |
-| `system.doctor` | `{deep?:bool}` | `{checks:[{id,status,detail,remediation}]}` |
-| `system.report` | `{includeLogs?:bool}` | `{path, bytes, sha256}` |
-| `system.df` | `{detailed?:bool}` | `{json, detailed, sections, totalReclaimableBytes}` |
-| `system.stats.subscribe` | `{intervalSeconds?}` | `Subscription`; notifica `system.stats.delta` |
-| `system.stats.unsubscribe` | `{subscriptionId}` | `{subscriptionId, cancelled}` |
+| `system.doctor` | `{deep?:bool}` | `{ok, checks:[{id,status,detail,remediation}]}` (checks reais: daemon/engine/config; `deep` inclui kvm/tokens) |
+| `system.report` | `{includeLogs?:bool}` | `{path, bytes, sha256}` (JSON `0600` em `<state>/reports`, settings redigidas, doctor/engine; logs de `<state>/logs` se `includeLogs`) |
+| `system.df` | `{detailed?:bool}` | `{json, detailed, sections, totalReclaimableBytes}` (implementado no `EngineService` via Libpod `/system/df`) |
+| `system.stats.subscribe` | `{intervalSeconds?}` | `{subscriptionId, intervalSeconds, ts, host, containers, samples:[{ts,host,containers}], samplesCount:1, truncated:false, dropped:0}` — **coleta única** (sem thread/notificações) |
+| `system.stats.unsubscribe` | `{subscriptionId}` | `{subscriptionId, cancelled:false}` (compatibilidade; sem assinatura persistente) |
+| `system.logs` | `{since?, level?, component?, tail?}` | `{lines:string[], truncated, count}` (lê `<state>/logs/*.{log,jsonl,txt}`, redigido; vazio se ausente) |
+| `system.engineStart` | `{}` | `{started, socket, reachable, version?}` (`systemctl --user start podman.socket`; rootful → `PODSTACK_UNSUPPORTED`) |
 
 #### `system.report`
 
@@ -269,10 +270,10 @@ Regras de normalização:
 
 | Método | Params | Result |
 |---|---|---|
-| `volumes.list` | `{}` | `{items: Volume[], total}` |
+| `volumes.list` | `{}` | `{items: Volume[], total}`; com `/system/df` indisponível, `size`/`reclaimable`/`links` vêm `null` e `usageKnown:false` |
 | `volumes.create` | `{name?, driver?, options?, labels?}` | `Volume` |
 | `volumes.remove` | `{name, force?}` | `{name, removed:true}` |
-| `volumes.prune` | `{}` | `{reclaimedBytes}` |
+| `volumes.prune` | `{}` | `{reclaimedBytes}`; `{dryRun:true}` prévia `{dryRun, reclaimedBytes, items, count, total, unknown}` e falha estável (não lista tudo como livre) se `/system/df` falhar |
 | `volumes.clone` | `{source, destination}` | `{source, destination, ok:true}` |
 | `volumes.export` | `{name, path}` | `{name, path}` (tar.zst) |
 | `volumes.import` | `{name, path, force?}` | `{name, path, ok:true}` |
@@ -333,15 +334,12 @@ seguintes.
 | `machines.default` | `{name?}` | `{name}` (sem `name` = get; com `name` = set) |
 | `machines.logs` | `{id, tail?}` | `{lines: string[]}` |
 | `machines.console.read` | `{id, tailBytes?}` | `{id, data}` (one-shot, UTF-8 aproximado) |
-| `machines.console` | `{id, tailBytes?}` | `{subscriptionId, id}` (stream serial) |
-| `machines.console.unsubscribe` | `{subscriptionId}` | `{subscriptionId, cancelled}` |
+| `machines.console` | `{id, tailBytes?}` | `{id, data}` (leitura one-shot limitada, igual a `machines.console.read`; sem subscribe) |
 | `machines.ssh` | `{id}` | `{host, port, user, identityFile, forwardAgent}` |
 | `machines.files.list` | `{id, path?}` | `{path, items: MachineFile[]}` |
 | `machines.files.download` | `{id, path, destination}` | `{path, destination}` |
 | `machines.files.upload` | `{id, path, sourcePath}` | `{path, sourcePath, ok:true}` |
 | `machines.stats` | `{id}` | `MachineStats` (one-shot via SSH) |
-| `machines.stats.subscribe` | `{id, intervalSeconds?}` | `{subscriptionId, id}` |
-| `machines.stats.unsubscribe` | `{subscriptionId}` | `{subscriptionId, cancelled}` |
 
 Snapshots de disco internos usam `machines.snapshots.*` (T4-16); o console serial usa
 `machines.console.read`/`machines.console` (abaixo), não VNC.
@@ -526,17 +524,11 @@ UTF-8 garantido: o daemon converte cada leitura com `QString::fromUtf8` (lossy �
 inválidos viram `U+FFFD`), portanto o stream é uma visão textual aproximada. O CLI e a GUI
 não fazem reassembly de UTF-8 entre leituras.
 
-`machines.console {id, tailBytes?}` devolve `{subscriptionId, id}` e envia
-`machines.console.delta {subscriptionId, id, data, reset}`: a primeira notificação carrega o
-tail inicial com `reset:true`; depois o daemon faz polling de 300 ms e envia apenas os bytes
-novos com `reset:false`. Se o arquivo encolher (truncate/rotação) ou reaparecer após ser
-removido, o offset volta a zero e a próxima notificação vem com `reset:true`. Se o arquivo
-virar symlink ou deixar de ser regular, o daemon envia
-`machines.console.error {subscriptionId, id, error}` e encerra a subscription. O loop
-respeita `machines.console.unsubscribe {subscriptionId}` como as demais subscriptions.
+`machines.console {id, tailBytes?}` devolve `{id, data}` com a mesma leitura one-shot
+(limitada a `tailBytes`, default 64 KiB/máx 512 KiB); não há `machines.console.unsubscribe`
+nem notificações `machines.console.delta` no transporte atual.
 Erros: `PODSTACK_NOT_FOUND` (machine inexistente) e `PODSTACK_IO_ERROR` (symlink, arquivo
-não regular, fora do diretório ou ilegível). Uma machine sem `console.log` é válida: o
-read devolve `data:""` e o subscribe começa com um delta vazio.
+não regular, fora do diretório ou ilegível). Uma machine sem `console.log` devolve `data:""`.
 
 **SSH.** `machines.ssh` resolve ID ou nome, exige que a chave privada da machine exista
 (`0600`, reparada se necessário), garante o bloco gerenciado em `~/.ssh/config` e devolve
@@ -590,12 +582,10 @@ interface MachineStats {
 }
 ```
 
-`machines.stats.subscribe` repete a coleta a cada `intervalSeconds` (1..10, default 2) em
-background e devolve `{subscriptionId, id}`. Cada amostra chega como
-`machines.stats.delta {subscriptionId, id, ...MachineStats}`; em falha o daemon envia
-`machines.stats.error {subscriptionId, id, error}` e encerra a subscription. O cancelamento
-usa `machines.stats.unsubscribe {subscriptionId}` como as demais subscriptions. Erros:
-`PODSTACK_CONFLICT` (machine não está `running`), `PODSTACK_UNSUPPORTED` (cliente SSH
+Sem canal de notificações no transporte atual, `machines.stats` é a coleta one-shot (o
+`machine stats` do CLI chama `machines.stats` mesmo com `--interval`); não há mais
+`machines.stats.subscribe`/`unsubscribe` nem thread de polling.
+Erros: `PODSTACK_CONFLICT` (machine não está `running`), `PODSTACK_UNSUPPORTED` (cliente SSH
 ausente), `PODSTACK_TIMEOUT`, `PODSTACK_IO_ERROR` (SSH/chave/resposta inválida) e os erros
 de resolução da machine. `PODSTACK_SSH_BINARY` sobrescreve o binário do SSH em dev/teste.
 
@@ -820,9 +810,10 @@ Os canais abaixo usam `method: "<canal>.delta"` e `params.subscriptionId`.
 A exceção é `events.subscribe`, que notifica `method: "event"` com o objeto cru do Podman
 (sem `subscriptionId`).
 
-Canais com `unsubscribe`: `containers.logs`, `containers.stats`, `system.stats`,
-`images.pull`, `images.push`, `compose.logs`, `builds`, `setup`, `machines.stats`,
-`machines.console`, `k8s.logs` e `events`.
+Canais com `unsubscribe` no contrato: `containers.logs`, `containers.stats`, `system.stats`,
+`images.pull`, `images.push`, `compose.logs`, `builds`, `setup`, `k8s.logs` e `events`.
+No daemon atual `machines.stats`/`machines.console` são one-shot (sem subscribe) e
+`system.stats.subscribe` devolve uma única amostra.
 
 ### 5.1 Logs
 

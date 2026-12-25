@@ -2,9 +2,13 @@
 //! Serviço embutido `system.*`: `system.hello`, `system.status` e
 //! `system.capabilities`.
 
+use crate::admin::RuntimeHandle;
+use podstack_core::redact::{redact_json, redact_str};
+use podstack_core::Paths;
 use podstack_protocol::{codes, CallContext, RpcError, RpcService, API_VERSION};
 use serde_json::{json, Map, Value};
 use std::future::Future;
+use std::path::Path;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -12,7 +16,17 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 
 /// Métodos do serviço embutido.
-pub const METHODS: &[&str] = &["system.hello", "system.status", "system.capabilities"];
+pub const METHODS: &[&str] = &[
+    "system.hello",
+    "system.status",
+    "system.capabilities",
+    "system.doctor",
+    "system.report",
+    "system.disk",
+    "system.emulation",
+    "system.logs",
+    "system.engineStart",
+];
 
 /// Tempo máximo para conectar ao socket do Podman.
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(400);
@@ -298,11 +312,309 @@ async fn probe_engine(socket: &str) -> EngineProbe {
     }
 }
 
+fn now_rfc3339() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+fn level_rank(level: &str) -> u8 {
+    match level.to_ascii_lowercase().as_str() {
+        "error" | "err" => 4,
+        "warn" | "warning" => 3,
+        "info" => 2,
+        "debug" => 1,
+        "trace" => 0,
+        _ => 2,
+    }
+}
+
+fn parse_since(raw: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    if let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(raw) {
+        return Some(parsed.with_timezone(&chrono::Utc));
+    }
+    let (digits, unit) = raw.split_at(raw.find(|c: char| !c.is_ascii_digit())?);
+    let value: i64 = digits.parse().ok()?;
+    let seconds = match unit.trim() {
+        "s" => value,
+        "m" => value * 60,
+        "h" => value * 3600,
+        "d" => value * 86400,
+        _ => return None,
+    };
+    chrono::Utc::now().checked_sub_signed(chrono::Duration::seconds(seconds))
+}
+
+fn read_logs(paths: &Paths, params: &Value, default_tail: usize) -> (Vec<String>, bool) {
+    let dir = paths.state_dir.join("logs");
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return (Vec::new(), false);
+    };
+    let since = params
+        .get("since")
+        .and_then(Value::as_str)
+        .and_then(parse_since);
+    let level_filter = params
+        .get("level")
+        .and_then(Value::as_str)
+        .filter(|v| !v.trim().is_empty())
+        .map(level_rank);
+    let component_filter = params
+        .get("component")
+        .and_then(Value::as_str)
+        .filter(|v| !v.trim().is_empty())
+        .map(str::to_string);
+    let tail = params
+        .get("tail")
+        .and_then(Value::as_u64)
+        .map(|v| v as usize)
+        .unwrap_or(default_tail)
+        .clamp(1, 10_000);
+    let mut files: Vec<_> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.is_file()
+                && matches!(
+                    path.extension().and_then(|e| e.to_str()),
+                    Some("log") | Some("jsonl") | Some("txt")
+                )
+        })
+        .collect();
+    files.sort();
+    let mut lines: Vec<String> = Vec::new();
+    for file in files {
+        let Ok(contents) = std::fs::read_to_string(&file) else {
+            continue;
+        };
+        for raw_line in contents.lines() {
+            let raw_line = raw_line.trim();
+            if raw_line.is_empty() {
+                continue;
+            }
+            let (ts, level, component, message) = match serde_json::from_str::<Value>(raw_line) {
+                Ok(value) if value.is_object() => {
+                    let ts = value
+                        .get("ts")
+                        .or_else(|| value.get("time"))
+                        .or_else(|| value.get("timestamp"))
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+                    let level = value
+                        .get("level")
+                        .or_else(|| value.get("lvl"))
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+                    let component = value
+                        .get("component")
+                        .or_else(|| value.get("target"))
+                        .or_else(|| value.get("source"))
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+                    let message = value
+                        .get("message")
+                        .or_else(|| value.get("msg"))
+                        .or_else(|| value.get("line"))
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                        .unwrap_or_else(|| raw_line.to_string());
+                    (ts, level, component, message)
+                }
+                _ => (None, None, None, raw_line.to_string()),
+            };
+            if let (Some(ref ts), Some(since)) = (&ts, since) {
+                if let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(ts) {
+                    if parsed.with_timezone(&chrono::Utc) < since {
+                        continue;
+                    }
+                }
+            }
+            if let Some(wanted) = level_filter {
+                let Some(ref line_level) = level else {
+                    continue;
+                };
+                if level_rank(line_level) < wanted {
+                    continue;
+                }
+            }
+            if let Some(ref wanted) = component_filter {
+                let Some(ref line_component) = component else {
+                    continue;
+                };
+                if !line_component.contains(wanted) {
+                    continue;
+                }
+            }
+            lines.push(redact_str(&message));
+        }
+    }
+    let truncated = lines.len() > tail;
+    if truncated {
+        let start = lines.len() - tail;
+        lines = lines.split_off(start);
+    }
+    (lines, truncated)
+}
+
+fn doctor_checks(
+    probe: &EngineProbe,
+    runtime: &crate::agent::AgentRuntime,
+    deep: bool,
+) -> (bool, Vec<Value>) {
+    let paths = &runtime.paths;
+    let mut checks = Vec::new();
+    let control = &paths.control_socket;
+    let control_ok = control.exists();
+    checks.push(json!({
+        "id": "daemon.socket",
+        "status": if control_ok { "ok" } else { "warn" },
+        "detail": control.to_string_lossy(),
+        "remediation": if control_ok { "" } else { "Inicie o daemon (`podstackd`) e verifique PODSTACK_CONTROL_SOCKET." },
+    }));
+    let engine_detail = if probe.reachable {
+        match &probe.version {
+            Some(version) => format!(
+                "{} (Podman {})",
+                paths.podman_socket.to_string_lossy(),
+                version
+            ),
+            None => format!("{} (alcançável)", paths.podman_socket.to_string_lossy()),
+        }
+    } else {
+        format!(
+            "{}: {}",
+            paths.podman_socket.to_string_lossy(),
+            probe.note.as_deref().unwrap_or("indisponível")
+        )
+    };
+    checks.push(json!({
+        "id": "engine.socket",
+        "status": if probe.reachable { "ok" } else { "error" },
+        "detail": engine_detail,
+        "remediation": if probe.reachable { "" } else { "Inicie o Podman (`systemctl --user start podman.socket`) ou ajuste engine.socket." },
+    }));
+    let config_ok = podstack_core::settings::Settings::load(&paths.config_file).is_ok();
+    checks.push(json!({
+        "id": "config",
+        "status": if config_ok { "ok" } else { "error" },
+        "detail": paths.config_file.to_string_lossy(),
+        "remediation": if config_ok { "" } else { "Corrija config.json ou rode `podstack config reset`." },
+    }));
+    if deep {
+        let kvm = Path::new("/dev/kvm").exists();
+        checks.push(json!({
+            "id": "kvm",
+            "status": if kvm { "ok" } else { "warn" },
+            "detail": "/dev/kvm",
+            "remediation": if kvm { "" } else { "Habilite a virtualização KVM para rodar machines." },
+        }));
+        let tokens_ok = std::fs::metadata(&paths.token_dir)
+            .map(|meta| {
+                use std::os::unix::fs::PermissionsExt;
+                meta.permissions().mode() & 0o777 == 0o700
+            })
+            .unwrap_or(false);
+        checks.push(json!({
+            "id": "tokens.dir",
+            "status": if tokens_ok { "ok" } else { "warn" },
+            "detail": paths.token_dir.to_string_lossy(),
+            "remediation": if tokens_ok { "" } else { "Rode `podstack agent install --client <id>` para recriar o diretório 0700." },
+        }));
+    }
+    let ok = checks
+        .iter()
+        .all(|check| check.get("status").and_then(Value::as_str) != Some("error"));
+    (ok, checks)
+}
+
+fn statvfs_json(path: &Path, kind: &str) -> Result<Value, String> {
+    use std::ffi::CString;
+    let text = path.to_string_lossy().into_owned();
+    let c_path = CString::new(text.clone()).map_err(|_| format!("caminho inválido: {text}"))?;
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: c_path é NUL-terminado e st é válido.
+    let rc = unsafe { libc::statvfs(c_path.as_ptr(), &mut st) };
+    if rc != 0 {
+        return Err(format!("{text}: {}", std::io::Error::last_os_error()));
+    }
+    let block = st.f_frsize.max(st.f_bsize) as u64;
+    let total = (st.f_blocks as u64).saturating_mul(block);
+    let free = (st.f_bfree as u64).saturating_mul(block);
+    let available = (st.f_bavail as u64).saturating_mul(block);
+    let used = total.saturating_sub(free);
+    let used_percent = if total > 0 {
+        ((used as f64 / total as f64) * 100.0 * 100.0).round() / 100.0
+    } else {
+        0.0
+    };
+    Ok(json!({
+        "path": text,
+        "kind": kind,
+        "totalBytes": total,
+        "freeBytes": free,
+        "availableBytes": available,
+        "usedPercent": used_percent,
+    }))
+}
+
+fn emulation_json() -> Value {
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        other => other,
+    };
+    let mut handlers = Vec::new();
+    let dir = Path::new("/proc/sys/fs/binfmt_misc");
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        let mut names: Vec<String> = entries
+            .flatten()
+            .filter_map(|entry| entry.file_name().to_str().map(str::to_string))
+            .filter(|name| name != "status" && name != "register")
+            .collect();
+        names.sort();
+        for name in names {
+            let Ok(contents) = std::fs::read_to_string(dir.join(&name)) else {
+                continue;
+            };
+            let enabled = contents
+                .lines()
+                .next()
+                .map(|l| l.trim() == "enabled")
+                .unwrap_or(false);
+            let interpreter = contents
+                .lines()
+                .find_map(|line| line.strip_prefix("interpreter "))
+                .map(|value| value.trim().to_string())
+                .unwrap_or_default();
+            handlers.push(json!({
+                "name": name,
+                "interpreter": interpreter,
+                "enabled": enabled,
+            }));
+        }
+    }
+    let foreign = handlers.iter().any(|handler| {
+        handler
+            .get("enabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    });
+    json!({
+        "hostArch": arch,
+        "handlers": handlers,
+        "foreignEmulation": foreign,
+    })
+}
+
 /// Serviço `system.*`.
 #[derive(Debug, Clone)]
 pub struct BuiltinService {
     daemon_version: String,
     engine_socket: String,
+    engine_mode: String,
+    runtime: Option<RuntimeHandle>,
     capabilities: Vec<String>,
     probe_cache: Arc<Mutex<Option<(Instant, EngineProbe)>>>,
 }
@@ -312,9 +624,42 @@ impl BuiltinService {
         Self {
             daemon_version: env!("CARGO_PKG_VERSION").to_string(),
             engine_socket: engine_socket.into(),
+            engine_mode: "rootless".to_string(),
+            runtime: None,
             capabilities: METHODS.iter().map(|m| (*m).to_string()).collect(),
             probe_cache: Arc::new(Mutex::new(None)),
         }
+    }
+
+    /// Modo do engine reportado em `system.status`/`system.hello`.
+    pub fn with_engine_mode(mut self, mode: impl Into<String>) -> Self {
+        self.engine_mode = match mode.into().as_str() {
+            "rootful" => "rootful".to_string(),
+            _ => "rootless".to_string(),
+        };
+        self
+    }
+
+    /// Runtime de agente para derivar política efetiva e paths (doctor/report).
+    pub fn with_runtime(mut self, runtime: RuntimeHandle) -> Self {
+        self.runtime = Some(runtime);
+        self
+    }
+
+    fn current_runtime(&self) -> Arc<crate::agent::AgentRuntime> {
+        match &self.runtime {
+            Some(handle) => crate::admin::current_runtime(handle),
+            None => Arc::new(crate::agent::AgentRuntime::from_env()),
+        }
+    }
+
+    fn agent_status_json(&self) -> Value {
+        let policy = self.current_runtime().policy_json();
+        json!({
+            "policy": policy.get("mode").cloned().unwrap_or(json!("trusted")),
+            "execEnabled": policy.get("execEnabled").cloned().unwrap_or(json!(true)),
+            "filesEnabled": policy.get("filesEnabled").cloned().unwrap_or(json!(true)),
+        })
     }
 
     /// Define a lista completa de métodos para `system.capabilities`.
@@ -327,6 +672,119 @@ impl BuiltinService {
 
     pub fn daemon_version(&self) -> &str {
         &self.daemon_version
+    }
+
+    async fn system_engine_start(&self) -> Result<Value, RpcError> {
+        if self.engine_mode == "rootful" {
+            return Err(RpcError::with_data(
+                codes::PODSTACK_UNSUPPORTED,
+                "O engine rootful não é iniciado pelo daemon.",
+                json!({"remediation": "Inicie o podman.socket do sistema manualmente (`sudo systemctl start podman.socket`)."}),
+            ));
+        }
+        let output = tokio::task::spawn_blocking(|| {
+            std::process::Command::new("systemctl")
+                .args(["--user", "start", "podman.socket"])
+                .output()
+        })
+        .await
+        .map_err(|err| RpcError::internal(format!("falha ao executar systemctl: {err}")))?
+        .map_err(|err| {
+            RpcError::with_data(
+                codes::PODSTACK_ENGINE_UNAVAILABLE,
+                "Não foi possível executar `systemctl --user start podman.socket`.",
+                json!({
+                    "detail": redact_str(&err.to_string()),
+                    "remediation": "Inicie o podman.socket manualmente no seu usuário.",
+                    "retryable": true,
+                }),
+            )
+        })?;
+        if !output.status.success() {
+            let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            return Err(RpcError::with_data(
+                codes::PODSTACK_ENGINE_UNAVAILABLE,
+                "Falha ao iniciar o podman.socket do usuário.",
+                json!({
+                    "detail": redact_str(&detail),
+                    "remediation": "Verifique `systemctl --user status podman.socket`.",
+                    "retryable": true,
+                }),
+            ));
+        }
+        if let Ok(mut guard) = self.probe_cache.lock() {
+            *guard = None;
+        }
+        let probe = self.engine_probe().await;
+        Ok(json!({
+            "started": true,
+            "socket": self.engine_socket,
+            "reachable": probe.reachable,
+            "version": probe.version,
+        }))
+    }
+
+    async fn system_report(&self, params: &Value) -> Result<Value, RpcError> {
+        let include_logs = params
+            .get("includeLogs")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let runtime = self.current_runtime();
+        let probe = self.engine_probe().await;
+        let (ok, checks) = doctor_checks(&probe, &runtime, false);
+        let settings = match podstack_core::settings::Settings::load(&runtime.paths.config_file) {
+            Ok(settings) => redact_json(&settings.to_json()),
+            Err(err) => json!({"error": redact_str(&err.to_string())}),
+        };
+        let mut report = Map::new();
+        report.insert("generatedAt".into(), json!(now_rfc3339()));
+        report.insert("daemonVersion".into(), json!(self.daemon_version));
+        report.insert("apiVersion".into(), json!(API_VERSION));
+        report.insert(
+            "platform".into(),
+            json!({"os": std::env::consts::OS, "arch": std::env::consts::ARCH}),
+        );
+        report.insert(
+            "engine".into(),
+            json!({
+                "mode": self.engine_mode,
+                "socket": self.engine_socket,
+                "reachable": probe.reachable,
+                "version": probe.version,
+                "apiVersion": probe.api_version,
+                "note": probe.note,
+            }),
+        );
+        report.insert("settings".into(), settings);
+        report.insert("doctor".into(), json!({"ok": ok, "checks": checks}));
+        report.insert("includeLogs".into(), json!(include_logs));
+        if include_logs {
+            let (logs, truncated) = read_logs(&runtime.paths, &json!({"tail": 10000}), 10000);
+            report.insert(
+                "logs".into(),
+                json!({"lines": logs, "truncated": truncated}),
+            );
+        }
+        let contents = serde_json::to_string_pretty(&Value::Object(report))
+            .map_err(|err| RpcError::internal(err.to_string()))?;
+        let dir = runtime.paths.state_dir.join("reports");
+        let path = dir.join(format!(
+            "report-{}.json",
+            chrono::Utc::now().format("%Y%m%dT%H%M%S%.3fZ")
+        ));
+        crate::admin::write_export_0600(&path, &contents)?;
+        let bytes = contents.len();
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(contents.as_bytes());
+        let mut sha256 = String::with_capacity(64);
+        for byte in digest {
+            sha256.push_str(&format!("{byte:02x}"));
+        }
+        Ok(json!({
+            "path": path.to_string_lossy(),
+            "bytes": bytes,
+            "sha256": sha256,
+        }))
     }
 
     async fn engine_probe(&self) -> EngineProbe {
@@ -375,14 +833,14 @@ impl RpcService for BuiltinService {
                         "podman": {
                             "apiVersion": API_VERSION,
                             "socket": self.engine_socket,
-                            "mode": "rootless",
+                            "mode": self.engine_mode,
                         }
                     })))
                 }
                 "system.status" => {
                     let probe = self.engine_probe().await;
                     let mut engine = Map::new();
-                    engine.insert("mode".to_string(), json!("rootless"));
+                    engine.insert("mode".to_string(), json!(self.engine_mode));
                     engine.insert("socket".to_string(), json!(self.engine_socket));
                     engine.insert("reachable".to_string(), json!(probe.reachable));
                     engine.insert(
@@ -401,11 +859,7 @@ impl RpcService for BuiltinService {
                         "daemonVersion": self.daemon_version,
                         "state": "ok",
                         "engine": Value::Object(engine),
-                        "agent": {
-                            "policy": "trusted",
-                            "execEnabled": true,
-                            "filesEnabled": true,
-                        }
+                        "agent": self.agent_status_json(),
                     })))
                 }
                 "system.capabilities" => Some(Ok(json!({
@@ -413,6 +867,59 @@ impl RpcService for BuiltinService {
                     "daemonVersion": self.daemon_version,
                     "methods": self.capabilities,
                 }))),
+                "system.doctor" => {
+                    let deep = params.get("deep").and_then(Value::as_bool).unwrap_or(false);
+                    let probe = self.engine_probe().await;
+                    let runtime = self.current_runtime();
+                    let (ok, checks) = doctor_checks(&probe, &runtime, deep);
+                    Some(Ok(json!({"ok": ok, "checks": checks})))
+                }
+                "system.report" => Some(self.system_report(&params).await),
+                "system.disk" => {
+                    let runtime = self.current_runtime();
+                    let paths = &runtime.paths;
+                    let threshold = 90.0f64;
+                    let mut filesystems = Vec::new();
+                    let mut errors = Vec::new();
+                    let targets = [
+                        (Path::new("/"), "root"),
+                        (paths.state_dir.as_path(), "state"),
+                        (paths.data_dir.as_path(), "data"),
+                    ];
+                    for (path, kind) in targets {
+                        if !path.exists() {
+                            let _ = std::fs::create_dir_all(path);
+                        }
+                        match statvfs_json(path, kind) {
+                            Ok(value) => filesystems.push(value),
+                            Err(err) => errors.push(json!(redact_str(&err))),
+                        }
+                    }
+                    let low = filesystems.iter().any(|fs| {
+                        fs.get("usedPercent")
+                            .and_then(Value::as_f64)
+                            .map(|used| used >= threshold)
+                            .unwrap_or(false)
+                    });
+                    Some(Ok(json!({
+                        "checkedAt": now_rfc3339(),
+                        "thresholdPercent": threshold,
+                        "low": low,
+                        "filesystems": filesystems,
+                        "errors": errors,
+                    })))
+                }
+                "system.emulation" => Some(Ok(emulation_json())),
+                "system.logs" => {
+                    let runtime = self.current_runtime();
+                    let (lines, truncated) = read_logs(&runtime.paths, &params, 500);
+                    Some(Ok(json!({
+                        "lines": lines,
+                        "truncated": truncated,
+                        "count": lines.len(),
+                    })))
+                }
+                "system.engineStart" => Some(self.system_engine_start().await),
                 _ => None,
             }
         })
@@ -613,5 +1120,149 @@ mod tests {
         assert_eq!(status["engine"]["socket"], json!(""));
         assert!(status["engine"]["note"].as_str().is_some());
         assert!(started.elapsed() < Duration::from_millis(200));
+    }
+
+    fn temp_service() -> (tempfile::TempDir, BuiltinService) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut paths = Paths::from_env();
+        paths.runtime_dir = dir.path().join("runtime");
+        paths.control_socket = paths.runtime_dir.join("control.sock");
+        paths.agent_socket = paths.runtime_dir.join("agent.sock");
+        paths.data_dir = dir.path().join("data");
+        paths.config_file = dir.path().join("config.json");
+        paths.state_dir = dir.path().join("state");
+        paths.audit_dir = paths.state_dir.join("agent");
+        paths.token_dir = paths.data_dir.join("agent").join("tokens");
+        paths.podman_socket = dir.path().join("podman.sock");
+        std::fs::create_dir_all(&paths.runtime_dir).expect("runtime");
+        std::fs::create_dir_all(&paths.audit_dir).expect("audit");
+        std::fs::create_dir_all(&paths.token_dir).expect("tokens");
+        let settings = podstack_core::settings::Settings::defaults_for(&paths);
+        settings.save(&paths.config_file).expect("config");
+        let runtime = crate::agent::AgentRuntime::for_paths(paths);
+        let handle = crate::admin::runtime_handle(runtime);
+        let service = BuiltinService::new(dir.path().join("podman.sock").to_string_lossy())
+            .with_runtime(handle);
+        (dir, service)
+    }
+
+    async fn call_method(service: &BuiltinService, method: &str, params: Value) -> Value {
+        let ctx = CallContext::default();
+        service
+            .handle(method, params, &ctx)
+            .await
+            .expect("handle Some")
+            .unwrap_or_else(|err| panic!("{method} falhou: {err:?}"))
+    }
+
+    #[tokio::test]
+    async fn doctor_report_disk_emulation_and_logs_are_real_and_redacted() {
+        let (dir, service) = temp_service();
+        let doctor = call_method(&service, "system.doctor", json!({"deep": true})).await;
+        assert_eq!(doctor["ok"], json!(false));
+        let checks = doctor["checks"].as_array().expect("checks");
+        let ids: Vec<&str> = checks
+            .iter()
+            .filter_map(|c| c.get("id").and_then(Value::as_str))
+            .collect();
+        assert!(ids.contains(&"daemon.socket"));
+        assert!(ids.contains(&"engine.socket"));
+        assert!(ids.contains(&"config"));
+        assert!(ids.contains(&"kvm"));
+        assert!(ids.contains(&"tokens.dir"));
+        let engine = checks
+            .iter()
+            .find(|c| c["id"] == json!("engine.socket"))
+            .unwrap();
+        assert_eq!(engine["status"], json!("error"));
+        assert!(engine["remediation"]
+            .as_str()
+            .unwrap()
+            .contains("podman.socket"));
+
+        let report = call_method(&service, "system.report", json!({"includeLogs": true})).await;
+        let report_path = report["path"].as_str().expect("path");
+        assert!(report_path.starts_with(
+            &dir.path()
+                .join("state")
+                .join("reports")
+                .to_string_lossy()
+                .into_owned()
+        ));
+        let metadata = std::fs::metadata(report_path).expect("report meta");
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+        let contents = std::fs::read_to_string(report_path).expect("report");
+        assert_eq!(report["bytes"], json!(contents.len()));
+        assert_eq!(report["sha256"].as_str().unwrap().len(), 64);
+        let parsed: Value = serde_json::from_str(&contents).expect("report json");
+        assert_eq!(parsed["daemonVersion"], json!(env!("CARGO_PKG_VERSION")));
+        assert!(parsed["settings"].get("agent.policy").is_some());
+        assert!(parsed["doctor"]["checks"].is_array());
+        assert!(parsed["logs"]["lines"].is_array());
+        assert!(!contents.contains("tok_test_secret"));
+
+        let disk = call_method(&service, "system.disk", json!({})).await;
+        assert!(disk["checkedAt"].is_string());
+        assert!(disk["thresholdPercent"].as_f64().is_some());
+        assert!(disk["low"].is_boolean());
+        assert!(!disk["filesystems"].as_array().unwrap().is_empty());
+        assert!(disk["errors"].is_array());
+
+        let emu = call_method(&service, "system.emulation", json!({})).await;
+        assert!(!emu["hostArch"].as_str().unwrap().is_empty());
+        assert!(emu["handlers"].is_array());
+        assert!(emu["foreignEmulation"].is_boolean());
+
+        // Logs: filtro por nível/componente, tail e redaction.
+        let logs_dir = dir.path().join("state").join("logs");
+        std::fs::create_dir_all(&logs_dir).expect("logs dir");
+        std::fs::write(
+            logs_dir.join("daemon.log"),
+            concat!(
+                "{\"ts\":\"2026-12-25T10:00:00Z\",\"level\":\"info\",\"component\":\"rpc\",\"message\":\"ok info\"}\n",
+                "{\"ts\":\"2026-12-25T10:01:00Z\",\"level\":\"warn\",\"component\":\"api\",\"message\":\"Authorization: Bearer super-secret-token\"}\n",
+                "{\"ts\":\"2026-12-25T10:02:00Z\",\"level\":\"warn\",\"component\":\"api\",\"message\":\"segunda\"}\n",
+            ),
+        )
+        .expect("log file");
+        let logs = call_method(
+            &service,
+            "system.logs",
+            json!({"level": "warn", "component": "api", "tail": 5}),
+        )
+        .await;
+        let lines = logs["lines"].as_array().expect("lines");
+        assert_eq!(lines.len(), 2);
+        let joined = lines
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(joined.contains("segunda"));
+        assert!(!joined.contains("super-secret-token"));
+        assert_eq!(logs["truncated"], json!(false));
+        let tailed = call_method(&service, "system.logs", json!({"tail": 1})).await;
+        assert_eq!(tailed["lines"].as_array().unwrap().len(), 1);
+        assert_eq!(tailed["truncated"], json!(true));
+    }
+
+    #[tokio::test]
+    async fn engine_start_rejects_rootful_with_remediation() {
+        let service = BuiltinService::new("").with_engine_mode("rootful");
+        let ctx = CallContext::default();
+        let err = service
+            .handle("system.engineStart", json!({}), &ctx)
+            .await
+            .expect("Some")
+            .expect_err("rootful recusado");
+        assert_eq!(err.code, codes::PODSTACK_UNSUPPORTED);
+        assert!(err
+            .data
+            .as_ref()
+            .and_then(|d| d.get("remediation"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .contains("systemctl"));
     }
 }

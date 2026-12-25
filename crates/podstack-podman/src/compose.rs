@@ -501,7 +501,12 @@ pub async fn logs_subscribe(inner: &Arc<Inner>, params: &Value) -> HandlerResult
     let follow_param = param_bool(params, &["follow"]);
     let window_raw = param_f64(
         params,
-        &["followSeconds", "follow_seconds", "durationSeconds"],
+        &[
+            "followSeconds",
+            "follow_seconds",
+            "forSeconds",
+            "durationSeconds",
+        ],
     );
     let window = window_raw.unwrap_or(1.0).clamp(0.0, 10.0);
     let follow = follow_param.unwrap_or(true) && window > 0.0;

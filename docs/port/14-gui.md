@@ -92,7 +92,10 @@ aplicados no `AppModel` com `cx.notify()`.
   restart|delete|clone|update|logs/console.read|stats|snapshots.list|create|
   restore|remove|ports.list|set|files.list`, `settings.get|schema|set`,
   `agent.connections.list|revoke|revokeAll`, `agent.approvals.list|decide`
-  (`allow-once`/`deny`), `audit.query`.
+  (`allow-once`/`deny`), `audit.query` (filtros enviados como `client`/`result`; a coluna de
+  cliente lê `client.id`/`client.name` do objeto e o resultado lê `result.status`/`code`).
+  A política exibida em Agentes vem de `settings.get` (o daemon também deriva
+  `system.status.agent` dos mesmos settings).
 - **Fallback**: `METHOD_NOT_FOUND` ou `PODSTACK_NOT_IMPLEMENTED` mapeiam para
   `MethodUnavailable` → estado esvaziado + aviso dispensável ("Recursos
   parciais neste daemon") e linha em Eventos recentes. Para `settings.*`, se

@@ -2202,17 +2202,44 @@ impl AuditEventVm {
     }
 }
 
-fn parse_audit_result(item: &Value) -> AuditResult {
-    let raw = str_field(item, &["result", "outcome", "status"]).unwrap_or_default();
-    let decision = str_field(item, &["decision"]).unwrap_or_default();
-    let combined = format!(
-        "{} {}",
-        raw.to_ascii_lowercase(),
-        decision.to_ascii_lowercase()
-    );
-    if combined.contains("error") || combined.contains("failed") || combined.contains("erro") {
-        return AuditResult::Error;
+fn audit_client_label(entry: &Value) -> Option<String> {
+    match value_field(entry, &["client", "clientName", "agent"])? {
+        Value::String(text) if !text.trim().is_empty() => Some(text.clone()),
+        Value::Object(object) => object
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|name| !name.trim().is_empty())
+            .or_else(|| {
+                object
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.trim().is_empty())
+            })
+            .map(str::to_string),
+        _ => None,
     }
+}
+
+fn parse_audit_result(item: &Value) -> AuditResult {
+    let result_value = value_field(item, &["result", "outcome"]);
+    let mut parts: Vec<String> = Vec::new();
+    match result_value {
+        Some(Value::String(text)) => parts.push(text.clone()),
+        Some(Value::Object(object)) => {
+            for key in ["status", "code", "message"] {
+                if let Some(text) = object.get(key).and_then(Value::as_str) {
+                    parts.push(text.to_string());
+                }
+            }
+        }
+        _ => {}
+    }
+    for key in ["status", "code", "decision"] {
+        if let Some(text) = item.get(key).and_then(Value::as_str) {
+            parts.push(text.to_string());
+        }
+    }
+    let combined = parts.join(" ").to_ascii_lowercase();
     if combined.contains("timeout") || combined.contains("expired") || combined.contains("esgotado")
     {
         return AuditResult::DeniedTimeout;
@@ -2224,10 +2251,14 @@ fn parse_audit_result(item: &Value) -> AuditResult {
     if combined.contains("denied") || combined.contains("deny") || combined.contains("negad") {
         return AuditResult::DeniedUser;
     }
-    if combined.contains("user")
-        || combined.contains("você")
-        || combined.contains("approved-once")
+    if combined.contains("error") || combined.contains("failed") || combined.contains("erro") {
+        return AuditResult::Error;
+    }
+    if combined.contains("approved-once")
+        || combined.contains("approved-session")
         || combined.contains("approved")
+        || combined.contains("user")
+        || combined.contains("você")
     {
         return AuditResult::AllowedUser;
     }
@@ -2255,8 +2286,7 @@ pub fn parse_audit_events(result: &Value) -> Vec<AuditEventVm> {
             let id = str_field(entry, &["id", "eventId", "event_id"])
                 .or_else(|| str_field(record, &["id"]))
                 .unwrap_or_else(|| format!("ev_{seq:06}"));
-            let client = str_field(entry, &["client", "clientName", "agent"])
-                .unwrap_or_else(|| "—".to_string());
+            let client = audit_client_label(entry).unwrap_or_else(|| "—".to_string());
             let session = str_field(entry, &["session", "sessionId"]).unwrap_or_default();
             let session = if session.len() == 36 && session.contains('-') {
                 session.chars().take(4).collect()
@@ -2883,6 +2913,85 @@ mod tests {
             parse_audit_result(&json!({"result": "denied-policy"})),
             AuditResult::DeniedPolicy
         );
+        // Formato real do daemon: client/result como objetos.
+        let real = parse_audit_events(&json!({
+            "items": [{
+                "seq": 7,
+                "ts": "2026-12-25T10:00:00Z",
+                "client": {"id": "claude-code", "name": "Claude Code", "version": "2.1.0", "pid": 42},
+                "tool": "podstack_containers_list",
+                "capability": "containers.list",
+                "risk": 0,
+                "decision": "auto-allow",
+                "result": {"status": "ok", "bytes": 10},
+                "target": "web",
+                "durationMs": 15
+            }],
+            "total": 1
+        }));
+        assert_eq!(real.len(), 1);
+        assert_eq!(real[0].client, "Claude Code");
+        assert_eq!(real[0].result, AuditResult::AllowedAuto);
+        assert_eq!(
+            parse_audit_result(&json!({
+                "result": {"status": "error", "code": "PODSTACK_PERMISSION_DENIED"},
+                "decision": "denied-policy"
+            })),
+            AuditResult::DeniedPolicy
+        );
+        assert_eq!(
+            parse_audit_result(&json!({
+                "result": {"status": "error", "code": "PODSTACK_CONSENT_REQUIRED"},
+                "decision": "timeout"
+            })),
+            AuditResult::DeniedTimeout
+        );
+        assert_eq!(
+            parse_audit_result(&json!({
+                "result": {"status": "error", "code": "PODSTACK_CONSENT_REQUIRED"},
+                "decision": "denied-user"
+            })),
+            AuditResult::DeniedUser
+        );
+        assert_eq!(
+            parse_audit_result(&json!({
+                "result": {"status": "ok"},
+                "decision": "approved-once"
+            })),
+            AuditResult::AllowedUser
+        );
+        assert_eq!(
+            parse_audit_result(&json!({
+                "result": {"status": "error"},
+                "decision": "auto-allow"
+            })),
+            AuditResult::Error
+        );
+
+        // Formato retornado por agent.connections.list (token + auditoria).
+        let server_conns = parse_connections(&json!({
+            "items": [{
+                "id": "claude-code",
+                "session": "a1b2c3d4",
+                "client": "Claude Code",
+                "scope": "trusted",
+                "since": "2026-12-25T09:00:00Z",
+                "lastAction": "podstack_containers_list",
+                "callsAllowed": 2,
+                "callsDenied": 1,
+                "pid": 42
+            }],
+            "total": 1
+        }));
+        assert_eq!(server_conns.len(), 1);
+        assert_eq!(server_conns[0].id, "claude-code");
+        assert_eq!(server_conns[0].client, "Claude Code");
+        assert_eq!(server_conns[0].short_session(), "a1b2");
+        assert_eq!(server_conns[0].scope, ConnectionScope::Full);
+        assert_eq!(server_conns[0].calls_allowed, 2);
+        assert_eq!(server_conns[0].calls_denied, 1);
+        assert_eq!(server_conns[0].pid, Some(42));
+
         // Redaction no inspect: raw_pretty não expõe segredo de Env.
         let inspect = parse_container_inspect(&json!({
             "Config": {"Env": ["DB_PASSWORD=super-secreto"]}
