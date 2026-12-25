@@ -3,10 +3,7 @@
 //! SHA-256, tar mínimo próprio e compressão via zstd (sem dep externa).
 
 use crate::error::{invalid_params, io_error, unsupported};
-use crate::util::{
-    atomic_write, ensure_private_dir, has_control_chars, now_iso, resolve_binary_aliases,
-    valid_machine_name, valid_ssh_user,
-};
+use crate::util::{ensure_private_dir, now_iso, resolve_binary_aliases, valid_ssh_user};
 use podstack_protocol::RpcError;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -770,9 +767,6 @@ fn extract_stream<R: Read>(
             "",
         ));
     }
-    let _ = has_control_chars;
-    let _ = valid_machine_name;
-    let _ = atomic_write;
     Ok(manifest)
 }
 

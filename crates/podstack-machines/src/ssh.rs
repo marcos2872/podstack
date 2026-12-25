@@ -5,8 +5,8 @@
 use crate::error::{conflict, invalid_params, io_error, timeout, unsupported};
 use crate::model::MachineMeta;
 use crate::util::{
-    atomic_write, ensure_private_dir, has_control_chars, set_mode, valid_machine_name,
-    valid_ssh_user,
+    atomic_write, ensure_private_dir, has_control_chars, set_mode, truncate_utf8,
+    valid_machine_name, valid_ssh_user,
 };
 use podstack_protocol::RpcError;
 use serde_json::{json, Value};
@@ -503,9 +503,7 @@ fn detail_text(stderr: &[u8], stdout: &[u8]) -> String {
     if text.is_empty() {
         text = String::from_utf8_lossy(stdout).trim().to_string();
     }
-    if text.len() > 4096 {
-        text.truncate(4096);
-    }
+    truncate_utf8(&mut text, 4096);
     text
 }
 
@@ -1150,6 +1148,15 @@ pub fn collect_stats(machine: &MachineMeta, state: &mut StatsState) -> Result<Va
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detail_text_truncates_on_utf8_boundary() {
+        let stderr = format!("{}é", "a".repeat(4095));
+        assert_eq!(stderr.len(), 4097);
+        let detail = detail_text(stderr.as_bytes(), b"");
+        assert_eq!(detail.len(), 4095);
+        assert!(detail.chars().all(|c| c == 'a'));
+    }
 
     #[test]
     fn ssh_config_block_is_idempotent_and_preserves_third_party() {

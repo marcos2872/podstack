@@ -2327,6 +2327,30 @@ while True:
             .find(|p| p["guestPort"] == json!(90))
             .expect("porta web");
         assert_eq!(web["exposeLan"], json!(true));
+
+        // Plano de dry-run do CLI (`machines.ports.list` + nova porta) precisa
+        // ser aceito pelo handler real de `machines.ports.set`.
+        let listed = service
+            .dispatch("machines.ports.list", json!({ "id": id }))
+            .unwrap();
+        let mut planned = listed["items"].as_array().unwrap().clone();
+        planned.push(json!({
+            "hostPort": 38091,
+            "guestPort": 91,
+            "protocol": "tcp",
+            "exposeLan": false
+        }));
+        let applied = service
+            .dispatch("machines.ports.set", json!({ "id": id, "ports": planned }))
+            .unwrap();
+        assert!(
+            applied["ports"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["guestPort"] == json!(91)),
+            "porta do plano aplicada: {applied}"
+        );
     }
 
     #[test]
@@ -2652,6 +2676,63 @@ while True:
         assert_eq!(meta["state"], "error");
         assert!(!meta["error"].as_str().unwrap_or("").is_empty());
         assert_ne!(meta["state"], "starting");
+    }
+
+    #[test]
+    fn persist_failure_after_disk_resize_restarts_running_vm() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut env = EnvGuard::new();
+        let fakes = setup_fakes(&mut env);
+        seed_image(&fakes.data_dir);
+        let service = MachinesService::with_data_dir(fakes.data_dir.to_string_lossy());
+        let machine = create_machine(&service, "dev", false);
+        let id = machine["id"].as_str().unwrap().to_string();
+        let disk_before = machine["diskBytes"].as_i64().unwrap();
+        let dir = fakes.data_dir.join(&id);
+        // Torna config.json um diretório: resize tem sucesso, persist falha.
+        let config_path = dir.join("config.json");
+        fs::remove_file(&config_path).unwrap();
+        fs::create_dir_all(&config_path).unwrap();
+
+        let err = service
+            .dispatch(
+                "machines.update",
+                json!({"id": "dev", "diskBytes": disk_before + 1024 * 1024 * 1024}),
+            )
+            .unwrap_err();
+        assert!(
+            err.message.contains("metadados"),
+            "erro inesperado: {err:?}"
+        );
+        assert!(
+            err.message.contains("religada") || err.message.contains("não reiniciou"),
+            "erro deveria informar estado da VM: {err:?}"
+        );
+
+        // Stop removeu o pidfile; a recuperação precisa ter iniciado o QEMU.
+        let pid_path = dir.join("qemu.pid");
+        assert!(
+            pid_path.is_file(),
+            "VM que estava rodando não foi religada após falha de persistência"
+        );
+        let pid: i64 = fs::read_to_string(&pid_path)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(
+            qemu::process_matches(pid, &id),
+            "processo fake-qemu da recuperação não está vivo (pid {pid})"
+        );
+
+        // O estado recuperado em memória não deve ter ficado em transição; o
+        // índice preserva os metadados anteriores (disco antigo).
+        let after = service
+            .dispatch("machines.get", json!({"id": "dev"}))
+            .unwrap();
+        assert_ne!(after["state"], "starting");
+        assert_ne!(after["state"], "stopping");
+        assert_eq!(after["state"], "running");
     }
 
     #[test]

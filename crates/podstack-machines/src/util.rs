@@ -187,6 +187,24 @@ pub fn atomic_write(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()>
     Ok(())
 }
 
+/// Maior índice `<= max` que é fronteira válida de caractere UTF-8 em `text`.
+pub fn floor_char_boundary(text: &str, max: usize) -> usize {
+    if text.len() <= max {
+        return text.len();
+    }
+    let mut end = max;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    end
+}
+
+/// Trunca `text` no máximo de bytes indicado sem quebrar UTF-8.
+pub fn truncate_utf8(text: &mut String, max: usize) {
+    let end = floor_char_boundary(text, max);
+    text.truncate(end);
+}
+
 /// Resolve um binário: override (env), caminho absoluto ou busca no PATH.
 pub fn resolve_binary_aliases(bin_var: &str, legacy_var: &str, fallback: &str) -> Option<String> {
     if let Some(v) = resolve_binary(bin_var, fallback) {

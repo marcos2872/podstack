@@ -5,7 +5,7 @@
 use crate::error::{conflict, invalid_params, io_error, timeout, unsupported};
 use crate::model::MachineMeta;
 use crate::qmp::QmpClient;
-use crate::util::{is_executable, resolve_binary, set_mode};
+use crate::util::{is_executable, resolve_binary, set_mode, truncate_utf8};
 use podstack_protocol::RpcError;
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
@@ -813,20 +813,16 @@ pub fn start(spec: &QemuSpec) -> Result<(), RpcError> {
     }
     if let Some(status) = exit_status {
         if !status.success() {
-            let detail = fs::read_to_string(&err_log).unwrap_or_default();
-            let detail = detail.trim();
-            let detail = if detail.len() > 4096 {
-                &detail[..4096]
-            } else {
-                detail
-            };
+            let raw_detail = fs::read_to_string(&err_log).unwrap_or_default();
+            let mut detail = raw_detail.trim().to_string();
+            truncate_utf8(&mut detail, 4096);
             let _ = fs::remove_file(&err_log);
             return Err(io_error(
                 "Não foi possível iniciar o QEMU.",
                 if detail.is_empty() {
                     format!("{executable} encerrou com {status}")
                 } else {
-                    detail.to_string()
+                    detail
                 },
             ));
         }
@@ -1030,12 +1026,8 @@ fn run_command_cancellable(
         let _ = err.read_to_end(&mut stderr);
     }
     if !status.success() {
-        let detail = String::from_utf8_lossy(&stderr).trim().to_string();
-        let detail = if detail.len() > 4096 {
-            detail[..4096].to_string()
-        } else {
-            detail
-        };
+        let mut detail = String::from_utf8_lossy(&stderr).trim().to_string();
+        truncate_utf8(&mut detail, 4096);
         return Err(io_error(
             "O comando qemu-img falhou.",
             if detail.is_empty() {
@@ -1205,6 +1197,17 @@ mod tests {
         assert!(joined.contains("hda-duplex,audiodev=audio0"));
         assert!(joined.contains("-daemonize"));
         assert!(joined.contains("-pidfile /tmp/m/qemu.pid"));
+    }
+
+    #[test]
+    fn truncate_utf8_keeps_valid_boundary() {
+        let mut detail = format!("{}é", "a".repeat(4095));
+        truncate_utf8(&mut detail, 4096);
+        assert_eq!(detail.len(), 4095);
+        assert_eq!(detail, "a".repeat(4095));
+        let mut ok = format!("{}é", "a".repeat(4094));
+        truncate_utf8(&mut ok, 4096);
+        assert_eq!(ok, "a".repeat(4094) + "é");
     }
 
     #[test]

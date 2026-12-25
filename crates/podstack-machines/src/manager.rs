@@ -831,6 +831,33 @@ impl Manager {
         self.persist_and_start_restart(meta)
     }
 
+    /// Religa a VM mesmo quando a persistência de metadados está falhando
+    /// (ex.: update de disco em que o store recusou a gravação): o processo
+    /// volta a rodar e a persistência é melhor esforço.
+    fn restart_vm_best_effort(&self, meta: &mut MachineMeta) -> Result<(), RpcError> {
+        let dir = self.machine_dir(&meta.id)?;
+        let probe = self.probe_spec(meta, &dir);
+        if !qemu::is_running(&probe) {
+            let (code, vars) = qemu::resolve_firmware(&meta.arch, &dir)?;
+            let mount_specs = virtiofs::start_mounts(meta, &dir)?;
+            let spec = QemuSpec::from_meta(meta, &dir, code, vars, mount_specs);
+            if let Err(e) = qemu::start(&spec) {
+                let _ = virtiofs::stop_machine_virtiofs(&dir);
+                meta.state = "error".into();
+                meta.error = err_text(&e);
+                let _ = self.store.persist(meta);
+                return Err(e);
+            }
+        }
+        meta.state = "running".into();
+        meta.error.clear();
+        if meta.last_boot_at.is_empty() {
+            meta.last_boot_at = now_iso();
+        }
+        let _ = self.store.persist(meta);
+        Ok(())
+    }
+
     pub fn start(&self, id_or_name: &str) -> Result<MachineMeta, RpcError> {
         let mut meta = self.load(id_or_name)?;
         if matches!(meta.state.as_str(), "deleting" | "deleted") {
@@ -1022,10 +1049,30 @@ impl Manager {
         }
         if let Err(e) = self.store.persist(&meta) {
             if resized {
-                return Err(io_error(
-                    "O disco cresceu, mas não foi possível salvar os metadados da machine.",
-                    err_text(&e),
-                ));
+                // O disco físico já cresceu e não pode ser encolhido com
+                // segurança; restaura os recursos anteriores em memória e
+                // religa a VM para não deixar parada uma VM que rodava.
+                let mut rollback = original.clone();
+                let restart = if was_running {
+                    self.restart_vm_best_effort(&mut rollback)
+                } else {
+                    Ok(())
+                };
+                return match restart {
+                    Ok(()) if was_running => Err(io_error(
+                        "O disco cresceu, mas não foi possível salvar os metadados da machine; a machine anterior foi religada.",
+                        err_text(&e),
+                    )),
+                    Ok(()) => Err(io_error(
+                        "O disco cresceu, mas não foi possível salvar os metadados da machine.",
+                        err_text(&e),
+                    )),
+                    Err(restart_err) => Err(conflict_hint(
+                        "O disco cresceu, os metadados falharam e a machine não reiniciou.",
+                        format!("{}; {}", err_text(&e), err_text(&restart_err)),
+                        "Verifique o disco e inicie a machine manualmente.",
+                    )),
+                };
             }
             update_error = Some(e);
         }
@@ -1891,7 +1938,6 @@ impl Manager {
                 e.to_string(),
             )
         })?;
-        let _ = &existing;
         progress("disk", 20);
         let flattened = target_dir.join("disk.qcow2");
         if let Err(e) = qemu::flatten_disk(
