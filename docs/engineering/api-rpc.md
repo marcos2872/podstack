@@ -109,11 +109,11 @@ interface Subscription { subscriptionId: string }
 | `system.hello` | `{client, version, api}` | `{apiVersion, daemonVersion, podman:{apiVersion, socket, mode}}` |
 | `system.status` | `{}` | `{apiVersion, daemonVersion, state, engine:{mode, socket, reachable, version, apiVersion, note?}, agent:{policy, execEnabled, filesEnabled}}` — `engine.reachable` é sondado de forma assíncrona e curta em `GET /version` (fallback `/_ping`); `engine.version`/`engine.apiVersion` vêm do Podman (ou `null`); `note` só aparece quando o socket está indisponível/timeout/resposta inválida |
 | `system.doctor` | `{deep?:bool}` | `{ok, checks:[{id,status,detail,remediation}]}` (checks reais: daemon/engine/config; `detail` de `engine.socket` usa o socket configurado/ativo; `deep` inclui kvm/tokens) |
-| `system.report` | `{includeLogs?:bool}` | `{path, bytes, sha256}` (JSON `0600` em `<state>/reports`, settings redigidas, doctor/engine; logs de `<state>/logs` se `includeLogs`) |
+| `system.report` | `{includeLogs?:bool}` | `{path, bytes, sha256}` (JSON `0600` em `<state>/reports`, settings redigidas, doctor/engine; logs de `<state>/logs` se `includeLogs`, com o mesmo cap total de 4 MiB de texto JSON-escapado) |
 | `system.df` | `{detailed?:bool}` | `{json, detailed, sections, totalReclaimableBytes}` (implementado no `EngineService` via Libpod `/system/df`) |
 | `system.stats.subscribe` | `{intervalSeconds?}` | `{subscriptionId, intervalSeconds, ts, host, containers, samples:[{ts,host,containers}], samplesCount:1, truncated:false, dropped:0}` — **coleta única** (sem thread/notificações) |
 | `system.stats.unsubscribe` | `{subscriptionId}` | `{subscriptionId, cancelled:false}` (compatibilidade; sem assinatura persistente) |
-| `system.logs` | `{since?, level?, component?, tail?, follow?, followSeconds?}` | `{lines:string[], truncated, count}` (lê `<state>/logs/*.{log,jsonl,txt}` em `spawn_blocking`, tail limitado memória, scan por arquivo limitado a 8 MiB a partir do fim e linhas > 256 KiB ignoradas; `follow:true`/`followSeconds` acompanha anexos por até 60 s usando o offset real consumido, revalida inode/prefixo (truncate/regrow relê do 0) e descarta linha sem newline maior que o teto de varredura; redigido; vazio se ausente) |
+| `system.logs` | `{since?, level?, component?, tail?, follow?, followSeconds?}` | `{lines:string[], truncated, count}` (lê `<state>/logs/*.{log,jsonl,txt}` em `spawn_blocking`, tail limitado memória, scan por arquivo limitado a 8 MiB a partir do fim, linhas > 256 KiB ignoradas e cap total de 4 MiB de texto JSON-escapado mantendo as linhas mais recentes e marcando `truncated:true`; `follow:true`/`followSeconds` acompanha anexos por até 60 s usando o offset real consumido, revalida inode/prefixo (truncate/regrow relê do 0) e descarta linha sem newline maior que o teto de varredura; redigido; vazio se ausente) |
 | `system.engineStart` | `{}` | `{started, socket, reachable, version?}` (`systemctl --user start podman.socket`; rootful → `PODSTACK_UNSUPPORTED`) |
 
 #### `system.report`
@@ -121,7 +121,8 @@ interface Subscription { subscriptionId: string }
 `params`: `{includeLogs?: bool}`. O report é JSON `0600` (não tar.gz) e devolve
 `{path, bytes, sha256}`. Com `includeLogs:true`, inclui até 7 dias de logs do usuário
 (daemon/GUI/CLI/setup/update) e os logs root do uid via `GetLogs`, com cap de 10.000 linhas por
-componente e 5 MB no total, aplicando redaction incondicional. `GetLogs` é `auth_admin` no polkit:
+componente e 5 MB no total (e o mesmo cap de 4 MiB de texto JSON-escapado no bloco `logs`,
+marcando `logs.truncated`), aplicando redaction incondicional. `GetLogs` é `auth_admin` no polkit:
 peça `includeLogs` só de forma explícita. `diagnostics.includeLogs` é **opt-in** (`false` por
 padrão); nada é enviado.
 
@@ -609,7 +610,7 @@ Erros da área: `PODSTACK_INVALID_PARAMS` (parâmetros/ID ausente), `PODSTACK_NO
 | Método | Params | Result |
 |---|---|---|
 | `compose.projects.list` | `{}` | `{items: ComposeProject[], total}` |
-| `compose.up` | `{projectPath, file?, detach?, service?\|services?}` | `{projectPath, service, services, action, ok:true}` |
+| `compose.up` | `{projectPath, file?, detach?, service?\|services?}` | `{projectPath, service, services, action, ok:true}` (`file` relativo é resolvido contra `projectPath` e validado em `agent.allowedLocalPaths`; o `file` é preservado mesmo quando `projectDir` também é informado no MCP) |
 | `compose.down` | `{projectPath, volumes?}` | `{projectPath, action, ok:true}` |
 | `compose.restart` / `stop` / `start` | `{projectPath, service?}` | `{projectPath, service, action, ok:true}` |
 | `compose.logs.subscribe` | `{project, service?}` | `{subscriptionId, project}` + `compose.logs.delta {service, containerId, line}` |

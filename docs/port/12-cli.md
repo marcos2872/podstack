@@ -140,8 +140,10 @@ sucesso; em modo humano o exit remoto (0–255) é devolvido.
   `METHOD_NOT_FOUND`) até estado terminal, com timeout (`--timeout`, default
   30 s). `job ls/get/wait/cancel` usam `operations.*` com fallback `jobs.*`.
   Estados `failed`/`error` viram erro; `cancelled` → exit 9.
-- `--dry-run` nunca envia mutação; devolve plano local redigido. `--yes` só
-  confirma localmente operações destrutivas (rm/prune/delete/restore/reset/
+- `--dry-run` nunca envia mutação; devolve plano local redigido. `machine port
+  add/rm --dry-run` consulta `machines.ports.list` e devolve em
+  `params.ports` a lista completa que `machines.ports.set` receberia. `--yes`
+  só confirma localmente operações destrutivas (rm/prune/delete/restore/reset/
   down/remove-docker); a política real continua no daemon.
 
 ## 6. Descoberta (`capabilities`/`schema`) e contextos
