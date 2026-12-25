@@ -46,3 +46,4 @@ packaging/selinux/tmp/
 
 # Rust
 /target/
+/target-mcp/
