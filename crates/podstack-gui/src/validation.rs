@@ -17,6 +17,7 @@ pub enum FieldError {
     MemoryMin,
     DiskMin,
     UserInvalid,
+    CommandInvalid,
     PhraseMismatch,
     SnapshotNameInvalid,
 }
@@ -37,6 +38,7 @@ impl FieldError {
             FieldError::MemoryMin => "memória mínima de 1 GiB",
             FieldError::DiskMin => "disco mínimo de 1 GiB",
             FieldError::UserInvalid => "usuário inválido",
+            FieldError::CommandInvalid => "comando inválido",
             FieldError::PhraseMismatch => "frase de confirmação não confere",
             FieldError::SnapshotNameInvalid => "nome de snapshot inválido",
         }

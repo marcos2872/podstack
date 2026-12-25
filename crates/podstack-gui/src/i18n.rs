@@ -103,6 +103,9 @@ pub fn field_error_text(err: &FieldError) -> String {
         FieldError::MemoryMin => t!("Memória mínima de 1 GiB").to_string(),
         FieldError::DiskMin => t!("Disco mínimo de 1 GiB").to_string(),
         FieldError::UserInvalid => t!("Usuário inválido (minúsculas, números, _ e -)").to_string(),
+        FieldError::CommandInvalid => {
+            t!("Comando inválido: aspas ou escape sem fechamento").to_string()
+        }
         FieldError::PhraseMismatch => t!("Frase de confirmação não confere").to_string(),
         FieldError::SnapshotNameInvalid => t!("Nome de snapshot inválido").to_string(),
     }

@@ -19,30 +19,18 @@ use rust_i18n::t;
 
 impl AppModel {
     pub fn request_policy_change(&mut self, mode: PolicyMode, cx: &mut Context<Self>) {
-        match mode {
-            PolicyMode::ReadOnly => {
-                self.policy.mode = PolicyMode::ReadOnly;
-                self.send_settings_set("agent.policy".to_string(), serde_json::json!("read-only"));
-                // Trocar para somente leitura nega todas as aprovações pendentes.
-                for approval in self.approvals.clone() {
-                    self.send(BackendCommand::DecideApproval {
-                        id: approval.id,
-                        decision: podstack_core::policy::ApprovalDecision::Deny,
-                    });
-                }
-                self.approvals.clear();
-                self.approval_dialog_id = None;
+        // O estado local só muda quando o daemon confirma (`BackendEvent::System`
+        // ou `BackendEvent::Agent`); em erro a UI continua mostrando a política
+        // realmente aplicada.
+        match policy_request(mode, self.policy.mode) {
+            PolicyRequest::Set(value) => {
+                self.send_settings_set("agent.policy".to_string(), serde_json::json!(value));
             }
-            PolicyMode::Ask => {
-                self.policy.mode = PolicyMode::Ask;
-                self.send_settings_set("agent.policy".to_string(), serde_json::json!("ask"));
+            PolicyRequest::ConfirmTrusted => {
+                self.open_confirm(ConfirmAction::SetPolicyTrusted, cx);
+                return;
             }
-            PolicyMode::Trusted => {
-                if self.policy.mode != PolicyMode::Trusted {
-                    self.open_confirm(ConfirmAction::SetPolicyTrusted, cx);
-                    return;
-                }
-            }
+            PolicyRequest::Unchanged => {}
         }
         cx.notify();
     }
@@ -615,5 +603,85 @@ fn mode_key(mode: PolicyMode) -> &'static str {
         PolicyMode::ReadOnly => "read-only",
         PolicyMode::Ask => "ask",
         PolicyMode::Trusted => "trusted",
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PolicyRequest {
+    Set(&'static str),
+    ConfirmTrusted,
+    Unchanged,
+}
+
+/// Ação necessária para mudar a política, sem tocar no estado local.
+pub fn policy_request(mode: PolicyMode, current: PolicyMode) -> PolicyRequest {
+    match mode {
+        PolicyMode::ReadOnly => PolicyRequest::Set("read-only"),
+        PolicyMode::Ask => PolicyRequest::Set("ask"),
+        PolicyMode::Trusted if current != PolicyMode::Trusted => PolicyRequest::ConfirmTrusted,
+        PolicyMode::Trusted => PolicyRequest::Unchanged,
+    }
+}
+
+/// Aplica a confirmação vinda do daemon; `None` (erro/sem ACK) mantém o modo.
+pub fn apply_policy_ack(
+    policy: &mut crate::backend::view_models::PolicyVm,
+    confirmed: Option<PolicyMode>,
+) {
+    if let Some(mode) = confirmed {
+        policy.mode = mode;
+    }
+}
+
+/// `true` somente quando o ACK de `settings.set` confirmou `read-only`, caso em
+/// que as aprovações pendentes devem ser negadas.
+pub fn ack_denies_pending_approvals(key: &str, value: Option<&serde_json::Value>) -> bool {
+    key == "agent.policy" && value.and_then(serde_json::Value::as_str) == Some("read-only")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::view_models::PolicyVm;
+    use serde_json::json;
+
+    #[test]
+    fn policy_request_only_sends_after_confirmation() {
+        assert_eq!(
+            policy_request(PolicyMode::ReadOnly, PolicyMode::Trusted),
+            PolicyRequest::Set("read-only")
+        );
+        assert_eq!(
+            policy_request(PolicyMode::Ask, PolicyMode::ReadOnly),
+            PolicyRequest::Set("ask")
+        );
+        assert_eq!(
+            policy_request(PolicyMode::Trusted, PolicyMode::Ask),
+            PolicyRequest::ConfirmTrusted
+        );
+        assert_eq!(
+            policy_request(PolicyMode::Trusted, PolicyMode::Trusted),
+            PolicyRequest::Unchanged
+        );
+
+        // Erro/rollback: sem ACK a política local permanece a antiga.
+        let mut policy = PolicyVm {
+            mode: PolicyMode::Ask,
+            ..PolicyVm::default()
+        };
+        apply_policy_ack(&mut policy, None);
+        assert_eq!(policy.mode, PolicyMode::Ask);
+        // ACK ok só então atualiza o estado exibido.
+        apply_policy_ack(&mut policy, Some(PolicyMode::ReadOnly));
+        assert_eq!(policy.mode, PolicyMode::ReadOnly);
+        assert!(!ack_denies_pending_approvals("agent.policy", None));
+        assert!(!ack_denies_pending_approvals(
+            "agent.policy",
+            Some(&json!("ask"))
+        ));
+        assert!(ack_denies_pending_approvals(
+            "agent.policy",
+            Some(&json!("read-only"))
+        ));
     }
 }

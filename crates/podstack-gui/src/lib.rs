@@ -3,8 +3,6 @@
 //! O binário `podstack-gui` apenas chama [`run`]; os testes unitários puros
 //! vivem nos módulos desta biblioteca. Ver `docs/port/14-gui.md`.
 
-#![allow(dead_code)]
-
 pub mod app;
 pub mod backend;
 pub mod components;

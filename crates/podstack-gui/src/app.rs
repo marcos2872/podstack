@@ -733,6 +733,7 @@ pub fn base_poll_commands(route: &Route) -> Vec<BackendCommand> {
     let mut commands = vec![BackendCommand::AgentsLoad];
     match route {
         Route::Home => {
+            commands.push(BackendCommand::SystemStatus);
             commands.push(BackendCommand::ContainersList);
             commands.push(BackendCommand::MachinesList);
         }
@@ -744,6 +745,31 @@ pub fn base_poll_commands(route: &Route) -> Vec<BackendCommand> {
         Route::MachineDetail(id) => commands.push(BackendCommand::MachineDetail { id: id.clone() }),
         Route::Agents | Route::Settings => {}
     }
+    commands
+}
+
+/// Recursos de dados que precisam ser revalidados quando o daemon volta online.
+/// `include_status` inclui `SystemStatus` (usado quando o retorno é detectado
+/// por um poll de lista e o status real ainda não chegou).
+pub fn recovery_commands(include_status: bool) -> Vec<BackendCommand> {
+    let mut commands = Vec::new();
+    if include_status {
+        commands.push(BackendCommand::SystemStatus);
+    }
+    commands.extend([
+        BackendCommand::ContainersList,
+        BackendCommand::ImagesList,
+        BackendCommand::VolumesList,
+        BackendCommand::NetworksList,
+        BackendCommand::MachinesList,
+        BackendCommand::SettingsLoad,
+        BackendCommand::AgentsLoad,
+        BackendCommand::AuditQuery {
+            since: None,
+            actor: None,
+            result: None,
+        },
+    ]);
     commands
 }
 
@@ -1253,12 +1279,17 @@ impl AppModel {
                 };
                 self.policy.rootful = rootful;
                 self.policy.server_running = agent_running;
-                if let Some(mode) = policy_from_str(&agent_policy) {
-                    self.policy.mode = mode;
-                }
+                crate::views::settings_agents::apply_policy_ack(
+                    &mut self.policy,
+                    policy_from_str(&agent_policy),
+                );
                 self.last_success = Some(self.now);
                 if was_offline {
-                    self.request(BackendCommand::AgentsLoad);
+                    self.poll_failures = 0;
+                    self.last_error = None;
+                    for command in recovery_commands(false) {
+                        self.request(command);
+                    }
                 }
             }
             BackendEvent::Containers { items } => {
@@ -1268,8 +1299,12 @@ impl AppModel {
                 self.last_success = Some(self.now);
                 self.poll_failures = 0;
                 if matches!(self.daemon, DaemonStatus::Offline { .. }) {
-                    self.daemon = DaemonStatus::Unknown;
-                    self.request(BackendCommand::AgentsLoad);
+                    // Ainda offline no header; confirma status real e revalida
+                    // todas as listas logo que possível (sem voltar a Unknown).
+                    self.poll_failures = 0;
+                    for command in recovery_commands(true) {
+                        self.request(command);
+                    }
                 }
                 let visible = self.visible_container_ids();
                 self.container_sel.retain_existing(&visible);
@@ -1539,11 +1574,15 @@ impl AppModel {
         self.inflight.remove(&done.resource);
         self.pending_container_actions.clear();
         self.machine_pending.clear();
+        let applied_value = if done.action == "settings.set" {
+            self.pending_setting_values.remove(&done.target)
+        } else {
+            None
+        };
         let (kind, title) = if done.action == "settings.set" {
-            let value = self.pending_setting_values.remove(&done.target);
             (
                 ToastKind::Success,
-                crate::i18n::setting_applied_text(&done.target, value.as_ref()),
+                crate::i18n::setting_applied_text(&done.target, applied_value.as_ref()),
             )
         } else {
             crate::i18n::completion_text(&done.action, &done.target)
@@ -1622,6 +1661,23 @@ impl AppModel {
             }
             ResourceKind::Settings => {
                 self.applied_at = Some((done.target.clone(), Instant::now()));
+                // Somente depois do ACK do daemon: trocar para somente leitura
+                // nega todas as aprovações pendentes.
+                if done.action == "settings.set"
+                    && crate::views::settings_agents::ack_denies_pending_approvals(
+                        &done.target,
+                        applied_value.as_ref(),
+                    )
+                {
+                    for approval in self.approvals.clone() {
+                        self.send(BackendCommand::DecideApproval {
+                            id: approval.id,
+                            decision: ApprovalDecision::Deny,
+                        });
+                    }
+                    self.approvals.clear();
+                    self.approval_dialog_id = None;
+                }
                 self.request(BackendCommand::SettingsLoad);
                 self.request(BackendCommand::AgentsLoad);
             }
@@ -1637,6 +1693,22 @@ impl AppModel {
         self.confirm = None;
         self.open_menu = None;
         self.clear_selections();
+        // Descarta dados/avisos do daemon que podem estar stale; a recuperação
+        // (`recovery_commands`) revalida tudo quando o status voltar online.
+        self.containers.clear();
+        self.containers_loaded = false;
+        self.images.clear();
+        self.images_loaded = false;
+        self.volumes.clear();
+        self.volumes_loaded = false;
+        self.networks.clear();
+        self.networks_loaded = false;
+        self.machines.clear();
+        self.machines_loaded = false;
+        self.approvals.clear();
+        self.approval_dialog_id = None;
+        self.connections.clear();
+        self.last_error = None;
         self.container_inspect = None;
         self.container_inspect_error = None;
         self.container_inspect_loading = false;
@@ -1698,20 +1770,6 @@ impl AppModel {
                             _ => ThemeMode::System,
                         };
                         self.theme_mode = next;
-                    }
-                }
-                "appearance.density" => {
-                    if let Some(value) = setting.value.as_str() {
-                        self.density = if value == "compact" {
-                            Density::Compact
-                        } else {
-                            Density::Comfortable
-                        };
-                    }
-                }
-                "appearance.reducedMotion" => {
-                    if let Some(value) = setting.value.as_bool() {
-                        self.reduced_motion = value;
                     }
                 }
                 "general.language" => {
@@ -5004,6 +5062,9 @@ pub fn validate_container_form(
             return Err((4, e));
         }
     }
+    if !form.command.trim().is_empty() && crate::backend::rpc::shell_split(&form.command).is_err() {
+        return Err((5, FieldError::CommandInvalid));
+    }
     if !form.cpus.trim().is_empty() && form.cpus.trim().parse::<f32>().is_err() {
         return Err((9, FieldError::Required));
     }
@@ -5425,6 +5486,25 @@ mod tests {
     }
 
     #[test]
+    fn container_form_command_quotes_are_preserved_or_rejected() {
+        let mut form = ContainerForm {
+            image: "alpine:3.20".into(),
+            command: "sh -c \"echo hello world\"".into(),
+            ..ContainerForm::default()
+        };
+        assert!(validate_container_form(&form, &[]).is_ok());
+        let spec = container_spec_from_form(&form).expect("spec");
+        let params = spec.to_params();
+        assert_eq!(params["command"], json!(["sh", "-c", "echo hello world"]));
+
+        form.command = "sh -c 'echo aberto".into();
+        assert_eq!(
+            validate_container_form(&form, &[]),
+            Err((5, FieldError::CommandInvalid))
+        );
+    }
+
+    #[test]
     fn container_form_volumes_validate_and_convert_for_engine() {
         let dir = std::env::temp_dir().join(format!(
             "podstack-form-volume-{}-{}",
@@ -5477,6 +5557,55 @@ mod tests {
             expires_at: Utc::now() + Duration::seconds(120),
             created_at: None,
         }
+    }
+
+    #[test]
+    fn offline_to_online_recovers_status_lists_and_approvals() {
+        let home = base_poll_commands(&Route::Home);
+        assert!(home.iter().any(|c| c.resource() == ResourceKind::System));
+
+        let offline = DaemonStatus::Offline {
+            message: "socket ausente".into(),
+            since: Utc::now(),
+        };
+        assert!(offline.is_offline());
+        let recovery = recovery_commands(true);
+        for resource in [
+            ResourceKind::System,
+            ResourceKind::Containers,
+            ResourceKind::Images,
+            ResourceKind::Volumes,
+            ResourceKind::Networks,
+            ResourceKind::Machines,
+            ResourceKind::Settings,
+            ResourceKind::Agents,
+            ResourceKind::Audit,
+        ] {
+            assert!(
+                recovery.iter().any(|c| c.resource() == resource),
+                "recuperação deve revalidar {resource:?}"
+            );
+        }
+        // Sem include_status (ACK de System já chegou), não duplica SystemStatus.
+        let after_system = recovery_commands(false);
+        assert!(!after_system
+            .iter()
+            .any(|c| c.resource() == ResourceKind::System));
+        assert!(after_system
+            .iter()
+            .any(|c| c.resource() == ResourceKind::Agents));
+
+        // Transição de status: Offline → Online real (nunca Unknown persistente).
+        let online = DaemonStatus::Online {
+            version: "0.1.8".into(),
+            engine_mode: "rootless".into(),
+            engine_socket: "/tmp/podman.sock".into(),
+            engine_reachable: true,
+            engine_version: Some("6.2.1".into()),
+        };
+        assert!(online.is_online());
+        assert!(!online.is_offline());
+        assert_eq!(engine_summary(&online).0, "Podman 6.2.1 · rootless");
     }
 
     #[test]

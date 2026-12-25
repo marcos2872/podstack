@@ -84,7 +84,6 @@ pub fn connection_row(
         Some(at) => format_relative_age(Some(at), now, crate::i18n::is_pt_br()),
         None => "—".to_string(),
     };
-    let id = conn.id.clone();
     div()
         .id(SharedString::from(format!("conn-row-{}", conn.id)))
         .role(gpui::Role::ListItem)
@@ -181,10 +180,7 @@ pub fn connection_row(
                     ButtonSize::Sm,
                     false,
                 )
-                .on_click(move |ev, window, cx| {
-                    let _ = &id;
-                    on_revoke(ev, window, cx)
-                }),
+                .on_click(move |ev, window, cx| on_revoke(ev, window, cx)),
             ),
         )
 }

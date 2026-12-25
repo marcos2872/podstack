@@ -1631,27 +1631,6 @@ fn list_loading(theme: &Theme) -> AnyElement {
     )
 }
 
-fn t_state(state: ContainerState) -> String {
-    match state {
-        ContainerState::Running => t!("Em execução").to_string(),
-        ContainerState::Stopped => t!("Parado").to_string(),
-        ContainerState::Paused => t!("Pausado").to_string(),
-        ContainerState::Restarting => t!("Reiniciando").to_string(),
-        ContainerState::Starting => t!("Iniciando").to_string(),
-        ContainerState::Stopping => t!("Parando…").to_string(),
-        ContainerState::Created => t!("Criado").to_string(),
-        ContainerState::Error => t!("Erro").to_string(),
-        ContainerState::Unknown => t!("Desconhecido").to_string(),
-    }
-}
-
 fn cx_wide_inspector(_theme: &Theme) -> bool {
     false
-}
-
-// Usado indiretamente para evitar warning de import não utilizado quando o
-// layout wide for ativado por viewport.
-#[allow(dead_code)]
-fn inspector_width_for(viewport: f32) -> f32 {
-    crate::format::inspector_width_for(viewport)
 }

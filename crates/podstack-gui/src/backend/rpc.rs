@@ -203,7 +203,10 @@ impl ContainerCreateSpec {
             map.insert("env".into(), json!(self.env));
         }
         if let Some(command) = self.command.as_ref().filter(|s| !s.trim().is_empty()) {
-            map.insert("command".into(), json!(shell_split(command)));
+            // Comando inválido é barrado na validação do formulário; fallback
+            // mantém um único argv para não quebrar chamadas diretas.
+            let parts = shell_split(command).unwrap_or_else(|_| vec![command.trim().to_string()]);
+            map.insert("command".into(), json!(parts));
         }
         if let Some(workdir) = self.workdir.as_ref().filter(|s| !s.is_empty()) {
             map.insert("workDir".into(), json!(workdir));
@@ -224,11 +227,71 @@ impl ContainerCreateSpec {
     }
 }
 
-pub fn shell_split(input: &str) -> Vec<String> {
-    input
-        .split_whitespace()
-        .map(str::to_string)
-        .collect::<Vec<_>>()
+/// Erro de divisão shell-like do campo de comando.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShellSplitError {
+    UnclosedQuote,
+    DanglingEscape,
+}
+
+/// Divide um comando em argv respeitando aspas simples/duplas e escapes,
+/// sem invocar shell. Aspas vazias preservam um argumento vazio.
+pub fn shell_split(input: &str) -> Result<Vec<String>, ShellSplitError> {
+    let mut args = Vec::new();
+    let mut current = String::new();
+    let mut has_token = false;
+    let mut quote: Option<char> = None;
+    let mut chars = input.chars();
+    while let Some(ch) = chars.next() {
+        match quote {
+            Some('\'') => {
+                if ch == '\'' {
+                    quote = None;
+                } else {
+                    current.push(ch);
+                }
+            }
+            Some('"') => match ch {
+                '"' => quote = None,
+                '\\' => match chars.next() {
+                    Some(next) => current.push(next),
+                    None => return Err(ShellSplitError::DanglingEscape),
+                },
+                other => current.push(other),
+            },
+            Some(_) => unreachable!("apenas aspas simples/duplas são abertas"),
+            None => match ch {
+                '\'' | '"' => {
+                    quote = Some(ch);
+                    has_token = true;
+                }
+                '\\' => match chars.next() {
+                    Some(next) => {
+                        current.push(next);
+                        has_token = true;
+                    }
+                    None => return Err(ShellSplitError::DanglingEscape),
+                },
+                c if c.is_whitespace() => {
+                    if has_token {
+                        args.push(std::mem::take(&mut current));
+                        has_token = false;
+                    }
+                }
+                c => {
+                    current.push(c);
+                    has_token = true;
+                }
+            },
+        }
+    }
+    if quote.is_some() {
+        return Err(ShellSplitError::UnclosedQuote);
+    }
+    if has_token {
+        args.push(current);
+    }
+    Ok(args)
 }
 
 #[derive(Clone, Debug)]
@@ -1883,6 +1946,40 @@ mod tests {
         }
         .argv();
         assert_eq!(ssh, vec!["ssh", "-p", "2222", "dev@127.0.0.1"]);
+    }
+
+    #[test]
+    fn shell_split_respects_quotes_escapes_and_rejects_invalid() {
+        assert_eq!(shell_split("").unwrap(), Vec::<String>::new());
+        assert_eq!(shell_split("   \t  ").unwrap(), Vec::<String>::new());
+        assert_eq!(shell_split("nginx").unwrap(), vec!["nginx"]);
+        assert_eq!(
+            shell_split("sh -c \"echo hello world\"").unwrap(),
+            vec!["sh", "-c", "echo hello world"]
+        );
+        assert_eq!(
+            shell_split("sh -c 'echo hi; echo bye'").unwrap(),
+            vec!["sh", "-c", "echo hi; echo bye"]
+        );
+        assert_eq!(
+            shell_split("foo\\ bar baz\\ qux").unwrap(),
+            vec!["foo bar", "baz qux"]
+        );
+        assert_eq!(shell_split("\"a b\"c 'd e'").unwrap(), vec!["a bc", "d e"]);
+        assert_eq!(shell_split("\"\"").unwrap(), vec![""]);
+        assert_eq!(shell_split("arg\\\"").unwrap(), vec!["arg\""]);
+        assert_eq!(
+            shell_split("'unclosed").unwrap_err(),
+            ShellSplitError::UnclosedQuote
+        );
+        assert_eq!(
+            shell_split("\"unclosed").unwrap_err(),
+            ShellSplitError::UnclosedQuote
+        );
+        assert_eq!(
+            shell_split("trailing\\").unwrap_err(),
+            ShellSplitError::DanglingEscape
+        );
     }
 
     #[test]

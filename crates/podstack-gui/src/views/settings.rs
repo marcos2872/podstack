@@ -374,12 +374,6 @@ impl AppModel {
         );
 
         // Reduzir movimento
-        let focus = self
-            .form_focus
-            .get(13)
-            .cloned()
-            .unwrap_or_else(|| self.search_focus.clone());
-        let _ = focus;
         col = col.child(
             setting_row_shell(
                 theme,
