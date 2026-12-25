@@ -151,9 +151,11 @@ fn audit_append_verify_and_cleanup() {
     assert_eq!(first.seq, 1);
     assert_eq!(first.prev_hash, GENESIS_HASH);
     assert_eq!(first.entry["args"]["token"], json!(REDACTED));
+    // O hash SHA-256 pode conter a substring "abc" por acaso; valide o valor
+    // redigido (com aspas) em vez da substring solta no registro inteiro.
     assert!(!serde_json::to_string(&first.entry)
         .expect("ser")
-        .contains("abc"));
+        .contains("\"abc\""));
 
     let second = log
         .append(json!({"tool": "podstack_containers_remove", "args": {"targets": ["api"]}}))
