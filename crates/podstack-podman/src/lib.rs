@@ -4,8 +4,8 @@
 //!
 //! [`EngineService`] fala diretamente com a API Libpod do Podman sobre Unix
 //! socket (rootless/rootful local, sem TCP) e implementa o contrato JSON-RPC
-//! de `docs/engineering/api-rpc.md` com duas adaptações documentadas em
-//! `docs/port/10-engine.md`:
+//! documentado em `docs/port/10-engine.md` e `docs/port/12-cli.md`, com duas
+//! adaptações descritas em `docs/port/10-engine.md`:
 //!
 //! - o daemon atual responde **uma** resposta por requisição; métodos
 //!   `*.subscribe`/streams (`logs`, `stats`, `events`, `pull`, `push`,

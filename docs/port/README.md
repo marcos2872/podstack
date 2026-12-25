@@ -1,5 +1,10 @@
 # Porte do PodStack para Rust + GPUI — índice executivo
 
+> **Nota (2026-12-25):** o app C++/Qt legado foi removido do repositório; o workspace
+> atual contém apenas o porte Rust + GPUI (`crates/`). Os documentos deste diretório
+> permanecem como estudo e histórico do porte — inventários e validações antigas citam
+> o app anterior como referência.
+
 > **Estado:** estudo de viabilidade e mapeamento concluído em 2026-12-24; decisões D1–D19
 > respondidas pelo dono e registradas abaixo. Nenhum código-fonte foi alterado; todos os artefatos
 > estão em `docs/port/` (não versionados ainda).
