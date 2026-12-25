@@ -48,3 +48,12 @@ What this change does: The GUI now polls `AgentsLoad` on every route so approval
 Verdict: fix 1, 2, 3 and 5 first.
 Lean: -4 lines possible by removing the `recovery_commands(true)` call from the offline `Containers` branch.
 Not checked: live GUI/Wayland run; real daemon timing for concurrent `settings.set` and slow `system.status`.
+
+## Resolution — Review 3
+
+- **1 (Must) — FIXED.** `Completed` carrega `value: Option<Value>` com o valor exato confirmado por `settings.set`; `apply_settings_ack` usa esse valor (não o `pending_setting_values` mais recente) para decidir negar aprovações em `read-only`, e só remove o pendente quando o ACK corresponde. `ActionError` de `settings.set` (action `settings.set:<key>`) remove o pendente. Teste de fluxo com dois valores pendentes/ordem de ACK e rollback.
+- **2 (Must) — FIXED.** `BackendEvent::Containers` com header ainda `Offline` passa a pedir somente `SystemStatus` (`offline_containers_recovery_commands`); `BackendEvent::System` marca online e só então chama `recovery_commands(false)`. Teste de estado garante ausência de `ContainersList` e deduplicação por `inflight` enquanto `SystemStatus` está em voo.
+- **3 (Must) — FIXED.** `shell_split` em aspas duplas só trata `\` como escape antes de `"`, `\`, `$`, `` ` `` e newline; demais `\x` preservam a barra. Testes cobrem `\n` literal, `\"`, `\\`, `\$`, `` \` `` e caminho `path\to\file`.
+- **4 (Should) — FIXED.** `BackendEvent::Agent.approvals` virou `Option<Vec<ApprovalVm>>`; erro transitório de `agent.approvals.list` emite `None` (evento não limpa aprovações nem fecha o modal, mostra erro/retry via toast/banner). `apply_agent_approvals` preserva lista/modal quando `None`.
+- **5 (Should) — FIXED.** `AppModel.decided_approval_ids` registra decisões (decide/deny-all/timeout/ACK read-only/ApprovalDecided); `apply_approvals_snapshot` filtra snapshots atrasados (`Agent` e `Approvals`) por esse set e fecha o modal se o ID exibido sumiu. Testes cobrem snapshot antigo com A/B decididas sem ressuscitar modal.
+- **6 (Should) — FIXED.** A lógica dos handlers foi extraída para reducers puros (`apply_settings_ack`, `remove_pending_setting_on_error`, `offline_containers_recovery_commands`, `apply_agent_approvals`, `apply_approvals_snapshot`) chamados pelos handlers reais, com testes de fluxo para ACK deny/rollback, recovery sem loop, erro/stale de approvals e shell_split com aspas duplas. (Sem `AppModel` completo nos testes porque `AppModel::new` exige `Window`/`Context` do GPUI; os testes exercitam exatamente as transições usadas pelos handlers.)

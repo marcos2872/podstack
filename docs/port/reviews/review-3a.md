@@ -54,3 +54,13 @@ What this change does: It fixes the Audit 3 list across the Rust port: full-hist
 
 Verdict: fix 1 and 2 first.
 Not checked: I did not run `cargo build`/`cargo test`/`clippy` or a live daemon/MCP session, did not read the GUI diff (out of scope) or all test bodies, and reviewed `fae4710` only through the commit summary and audit resolution.
+
+## Resolution — Review 3
+
+- **1 (Must) — FIXED.** `truncate_jsonl_result` preserva `api/type/seq/ts/ok` e reduz só `data/meta` (`data.preview` em bytes UTF-8 válidos) até um mínimo estrutural (`truncated:true`). Como a linha mínima com `ts` RFC3339 tem ~92 bytes, caps como 50 não cabem: nesse caso o CLI segue a alternativa pedida na review ("clear error"), sai 2 com mensagem em stderr e stdout vazio (≤ cap). Testes cobrem cap 50 (erro claro) e caps 100/1KiB com `type=result`, `seq`, `ts`, `ok`, `truncated` e UTF-8.
+- **2 (Must) — FIXED.** `emit_error` aplica `--max-output` em `--json` e `--jsonl` (`truncate_error_envelope`/`truncate_jsonl_error_line`), preservando `api/ok/error.code/error.message` quando cabem, descartando `details` primeiro e marcando `truncated:true`; `fallback_globals` agora faz prescan de `--max-output` para cobrir erros de parsing (ex.: `--raw`). Testes em cap 50/200/220 garantem `stdout.len() <= cap` e JSON válido.
+- **3 (Should) — FIXED.** `--update` exige manifesto ou config do escopo pedido (`manifest_for`/`config_contains_entry`), sem aceitar o token compartilhado como prova. Teste instala só em projeto, falha update user sem escrever no HOME e confirma update project.
+- **4 (Should) — FIXED.** Instalações de projeto gravam `projectPath` no manifesto; `status`/`doctor` resolvem config/skill pelos `paths` do manifesto (não pelo cwd) e não geram warnings de projeto quando nenhum projeto está instalado. Teste roda `status`/`doctor` de outro diretório e verifica caminhos reais e ausência de warnings falsos.
+- **5 (Should) — FIXED.** Novo teste de integração cobre export CSV (header, linhas, escaping de vírgula/aspas), modo `0600` em JSON e CSV, e linha malformada/parcial ignorada por `audit.query` e `audit.export` (JSON e CSV). Código de streaming já se comportava corretamente; sem mudança de produção.
+- **6 (Should) — FIXED.** `tests/server.rs` usa `EnvGuard` com `Drop` (restaura mesmo em panic) nos três testes que alteram env; os loops manuais de restauração foram removidos.
+- **7 (Nice) — FIXED.** `--client` vazio/whitespace normaliza para `unknown` no binário e o `ExecContext` sempre sobrescreve/remove `PODSTACK_MCP_CLIENT` (in-process via `remove_var`, subprocess via `env_remove`). Testes cobrem vazio/whitespace com env herdado e cliente explícito sobrescrevendo.
