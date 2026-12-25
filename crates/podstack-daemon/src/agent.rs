@@ -18,7 +18,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
 use std::fs;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufRead, Read, Seek, SeekFrom};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -542,7 +542,9 @@ impl AgentRuntime {
     /// relê bytes anexados; rotação, truncate ou regrow com conteúdo diferente
     /// reiniciam o cache). O histórico em cache é limitado a
     /// [`MAX_AUDIT_CACHE_ENTRIES`] entradas mais recentes e anexado in-place
-    /// quando o `Arc` não está compartilhado.
+    /// quando o `Arc` não está compartilhado. Usado apenas para agregações de
+    /// conexões; `audit.query`/`audit.export` leem o arquivo via
+    /// [`Self::stream_audit_entries`].
     pub(crate) fn audit_entries(&self) -> Arc<VecDeque<Value>> {
         let path = self.audit_path();
         let mut cache = match self.audit_cache.lock() {
@@ -623,6 +625,30 @@ impl AgentRuntime {
         cache.tail_hash = tail_hash;
         cache.entries = entries;
         Arc::clone(&cache.entries)
+    }
+
+    /// Lê o JSONL de auditoria completo em streaming, uma linha por vez, sem
+    /// aplicar o cap do cache em memória. Usado por `audit.query`/`audit.export`
+    /// para que registros mais antigos que [`MAX_AUDIT_CACHE_ENTRIES`] não
+    /// desapareçam. Arquivo inexistente equivale a zero entradas.
+    pub(crate) fn stream_audit_entries(
+        &self,
+        mut visit: impl FnMut(Value) -> Result<(), RpcError>,
+    ) -> Result<(), RpcError> {
+        let path = self.audit_path();
+        let file = match fs::File::open(&path) {
+            Ok(file) => file,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => return Err(RpcError::internal(format!("abrir auditoria: {err}"))),
+        };
+        let reader = std::io::BufReader::new(file);
+        for line in reader.split(b'\n') {
+            let line = line.map_err(|err| RpcError::internal(format!("ler auditoria: {err}")))?;
+            if let Some(entry) = parse_audit_line(&line) {
+                visit(entry)?;
+            }
+        }
+        Ok(())
     }
 
     /// Aplica o rate limit por cliente (`agent.rateLimitPerMinute`).

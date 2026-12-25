@@ -1483,12 +1483,12 @@ async fn audit_query_cache_tracks_append_and_invalidates_on_rotation() {
 }
 
 #[tokio::test]
-async fn audit_cache_many_appends_and_bounded_tail() {
+async fn audit_query_and_export_stream_full_history_while_cache_stays_bounded() {
     let running = start(|_, _| {}, None).await;
     let mut control = running.control().await;
     let entry = |tool: &str| {
         format!(
-            "{{\"ts\":\"2026-01-01T00:00:00.000Z\",\"tool\":\"{tool}\",\"decision\":\"auto-allow\",\"risk\":0,\"result\":{{\"status\":\"ok\"}}}}\n"
+            "{{\"ts\":\"2026-01-01T00:00:00.000Z\",\"client\":{{\"id\":\"claude-code\",\"name\":\"Claude Code\"}},\"tool\":\"{tool}\",\"decision\":\"auto-allow\",\"risk\":0,\"result\":{{\"status\":\"ok\"}}}}\n"
         )
     };
     std::fs::create_dir_all(running.audit_file.parent().unwrap()).unwrap();
@@ -1508,22 +1508,55 @@ async fn audit_cache_many_appends_and_bounded_tail() {
         assert_eq!(query["total"], json!(index + 2));
     }
 
-    // Histórico maior que o cap: mantém apenas as entradas mais recentes.
+    // Histórico maior que o cap: query/export leem o arquivo completo e não
+    // descartam os registros mais antigos.
     let cap = podstack_daemon::agent::MAX_AUDIT_CACHE_ENTRIES;
     let mut huge = String::new();
     for index in 0..=cap {
         huge.push_str(&entry(&format!("h{index}")));
     }
     std::fs::write(&running.audit_file, huge).unwrap();
-    let bounded = control
+    let full = control
         .call("audit.query", json!({}))
         .await
-        .expect("query cap");
-    assert_eq!(bounded["total"], json!(cap));
-    assert_eq!(bounded["items"][0]["tool"], json!("h1"));
-    assert_eq!(bounded["nextOffset"], json!(100));
+        .expect("query histórico completo");
+    assert_eq!(full["total"], json!(cap + 1));
+    assert_eq!(full["items"][0]["tool"], json!("h0"));
+    assert_eq!(full["nextOffset"], json!(100));
 
-    // Append no limite continua limitado e descarta a entrada mais antiga.
+    let export_dir = tempfile::tempdir().expect("temp export");
+    let export_path = export_dir.path().join("export.json");
+    let exported = control
+        .call(
+            "audit.export",
+            json!({"format": "json", "path": export_path.to_string_lossy()}),
+        )
+        .await
+        .expect("export histórico completo");
+    assert_eq!(exported["entries"], json!(cap + 1));
+    let contents = std::fs::read_to_string(&export_path).expect("ler export");
+    let parsed: Value = serde_json::from_str(&contents).expect("json export");
+    let items = parsed.as_array().expect("array");
+    assert_eq!(items.len(), cap + 1);
+    assert_eq!(items[0]["tool"], json!("h0"));
+
+    // O cache em memória continua limitado ao cap (agregação de conexões).
+    let connections = control
+        .call("agent.connections.list", json!({}))
+        .await
+        .expect("connections");
+    let calls = connections["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == json!("claude-code"))
+        .expect("conexão claude-code")["callsAllowed"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(calls, cap as u64);
+
+    // Append no limite continua aparecendo no query completo, mas o cache
+    // permanece limitado às entradas mais recentes.
     use std::io::Write;
     let mut file = std::fs::OpenOptions::new()
         .append(true)
@@ -1533,9 +1566,9 @@ async fn audit_cache_many_appends_and_bounded_tail() {
     let after_append = control
         .call("audit.query", json!({}))
         .await
-        .expect("query cap após append");
-    assert_eq!(after_append["total"], json!(cap));
-    assert_eq!(after_append["items"][0]["tool"], json!("h2"));
+        .expect("query histórico após append");
+    assert_eq!(after_append["total"], json!(cap + 2));
+    assert_eq!(after_append["items"][0]["tool"], json!("h0"));
     running.stop().await;
 }
 

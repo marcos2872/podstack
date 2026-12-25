@@ -9,9 +9,8 @@ use podstack_core::path_guard::{canonical_write_target, PathGuardError};
 use podstack_core::policy::ApprovalDecision;
 use podstack_protocol::{CallContext, RpcError, RpcService};
 use serde_json::{json, Value};
-use std::collections::VecDeque;
 use std::future::Future;
-use std::io::Write;
+use std::io::{BufWriter, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::pin::Pin;
@@ -80,82 +79,68 @@ fn parse_decision(raw: &str) -> Result<ApprovalDecision, RpcError> {
     }
 }
 
-fn filter_audit_entries(entries: &VecDeque<Value>, params: &Value) -> Vec<Value> {
-    let client_filter = params
+fn entry_matches_audit_filter(entry: &Value, params: &Value) -> bool {
+    let ts = entry.get("ts").and_then(Value::as_str).unwrap_or("");
+    if let Some(since) = params.get("since").and_then(Value::as_str) {
+        if ts < since {
+            return false;
+        }
+    }
+    if let Some(until) = params.get("until").and_then(Value::as_str) {
+        if ts > until {
+            return false;
+        }
+    }
+    if let Some(client) = params
         .get("client")
         .or_else(|| params.get("actor"))
-        .and_then(Value::as_str);
-    let tool_filter = params.get("tool").and_then(Value::as_str);
-    let capability_filter = params.get("capability").and_then(Value::as_str);
-    let decision_filter = params.get("decision").and_then(Value::as_str);
-    let result_filter = params.get("result").and_then(Value::as_str);
-    let risk_filter = params.get("risk").and_then(Value::as_i64);
-    let since = params.get("since").and_then(Value::as_str);
-    let until = params.get("until").and_then(Value::as_str);
-    entries
-        .iter()
-        .filter(|entry| {
-            let ts = entry.get("ts").and_then(Value::as_str).unwrap_or("");
-            if let Some(since) = since {
-                if ts < since {
-                    return false;
-                }
-            }
-            if let Some(until) = until {
-                if ts > until {
-                    return false;
-                }
-            }
-            if let Some(client) = client_filter {
-                if !entry_matches_client(entry, client) {
-                    return false;
-                }
-            }
-            if let Some(tool) = tool_filter {
-                if entry.get("tool").and_then(Value::as_str) != Some(tool) {
-                    return false;
-                }
-            }
-            if let Some(capability) = capability_filter {
-                if entry.get("capability").and_then(Value::as_str) != Some(capability) {
-                    return false;
-                }
-            }
-            if let Some(decision) = decision_filter {
-                if entry.get("decision").and_then(Value::as_str) != Some(decision) {
-                    return false;
-                }
-            }
-            if let Some(result) = result_filter {
-                let wanted = result.to_ascii_lowercase();
-                let status = entry
-                    .get("result")
-                    .and_then(|r| r.get("status"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                let code = entry
-                    .get("result")
-                    .and_then(|r| r.get("code"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                let decision = entry.get("decision").and_then(Value::as_str).unwrap_or("");
-                let matched = [status, code, decision].iter().any(|value| {
-                    value.eq_ignore_ascii_case(&wanted)
-                        || value.to_ascii_lowercase().contains(&wanted)
-                });
-                if !matched {
-                    return false;
-                }
-            }
-            if let Some(risk) = risk_filter {
-                if entry.get("risk").and_then(Value::as_i64) != Some(risk) {
-                    return false;
-                }
-            }
-            true
-        })
-        .cloned()
-        .collect()
+        .and_then(Value::as_str)
+    {
+        if !entry_matches_client(entry, client) {
+            return false;
+        }
+    }
+    if let Some(tool) = params.get("tool").and_then(Value::as_str) {
+        if entry.get("tool").and_then(Value::as_str) != Some(tool) {
+            return false;
+        }
+    }
+    if let Some(capability) = params.get("capability").and_then(Value::as_str) {
+        if entry.get("capability").and_then(Value::as_str) != Some(capability) {
+            return false;
+        }
+    }
+    if let Some(decision) = params.get("decision").and_then(Value::as_str) {
+        if entry.get("decision").and_then(Value::as_str) != Some(decision) {
+            return false;
+        }
+    }
+    if let Some(result) = params.get("result").and_then(Value::as_str) {
+        let wanted = result.to_ascii_lowercase();
+        let status = entry
+            .get("result")
+            .and_then(|r| r.get("status"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let code = entry
+            .get("result")
+            .and_then(|r| r.get("code"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let decision = entry.get("decision").and_then(Value::as_str).unwrap_or("");
+        let matched = [status, code, decision].iter().any(|value| {
+            value.eq_ignore_ascii_case(&wanted) || value.to_ascii_lowercase().contains(&wanted)
+        });
+        if !matched {
+            return false;
+        }
+    }
+    if let Some(risk) = params.get("risk").and_then(Value::as_i64) {
+        if entry.get("risk").and_then(Value::as_i64) != Some(risk) {
+            return false;
+        }
+    }
+    true
 }
 
 fn entry_client(entry: &Value) -> Option<&str> {
@@ -230,67 +215,68 @@ fn csv_escape(value: &str) -> String {
     }
 }
 
-fn export_entries(entries: &[Value], format: &str) -> Result<(String, &'static str), RpcError> {
-    match format {
-        "json" => {
-            let text = serde_json::to_string_pretty(entries)
-                .map_err(|err| RpcError::internal(err.to_string()))?;
-            Ok((format!("{text}\n"), "json"))
-        }
-        "csv" => {
-            let mut out = String::from(
-                "ts,seq,client,tool,capability,risk,decision,target,args,result,durationMs,traceId\n",
-            );
-            for entry in entries {
-                let ts = entry.get("ts").and_then(Value::as_str).unwrap_or("");
-                let seq = entry.get("seq").map(Value::to_string).unwrap_or_default();
-                let client = entry_client(entry).unwrap_or("");
-                let tool = entry.get("tool").and_then(Value::as_str).unwrap_or("");
-                let capability = entry
-                    .get("capability")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                let risk = entry.get("risk").map(Value::to_string).unwrap_or_default();
-                let decision = entry.get("decision").and_then(Value::as_str).unwrap_or("");
-                let target = entry
-                    .get("target")
-                    .map(Value::to_string)
-                    .unwrap_or_default();
-                let args = entry.get("args").map(Value::to_string).unwrap_or_default();
-                let result = entry
-                    .get("result")
-                    .map(Value::to_string)
-                    .unwrap_or_default();
-                let duration = entry
-                    .get("durationMs")
-                    .map(Value::to_string)
-                    .unwrap_or_default();
-                let trace = entry.get("traceId").and_then(Value::as_str).unwrap_or("");
-                out.push_str(&format!(
-                    "{},{},{},{},{},{},{},{},{},{},{},{}\n",
-                    csv_escape(ts),
-                    csv_escape(&seq),
-                    csv_escape(client),
-                    csv_escape(tool),
-                    csv_escape(capability),
-                    csv_escape(&risk),
-                    csv_escape(decision),
-                    csv_escape(&target),
-                    csv_escape(&args),
-                    csv_escape(&result),
-                    csv_escape(&duration),
-                    csv_escape(trace)
-                ));
-            }
-            Ok((out, "csv"))
-        }
-        other => Err(RpcError::invalid_params(format!(
-            "formato de exportação inválido '{other}' (use json ou csv)"
-        ))),
-    }
+const CSV_HEADER: &str =
+    "ts,seq,client,tool,capability,risk,decision,target,args,result,durationMs,traceId\n";
+
+fn write_audit_csv_row(writer: &mut impl Write, entry: &Value) -> Result<(), RpcError> {
+    let ts = entry.get("ts").and_then(Value::as_str).unwrap_or("");
+    let seq = entry.get("seq").map(Value::to_string).unwrap_or_default();
+    let client = entry_client(entry).unwrap_or("");
+    let tool = entry.get("tool").and_then(Value::as_str).unwrap_or("");
+    let capability = entry
+        .get("capability")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let risk = entry.get("risk").map(Value::to_string).unwrap_or_default();
+    let decision = entry.get("decision").and_then(Value::as_str).unwrap_or("");
+    let target = entry
+        .get("target")
+        .map(Value::to_string)
+        .unwrap_or_default();
+    let args = entry.get("args").map(Value::to_string).unwrap_or_default();
+    let result = entry
+        .get("result")
+        .map(Value::to_string)
+        .unwrap_or_default();
+    let duration = entry
+        .get("durationMs")
+        .map(Value::to_string)
+        .unwrap_or_default();
+    let trace = entry.get("traceId").and_then(Value::as_str).unwrap_or("");
+    let row = format!(
+        "{},{},{},{},{},{},{},{},{},{},{},{}\n",
+        csv_escape(ts),
+        csv_escape(&seq),
+        csv_escape(client),
+        csv_escape(tool),
+        csv_escape(capability),
+        csv_escape(&risk),
+        csv_escape(decision),
+        csv_escape(&target),
+        csv_escape(&args),
+        csv_escape(&result),
+        csv_escape(&duration),
+        csv_escape(trace)
+    );
+    writer
+        .write_all(row.as_bytes())
+        .map_err(|err| RpcError::internal(format!("gravar exportação: {err}")))
 }
 
 pub(crate) fn write_export_0600(path: &Path, contents: &str) -> Result<(), RpcError> {
+    write_export_0600_with(path, |writer| {
+        writer
+            .write_all(contents.as_bytes())
+            .map_err(|err| RpcError::internal(format!("gravar exportação: {err}")))
+    })
+}
+
+/// Grava a exportação em arquivo temporário `0600` via writer em streaming,
+/// sincroniza e renomeia atomicamente para `path`.
+pub(crate) fn write_export_0600_with(
+    path: &Path,
+    write: impl FnOnce(&mut BufWriter<std::fs::File>) -> Result<(), RpcError>,
+) -> Result<(), RpcError> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() && !parent.exists() {
             std::fs::create_dir_all(parent).map_err(|err| {
@@ -313,17 +299,20 @@ pub(crate) fn write_export_0600(path: &Path, contents: &str) -> Result<(), RpcEr
         chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
     ));
     let write_result: Result<(), RpcError> = (|| {
-        let mut file = std::fs::OpenOptions::new()
+        let file = std::fs::OpenOptions::new()
             .create_new(true)
             .write(true)
             .mode(0o600)
             .open(&tmp)
             .map_err(|err| RpcError::internal(format!("abrir exportação: {err}")))?;
-        file.write_all(contents.as_bytes())
-            .map_err(|err| RpcError::internal(format!("gravar exportação: {err}")))?;
-        file.flush()
+        let mut writer = BufWriter::new(file);
+        write(&mut writer)?;
+        writer
+            .flush()
             .map_err(|err| RpcError::internal(format!("flush da exportação: {err}")))?;
-        file.sync_all()
+        writer
+            .get_ref()
+            .sync_all()
             .map_err(|err| RpcError::internal(format!("sincronizar exportação: {err}")))?;
         Ok(())
     })();
@@ -400,17 +389,25 @@ impl RpcService for AgentAdminService {
                     runtime.revoke_connection(id)
                 })(),
                 "agent.connections.revokeAll" => runtime.revoke_all_connections(),
-                "audit.query" => {
-                    let entries = runtime.audit_entries();
+                "audit.query" => (|| {
                     let limit = params
                         .get("limit")
                         .and_then(Value::as_u64)
                         .unwrap_or(100)
                         .clamp(1, 1000) as usize;
                     let offset = params.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
-                    let filtered = filter_audit_entries(&entries, &params);
-                    let total = filtered.len();
-                    let page: Vec<Value> = filtered.into_iter().skip(offset).take(limit).collect();
+                    let mut total = 0usize;
+                    let mut page: Vec<Value> = Vec::new();
+                    runtime.stream_audit_entries(|entry| {
+                        if !entry_matches_audit_filter(&entry, &params) {
+                            return Ok(());
+                        }
+                        if total >= offset && page.len() < limit {
+                            page.push(entry);
+                        }
+                        total += 1;
+                        Ok(())
+                    })?;
                     let next = if offset + page.len() < total {
                         Some(offset + page.len())
                     } else {
@@ -423,7 +420,7 @@ impl RpcService for AgentAdminService {
                         "limit": limit,
                         "nextOffset": next,
                     }))
-                }
+                })(),
                 "audit.verify" => (|| {
                     let report = AuditLog::verify(runtime.audit_path())
                         .map_err(|err| RpcError::internal(err.to_string()))?;
@@ -440,8 +437,15 @@ impl RpcService for AgentAdminService {
                         .and_then(Value::as_str)
                         .unwrap_or("json")
                         .to_ascii_lowercase();
-                    let entries = filter_audit_entries(&runtime.audit_entries(), &params);
-                    let (contents, ext) = export_entries(&entries, &format)?;
+                    let ext = match format.as_str() {
+                        "json" => "json",
+                        "csv" => "csv",
+                        other => {
+                            return Err(RpcError::invalid_params(format!(
+                                "formato de exportação inválido '{other}' (use json ou csv)"
+                            )))
+                        }
+                    };
                     let raw_path = match params.get("path").and_then(Value::as_str) {
                         Some(path) if !path.is_empty() => {
                             let candidate = std::path::PathBuf::from(path);
@@ -502,11 +506,50 @@ impl RpcService for AgentAdminService {
                             "não é permitido sobrescrever o arquivo de auditoria",
                         ));
                     }
-                    write_export_0600(&path, &contents)?;
+                    let json_format = format == "json";
+                    let mut entries_count = 0usize;
+                    write_export_0600_with(&path, |writer| {
+                        if json_format {
+                            writer.write_all(b"[\n").map_err(|err| {
+                                RpcError::internal(format!("gravar exportação: {err}"))
+                            })?;
+                        } else {
+                            writer.write_all(CSV_HEADER.as_bytes()).map_err(|err| {
+                                RpcError::internal(format!("gravar exportação: {err}"))
+                            })?;
+                        }
+                        runtime.stream_audit_entries(|entry| {
+                            if !entry_matches_audit_filter(&entry, &params) {
+                                return Ok(());
+                            }
+                            if json_format {
+                                if entries_count > 0 {
+                                    writer.write_all(b",\n").map_err(|err| {
+                                        RpcError::internal(format!("gravar exportação: {err}"))
+                                    })?;
+                                }
+                                let text = serde_json::to_string_pretty(&entry)
+                                    .map_err(|err| RpcError::internal(err.to_string()))?;
+                                writer.write_all(text.as_bytes()).map_err(|err| {
+                                    RpcError::internal(format!("gravar exportação: {err}"))
+                                })?;
+                            } else {
+                                write_audit_csv_row(writer, &entry)?;
+                            }
+                            entries_count += 1;
+                            Ok(())
+                        })?;
+                        if json_format {
+                            writer.write_all(b"\n]\n").map_err(|err| {
+                                RpcError::internal(format!("gravar exportação: {err}"))
+                            })?;
+                        }
+                        Ok(())
+                    })?;
                     Ok(json!({
                         "path": path.to_string_lossy(),
                         "format": ext,
-                        "entries": entries.len(),
+                        "entries": entries_count,
                         "redacted": true,
                     }))
                 })(),

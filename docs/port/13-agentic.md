@@ -185,10 +185,14 @@ Arquivos: `crates/podstack-daemon/src/{agent,admin,server}.rs`.
   `audit.verify` (primeiro elo inválido), `audit.export` (JSON/CSV `0600`,
   aplica filtros since/actor/tool/result, valida traversal/symlink antes de criar
   diretórios e recusa sobrescrever o audit), `operations.create/get/cancel/list`.
-  A leitura do JSONL de auditoria usa cache incremental por inode/tamanho/mtime e
-  fingerprint dos bytes antes do offset (só relê bytes anexados; rotação, truncamento ou
-  truncate+regrow invalida), limitado às últimas `MAX_AUDIT_CACHE_ENTRIES` (10 000)
-  entradas e anexado in-place sem copiar o histórico a cada append. `operations.create` é exclusivo
+  O cache incremental por inode/tamanho/mtime e fingerprint dos bytes antes do offset (só relê
+  bytes anexados; rotação, truncamento ou truncate+regrow invalida) é limitado às últimas
+  `MAX_AUDIT_CACHE_ENTRIES` (10 000) entradas e usado apenas para agregações de conexões
+  (`agent.connections.list`). `audit.query` e `audit.export` leem o JSONL completo em
+  streaming (o arquivo é a fonte de verdade, inclusive para registros mais antigos que o cap):
+  `audit.query` pagina (limit 1..1000) e `audit.export` grava JSON/CSV em streaming no arquivo
+  temporário `0600` sem montar a saída inteira em memória; `audit.verify` continua verificando
+  a hash-chain do arquivo inteiro. `operations.create` é exclusivo
   do `control.sock` (humanos); `agent.sock` nega `operations.create`, além de
   `agent.approvals.*`/`audit.*`, e `agent.hello` é só o handshake.
 - **Operações:** `OperationStore` em `state_dir/operations.json` (`0600`) com
