@@ -805,12 +805,10 @@ impl AppModel {
             panel = panel.child(crate::patterns::inspector::inspector_empty_hint(theme));
             return panel.into_any_element();
         };
-        let id = container.id.clone();
         let name = container.name.clone();
         let tone = container_tone(container.state);
         let status_text = container.status_label();
 
-        let close_id = id.clone();
         let header = div()
             .flex()
             .items_center()
@@ -861,8 +859,7 @@ impl AppModel {
                             ButtonVariant::Ghost,
                             false,
                         )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let _ = &close_id;
+                        .on_click(cx.listener(|this, _, _, cx| {
                             this.inspector_open = false;
                             cx.notify();
                         })),

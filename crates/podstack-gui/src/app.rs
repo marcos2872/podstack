@@ -4077,7 +4077,10 @@ impl AppModel {
     }
 
     pub fn open_setting_editor(&mut self, setting: SettingVm, cx: &mut Context<Self>) {
-        let mut value = match &setting.value {
+        if matches!(setting.kind, SettingKind::Bool | SettingKind::Enum(_)) {
+            return;
+        }
+        let value = match &setting.value {
             Value::String(s) => s.clone(),
             Value::Array(items) => items
                 .iter()
@@ -4086,10 +4089,6 @@ impl AppModel {
                 .join(", "),
             other => other.to_string(),
         };
-        if matches!(setting.kind, SettingKind::Bool | SettingKind::Enum(_)) {
-            let _ = &mut value;
-            return;
-        }
         self.open_dialog(
             DialogState::EditSetting {
                 key: setting.key.clone(),

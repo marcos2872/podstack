@@ -242,7 +242,7 @@ pub fn filter_volumes<'a>(
         .filter(|v| match filter {
             UsageFilter::All => true,
             UsageFilter::InUse => v.in_use(),
-            UsageFilter::Unused => !v.in_use(),
+            UsageFilter::Unused => v.is_unused(),
         })
         .filter(|v| {
             matches_query(
@@ -540,6 +540,34 @@ mod tests {
             )
             .len(),
             1
+        );
+
+        let volumes = crate::backend::view_models::parse_volumes(&json!({
+            "items": [
+                {"name": "used", "links": 1, "usageKnown": true},
+                {"name": "unused", "links": 0, "usageKnown": true},
+                {"name": "unknown", "links": null, "usageKnown": false},
+                {"name": "legacy", "links": 0}
+            ],
+            "total": 4
+        }));
+        let unused: Vec<&str> = filter_volumes(&volumes, "", UsageFilter::Unused)
+            .into_iter()
+            .map(|v| v.name.as_str())
+            .collect();
+        assert_eq!(unused, vec!["legacy", "unused"]);
+        let all = filter_volumes(&volumes, "", UsageFilter::All);
+        assert_eq!(all.len(), 4);
+        let in_use: Vec<&str> = filter_volumes(&volumes, "", UsageFilter::InUse)
+            .into_iter()
+            .map(|v| v.name.as_str())
+            .collect();
+        assert_eq!(in_use, vec!["used"]);
+        assert!(
+            filter_volumes(&volumes, "", UsageFilter::Unused)
+                .iter()
+                .all(|v| v.name != "unknown"),
+            "volume com uso desconhecido não pode entrar no filtro Sem uso"
         );
 
         let machines = crate::backend::view_models::parse_machines(&json!({

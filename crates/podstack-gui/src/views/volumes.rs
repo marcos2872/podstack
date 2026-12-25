@@ -42,10 +42,10 @@ impl AppModel {
                     t!("Limpar sem uso…").to_string(),
                     ButtonVariant::Ghost,
                     ButtonSize::Md,
-                    !self.volumes.iter().any(|v| !v.in_use()),
+                    !self.volumes.iter().any(|v| v.is_unused()),
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
-                    let count = this.volumes.iter().filter(|v| !v.in_use()).count();
+                    let count = this.volumes.iter().filter(|v| v.is_unused()).count();
                     if count > 0 {
                         this.open_confirm(ConfirmAction::PruneVolumes { count }, cx);
                     }
@@ -133,7 +133,7 @@ impl AppModel {
                             theme,
                             "vol-unused",
                             t!("Sem uso").to_string(),
-                            Some(self.volumes.iter().filter(|v| !v.in_use()).count()),
+                            Some(self.volumes.iter().filter(|v| v.is_unused()).count()),
                             self.volume_filter == UsageFilter::Unused,
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -488,11 +488,7 @@ impl AppModel {
             .child(key_value_row(
                 theme,
                 &t!("Em uso por"),
-                &if volume.in_use() {
-                    volume_usage(&volume)
-                } else {
-                    "—".to_string()
-                },
+                &volume_usage(&volume),
                 true,
             ))
             .when_some(volume.mountpoint.clone(), |el, mountpoint| {
@@ -526,6 +522,9 @@ impl AppModel {
 }
 
 fn volume_usage(volume: &VolumeVm) -> String {
+    if !volume.usage_known {
+        return t!("Uso desconhecido").to_string();
+    }
     let containers = &volume.containers;
     if containers.is_empty() {
         return match volume.links {
@@ -553,21 +552,30 @@ mod tests {
     fn volume_usage_pluralizes() {
         let _guard = crate::i18n::locale_guard();
         crate::i18n::set_locale("pt-BR");
-        let volume = |containers: &[&str], links: usize| VolumeVm {
+        let volume = |containers: &[&str], links: usize, usage_known: bool| VolumeVm {
             name: "v".into(),
             driver: "local".into(),
             size_bytes: None,
             mountpoint: None,
             containers: containers.iter().map(|s| (*s).to_string()).collect(),
             links,
+            usage_known,
             created_at: None,
         };
-        assert_eq!(volume_usage(&volume(&[], 0)), "—");
-        assert_eq!(volume_usage(&volume(&[], 2)), "2 containers");
-        assert_eq!(volume_usage(&volume(&["api"], 0)), "1 container: api");
+        assert_eq!(volume_usage(&volume(&[], 0, true)), "—");
+        assert_eq!(volume_usage(&volume(&[], 2, true)), "2 containers");
+        assert_eq!(volume_usage(&volume(&["api"], 0, true)), "1 container: api");
         assert_eq!(
-            volume_usage(&volume(&["api", "db"], 0)),
+            volume_usage(&volume(&["api", "db"], 0, true)),
             "2 containers: api, db"
         );
+        assert_eq!(
+            volume_usage(&volume(&[], 0, false)),
+            "Uso desconhecido",
+            "uso desconhecido não pode mostrar '—'"
+        );
+        crate::i18n::set_locale("en-US");
+        assert_eq!(volume_usage(&volume(&[], 0, false)), "Unknown usage");
+        crate::i18n::set_locale("pt-BR");
     }
 }

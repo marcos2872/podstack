@@ -825,12 +825,20 @@ pub struct VolumeVm {
     pub mountpoint: Option<String>,
     pub containers: Vec<String>,
     pub links: usize,
+    /// `false` quando o engine não conseguiu consultar `/system/df` (links null);
+    /// uso desconhecido não pode ser tratado como "sem uso".
+    pub usage_known: bool,
     pub created_at: Option<DateTime<Utc>>,
 }
 
 impl VolumeVm {
     pub fn in_use(&self) -> bool {
         !self.containers.is_empty() || self.links > 0
+    }
+
+    /// Só é seguro considerar o volume sem uso quando o uso é conhecido.
+    pub fn is_unused(&self) -> bool {
+        self.usage_known && !self.in_use()
     }
 
     pub fn container_count(&self) -> usize {
@@ -849,6 +857,14 @@ pub fn parse_volume(item: &Value) -> VolumeVm {
     let mountpoint = str_field(item, &["mountpoint", "Mountpoint", "path"]);
     let containers = strings_of(item, &["containers", "Containers", "usedBy", "UsedBy"]);
     let links = u64_field(item, &["links", "Links"]).unwrap_or(0) as usize;
+    let usage_known = match item.get("usageKnown").and_then(Value::as_bool) {
+        Some(known) => known,
+        // Payloads legados sem usageKnown: links:null sinaliza desconhecido.
+        None => !matches!(
+            item.get("links").or_else(|| item.get("Links")),
+            Some(Value::Null)
+        ),
+    };
     let created_at = parse_time_field(item, &["created", "Created", "createdAt", "created_at"]);
     VolumeVm {
         name,
@@ -857,6 +873,7 @@ pub fn parse_volume(item: &Value) -> VolumeVm {
         mountpoint,
         containers,
         links,
+        usage_known,
         created_at,
     }
 }
@@ -2829,6 +2846,8 @@ mod tests {
         assert_eq!(volumes[0].size_bytes, Some(128 * 1024 * 1024));
         assert!(volumes[0].in_use());
         assert!(!volumes[1].in_use());
+        assert!(volumes[1].usage_known);
+        assert!(volumes[1].is_unused());
 
         let networks = parse_networks(&json!({
             "networks": [
@@ -2989,6 +3008,11 @@ mod tests {
         assert!(volumes[0].in_use());
         assert_eq!(volumes[0].container_count(), 2);
         assert!(!volumes[1].in_use());
+        assert!(!volumes[1].usage_known);
+        assert!(
+            !volumes[1].is_unused(),
+            "uso desconhecido não pode virar 'sem uso'"
+        );
         assert_eq!(volumes[1].container_count(), 0);
 
         // containers.stats.subscribe: samples[].Stats[0] do endpoint raw.

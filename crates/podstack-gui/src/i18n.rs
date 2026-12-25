@@ -486,10 +486,15 @@ mod tests {
         set_locale("pt-BR");
         assert!(is_pt_br());
         let pt = field_error_text(&FieldError::Required);
+        let pt_cmd = field_error_text(&FieldError::CommandInvalid);
+        assert_eq!(pt_cmd, "Comando inválido: aspas ou escape sem fechamento");
         set_locale("en-US");
         assert!(!is_pt_br());
         let en = field_error_text(&FieldError::Required);
+        let en_cmd = field_error_text(&FieldError::CommandInvalid);
         assert_ne!(pt, en);
+        assert_ne!(pt_cmd, en_cmd);
+        assert_eq!(en_cmd, "Invalid command: unclosed quote or escape");
         set_locale("pt-BR");
     }
 
