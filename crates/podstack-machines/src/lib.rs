@@ -1407,6 +1407,18 @@ while True:
 
     fn setup_fakes(env: &mut EnvGuard) -> FakeSetup {
         let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        fs::create_dir_all(&home).unwrap();
+        env.set("HOME", &home.to_string_lossy());
+        env.set(
+            "XDG_CONFIG_HOME",
+            &root.path().join("config").to_string_lossy(),
+        );
+        env.set("XDG_DATA_HOME", &root.path().join("data").to_string_lossy());
+        env.set(
+            "XDG_STATE_HOME",
+            &root.path().join("state").to_string_lossy(),
+        );
         let bin = root.path().join("bin");
         fs::create_dir_all(&bin).unwrap();
         let qemu = bin.join("fake-qemu");

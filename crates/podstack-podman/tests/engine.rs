@@ -1663,6 +1663,8 @@ fn builds_single_platform_logs_history_remove_and_errors() {
     let runtime = rt();
     runtime.block_on(async {
         let temp = tempfile::tempdir().expect("tempdir");
+        let _state_guard = EnvGuard::capture(&["XDG_STATE_HOME"]);
+        std::env::set_var("XDG_STATE_HOME", temp.path().join("state"));
         let context_dir = temp.path().join("ctx");
         std::fs::create_dir_all(&context_dir).unwrap();
         std::fs::write(context_dir.join("Dockerfile"), "FROM scratch\n").unwrap();
