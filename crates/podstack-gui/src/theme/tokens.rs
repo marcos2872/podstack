@@ -24,35 +24,25 @@ pub const fn hex(v: u32) -> Rgba {
 }
 
 /// Modo de tema selecionável nas Configurações.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ThemeMode {
     /// Tema escuro (assinatura).
     Dark,
     /// Tema claro.
     Light,
     /// Segue a preferência do sistema.
+    #[default]
     System,
 }
 
-impl Default for ThemeMode {
-    fn default() -> Self {
-        Self::System
-    }
-}
-
 /// Densidade da interface.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Density {
     /// Linhas de 36 px.
+    #[default]
     Comfortable,
     /// Linhas de 30 px.
     Compact,
-}
-
-impl Default for Density {
-    fn default() -> Self {
-        Self::Comfortable
-    }
 }
 
 /// Resolve o modo efetivo do tema (`System` consulta a aparência do sistema).
@@ -86,23 +76,26 @@ palette!(
     bg_canvas: 0x0E1116 => 0xF2F4F8,  bg_surface: 0x151920 => 0xFFFFFF,
     bg_raised: 0x1B2029 => 0xF8FAFC,  bg_overlay: 0x222833 => 0xFFFFFF,
     bg_hover: 0x1F2530 => 0xF1F3F7,   bg_active: 0x28303D => 0xE8ECF2,
-    bg_selection: 0x262B58 => 0xE7E9FB,
+    bg_selection: 0x1E2244 => 0xE7E9FB,
     border_subtle: 0x252C37 => 0xE4E8EF, border_default: 0x303845 => 0xD3DAE4,
     border_control: 0x606C80 => 0x7F8C9E, border_strong: 0x8A96A8 => 0x5E6B7D,
     text_primary: 0xE7EBF2 => 0x1A1F27, text_secondary: 0x9CA6B5 => 0x525D6D,
-    text_muted: 0x7D8899 => 0x6B7688, text_disabled: 0x4B5565 => 0xA4AEBC,
+    text_muted: 0x909BAD => 0x5C6778, text_disabled: 0x4B5565 => 0xA4AEBC,
     text_on_accent: 0xFFFFFF => 0xFFFFFF,
     accent_text: 0xA5B4FC => 0x3730A3, accent_fill: 0x4F46E5 => 0x3730A3,
     accent_fill_hover: 0x5B5FEF => 0x4341C0, accent_fill_pressed: 0x4338CA => 0x2E2890,
     accent_brand: 0x6366F1 => 0x6366F1, accent_strong: 0x3730A3 => 0x3730A3,
     accent_soft: 0x23264A => 0xE7E9FB, focus_ring: 0xA5B4FC => 0x3730A3,
-    running: 0x22D3EE => 0x0891B2,
+    running: 0x22D3EE => 0x0891B2, running_text: 0x22D3EE => 0x0B6E8A,
     success_fg: 0x3FB950 => 0x1A7F37, success_text: 0x3FB950 => 0x146C2E, success_soft: 0x12261A => 0xE6F4EA,
     warning_fg: 0xD29922 => 0x9A6700, warning_text: 0xD29922 => 0x7A5200, warning_soft: 0x2A2110 => 0xFFF4D6,
     danger_fg: 0xF85149 => 0xCF222E, danger_text: 0xF85149 => 0xB42318, danger_soft: 0x2E1717 => 0xFCE8E8,
     danger_fill: 0xC93C37 => 0xCF222E,
     info_fg: 0x58A6FF => 0x0969DA, info_text: 0x58A6FF => 0x0A5BBD, info_soft: 0x12233A => 0xE5F0FB,
 );
+
+/// Cor totalmente transparente (mantém o layout de bordas/fundos sem pintar).
+pub const TRANSPARENT: Rgba = rgba(0x000000, 0.0);
 
 pub const SCRIM_DARK: Rgba = rgba(0x05070A, 0.60);
 pub const SCRIM_LIGHT: Rgba = rgba(0x1A1F27, 0.40);
@@ -552,6 +545,32 @@ mod tests {
                 &format!("{name} secondary/surface"),
             );
             require_text(p.text_muted, p.bg_surface, &format!("{name} muted/surface"));
+            require_text(p.text_muted, p.bg_canvas, &format!("{name} muted/canvas"));
+            require_text(p.text_muted, p.bg_raised, &format!("{name} muted/raised"));
+            require_text(p.text_muted, p.bg_overlay, &format!("{name} muted/overlay"));
+            require_text(p.text_muted, p.bg_hover, &format!("{name} muted/hover"));
+            require_text(p.text_muted, p.bg_active, &format!("{name} muted/active"));
+            require_text(
+                p.text_muted,
+                p.bg_selection,
+                &format!("{name} muted/selection"),
+            );
+            require_text(
+                p.text_secondary,
+                p.bg_selection,
+                &format!("{name} secondary/selection"),
+            );
+            require_text(
+                p.danger_text,
+                p.bg_selection,
+                &format!("{name} danger/selection"),
+            );
+            // Placeholder de campos usa text.muted sobre bg.raised.
+            require_text(
+                p.text_muted,
+                p.bg_raised,
+                &format!("{name} placeholder/raised"),
+            );
             require_text(
                 p.accent_text,
                 p.bg_surface,
@@ -585,6 +604,11 @@ mod tests {
             require_text(p.danger_text, p.danger_soft, &format!("{name} danger/soft"));
             require_text(p.info_text, p.info_soft, &format!("{name} info/soft"));
             require_text(p.focus_ring, p.bg_surface, &format!("{name} focus/surface"));
+            require_text(
+                p.running_text,
+                p.accent_soft,
+                &format!("{name} running_text/soft"),
+            );
             assert!(
                 passes_aa_control(p.border_control, p.bg_surface),
                 "{name} border_control/surface < 3:1"

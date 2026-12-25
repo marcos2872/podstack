@@ -19,7 +19,7 @@ pub enum StatusTone {
 pub fn tone_colors(theme: &Theme, tone: StatusTone) -> (Rgba, Rgba, Rgba) {
     let p = theme.palette;
     match tone {
-        StatusTone::Running => (p.running, p.running, p.accent_soft),
+        StatusTone::Running => (p.running, p.running_text, p.accent_soft),
         StatusTone::Neutral => (p.text_muted, p.text_secondary, p.bg_active),
         StatusTone::Success => (p.success_fg, p.success_text, p.success_soft),
         StatusTone::Warning => (p.warning_fg, p.warning_text, p.warning_soft),

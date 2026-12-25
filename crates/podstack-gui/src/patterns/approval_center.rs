@@ -72,6 +72,9 @@ impl AppModel {
                                 .gap(px(tokens::space::MD))
                                 .child(
                                     div()
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .truncate()
                                         .text_color(p.warning_text)
                                         .text_size(px(tokens::BODY_MEDIUM.size))
                                         .font_weight(tokens::BODY_MEDIUM.weight)
@@ -80,6 +83,8 @@ impl AppModel {
                                 )
                                 .child(
                                     div()
+                                        .flex_none()
+                                        .whitespace_nowrap()
                                         .text_color(if remaining <= 20 {
                                             p.danger_text
                                         } else {
@@ -92,6 +97,8 @@ impl AppModel {
                         )
                         .child(
                             div()
+                                .min_w(px(0.0))
+                                .whitespace_normal()
                                 .text_color(p.text_primary)
                                 .text_size(px(tokens::BODY.size))
                                 .font_family(UI_FONT)
@@ -107,6 +114,7 @@ impl AppModel {
                         .child(
                             div()
                                 .flex()
+                                .flex_wrap()
                                 .items_center()
                                 .gap(px(tokens::space::SM))
                                 .child(

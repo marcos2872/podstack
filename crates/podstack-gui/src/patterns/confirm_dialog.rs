@@ -5,6 +5,7 @@
 use crate::app::{AppModel, ConfirmAction};
 use crate::components::button::{dialog_button, ButtonVariant};
 use crate::components::dialog::{dialog_body, dialog_card, dialog_footer, dialog_header, scrim};
+use crate::components::focus_ring_visible;
 use crate::components::input::input_box;
 use crate::format::format_bytes;
 use crate::theme::tokens::{self, size, UI_FONT};
@@ -12,6 +13,16 @@ use crate::theme::Theme;
 use gpui::prelude::*;
 use gpui::{div, px, AnyElement, Context, IntoElement, MouseButton, Window};
 use rust_i18n::t;
+
+/// Frase de confirmação dependente de locale (fonte única para hint e
+/// validação; substitui literais pt em `app.rs`).
+pub fn confirm_phrase_for(action: &ConfirmAction) -> Option<String> {
+    match action {
+        ConfirmAction::PruneVolumes { .. } => Some(t!("remover tudo").to_string()),
+        ConfirmAction::SetPolicyTrusted => Some(t!("LIBERAR TUDO").to_string()),
+        _ => None,
+    }
+}
 
 impl AppModel {
     pub fn render_confirm_dialog(
@@ -44,9 +55,10 @@ impl AppModel {
                 .text_size(px(tokens::BODY.size))
                 .line_height(px(tokens::BODY.line))
                 .font_family(UI_FONT)
-                .child(body),
+                .child(body.clone()),
         );
-        if destructive {
+        let irreversibility = t!("Esta ação não pode ser desfeita.").to_string();
+        if destructive && !body.contains(&irreversibility) {
             body_col = body_col.child(
                 div()
                     .px(px(tokens::space::LG))
@@ -58,7 +70,7 @@ impl AppModel {
                     .text_color(p.warning_text)
                     .text_size(px(tokens::SMALL.size))
                     .font_family(UI_FONT)
-                    .child(t!("Esta ação não pode ser desfeita.").to_string()),
+                    .child(irreversibility),
             );
         }
         if let Some(phrase) = &phrase {
@@ -141,6 +153,7 @@ impl AppModel {
                 el.on_click(cx.listener(|this, _, _, cx| this.confirm_execute(cx)))
             });
 
+        let header_focus = p.focus_ring;
         let header = dialog_header(theme, title.clone()).child(
             div()
                 .id("confirm-close")
@@ -152,6 +165,9 @@ impl AppModel {
                 .size(px(size::TARGET_MIN))
                 .rounded(px(tokens::radius::SM))
                 .cursor_pointer()
+                .focusable()
+                .tab_stop(true)
+                .focus_visible(focus_ring_visible(header_focus))
                 .hover(move |s| s.bg(p.bg_hover))
                 .on_click(cx.listener(|this, _, _, cx| this.close_confirm(cx)))
                 .child("×"),

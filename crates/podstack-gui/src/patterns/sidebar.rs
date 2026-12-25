@@ -4,6 +4,7 @@
 
 use crate::app::{engine_summary, AppModel, Route};
 use crate::components::badge::{badge, badge_max_count, BadgeKind};
+use crate::components::focus_ring_visible_inner;
 use crate::components::tooltip::with_tooltip;
 use crate::theme::tokens::{self, radius, size, UI_FONT};
 use crate::theme::Theme;
@@ -30,6 +31,7 @@ impl AppModel {
             self.networks.len(),
             self.machines.len(),
         );
+        let focus = p.focus_ring;
         let mut col = div()
             .id("sidebar")
             .role(gpui::Role::Navigation)
@@ -104,28 +106,58 @@ impl AppModel {
             );
         }
 
-        let items: [(Option<usize>, &'static str, &'static str, Option<usize>); 6] = [
-            (Some(1), "⌂", "Início", None),
-            (Some(2), "▤", "Containers", Some(counts.0)),
-            (Some(3), "◈", "Imagens", Some(counts.1)),
-            (Some(4), "◫", "Volumes", Some(counts.2)),
-            (Some(5), "⇄", "Redes", Some(counts.3)),
-            (Some(6), "▣", "Máquinas", Some(counts.4)),
+        let items: [(Route, &'static str, &'static str, String, Option<usize>); 6] = [
+            (Route::Home, "home", "⌂", t!("Início").to_string(), None),
+            (
+                Route::Containers,
+                "containers",
+                "▤",
+                t!("Containers").to_string(),
+                Some(counts.0),
+            ),
+            (
+                Route::Images,
+                "images",
+                "◈",
+                t!("Imagens").to_string(),
+                Some(counts.1),
+            ),
+            (
+                Route::Volumes,
+                "volumes",
+                "◫",
+                t!("Volumes").to_string(),
+                Some(counts.2),
+            ),
+            (
+                Route::Networks,
+                "networks",
+                "⇄",
+                t!("Redes").to_string(),
+                Some(counts.3),
+            ),
+            (
+                Route::Machines,
+                "machines",
+                "▣",
+                t!("Máquinas").to_string(),
+                Some(counts.4),
+            ),
         ];
-        for (idx, glyph, label, count) in items {
-            let route = match idx {
-                Some(1) => Route::Home,
-                Some(2) => Route::Containers,
-                Some(3) => Route::Images,
-                Some(4) => Route::Volumes,
-                Some(5) => Route::Networks,
-                _ => Route::Machines,
+        for (route, slug, glyph, label, count) in items {
+            let selected = match &route {
+                Route::Home => active == Some(1),
+                Route::Containers => active == Some(2),
+                Route::Images => active == Some(3),
+                Route::Volumes => active == Some(4),
+                Route::Networks => active == Some(5),
+                Route::Machines => active == Some(6),
+                _ => false,
             };
-            let selected = active == idx;
             let mut item = div()
-                .id(SharedString::from(format!("nav-{label}")))
+                .id(SharedString::from(format!("nav-{slug}")))
                 .role(gpui::Role::Button)
-                .aria_label(label.to_string())
+                .aria_label(label.clone())
                 .aria_selected(selected)
                 .flex()
                 .items_center()
@@ -156,7 +188,12 @@ impl AppModel {
                     tokens::BODY.weight
                 })
                 .cursor_pointer()
-                .hover(move |s| s.bg(p.bg_hover))
+                .focusable()
+                .tab_stop(true)
+                .focus_visible(focus_ring_visible_inner(focus))
+                .when(!selected, move |el| {
+                    el.hover(move |s| s.bg(p.bg_hover).text_color(p.text_primary))
+                })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.navigate(route.clone(), cx);
                 }))
@@ -173,13 +210,17 @@ impl AppModel {
                                 .text_size(px(size::ICON_NAV))
                                 .child(glyph),
                         )
-                        .when(!rail, |el| el.child(label)),
+                        .when(!rail, |el| el.child(label.clone())),
                 );
             if !rail {
                 if let Some(count) = count {
                     item = item.child(
                         div()
-                            .text_color(p.text_muted)
+                            .text_color(if selected {
+                                p.text_secondary
+                            } else {
+                                p.text_muted
+                            })
                             .text_size(px(11.5))
                             .font_family(tokens::MONO_FONT)
                             .child(if count > 99 {
@@ -191,7 +232,7 @@ impl AppModel {
                 }
             }
             if rail {
-                item = with_tooltip(item, label.to_string());
+                item = with_tooltip(item, label);
             }
             col = col.child(item);
         }
@@ -208,11 +249,12 @@ impl AppModel {
                     .child(t!("AGENTES").to_string()),
             );
         }
+        let agents_label = t!("Agentes").to_string();
         let agents_selected = active == Some(7);
         let mut agents_item = div()
             .id("nav-agents")
             .role(gpui::Role::Button)
-            .aria_label(t!("Agentes").to_string())
+            .aria_label(agents_label.clone())
             .aria_selected(agents_selected)
             .flex()
             .items_center()
@@ -238,7 +280,12 @@ impl AppModel {
             })
             .text_size(px(tokens::BODY_MEDIUM.size))
             .cursor_pointer()
-            .hover(move |s| s.bg(p.bg_hover))
+            .focusable()
+            .tab_stop(true)
+            .focus_visible(focus_ring_visible_inner(focus))
+            .when(!agents_selected, move |el| {
+                el.hover(move |s| s.bg(p.bg_hover).text_color(p.text_primary))
+            })
             .on_click(cx.listener(|this, _, _, cx| this.navigate(Route::Agents, cx)))
             .child(
                 div()
@@ -253,23 +300,27 @@ impl AppModel {
                             .text_size(px(size::ICON_NAV))
                             .child("✦"),
                     )
-                    .when(!rail, |el| el.child(t!("Agentes").to_string())),
+                    .when(!rail, |el| el.child(agents_label.clone())),
             );
         if pending > 0 {
             agents_item =
                 agents_item.child(badge(theme, badge_max_count(pending), BadgeKind::Warning));
         }
         if rail {
-            agents_item = with_tooltip(
-                agents_item,
-                t!("%{count} aprovações pendentes", count = pending).to_string(),
-            );
+            agents_item = with_tooltip(agents_item, agents_label);
         }
         col = col.child(agents_item);
         col = col.child(div().flex_1().min_h(px(0.0)));
 
         // Rodapé: cápsula do engine + Configurações + recolher
-        let (engine_main, _engine_suffix) = engine_summary(&self.daemon);
+        let (engine_main, engine_suffix) = engine_summary(&self.daemon);
+        let engine_text = if self.daemon.is_offline() {
+            t!("Daemon offline").to_string()
+        } else if !self.daemon.is_online() {
+            t!("Conectando ao daemon…").to_string()
+        } else {
+            format!("{engine_main}{engine_suffix}")
+        };
         let dot_color = if self.daemon.is_offline() {
             p.danger_fg
         } else if self.daemon.is_online() {
@@ -285,29 +336,30 @@ impl AppModel {
             .border_t_1()
             .border_color(p.border_subtle);
         if !rail {
-            footer = footer.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(tokens::space::SM))
-                    .px(px(tokens::space::XS))
-                    .child(div().size(px(8.0)).rounded_full().bg(dot_color))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .truncate()
-                            .text_size(px(tokens::SMALL.size))
-                            .font_family(tokens::MONO_FONT)
-                            .text_color(p.text_secondary)
-                            .child(engine_main),
-                    ),
-            );
+            let engine_row = div()
+                .id("engine-summary")
+                .flex()
+                .items_center()
+                .gap(px(tokens::space::SM))
+                .px(px(tokens::space::XS))
+                .child(div().flex_none().size(px(8.0)).rounded_full().bg(dot_color))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .truncate()
+                        .text_size(px(tokens::SMALL.size))
+                        .font_family(tokens::MONO_FONT)
+                        .text_color(p.text_secondary)
+                        .child(engine_text.clone()),
+                );
+            footer = footer.child(with_tooltip(engine_row, engine_text));
         }
         let mut settings_btn = div()
             .id("nav-settings")
             .role(gpui::Role::Button)
             .aria_label(t!("Configurações").to_string())
+            .aria_selected(self.route == Route::Settings)
             .flex()
             .items_center()
             .justify_between()
@@ -330,7 +382,12 @@ impl AppModel {
             })
             .text_size(px(tokens::BODY_MEDIUM.size))
             .cursor_pointer()
-            .hover(move |s| s.bg(p.bg_hover))
+            .focusable()
+            .tab_stop(true)
+            .focus_visible(focus_ring_visible_inner(focus))
+            .when(self.route != Route::Settings, move |el| {
+                el.hover(move |s| s.bg(p.bg_hover).text_color(p.text_primary))
+            })
             .on_click(cx.listener(|this, _, _, cx| this.navigate(Route::Settings, cx)))
             .child(
                 div()
@@ -367,6 +424,9 @@ impl AppModel {
             .text_color(p.text_secondary)
             .text_size(px(tokens::SMALL.size))
             .cursor_pointer()
+            .focusable()
+            .tab_stop(true)
+            .focus_visible(focus_ring_visible_inner(focus))
             .hover(move |s| s.bg(p.bg_hover))
             .on_click(cx.listener(|this, _, window, cx| {
                 let compact =

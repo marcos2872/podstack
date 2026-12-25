@@ -22,6 +22,7 @@ impl Render for TooltipView {
             .border_1()
             .border_color(p.border_default)
             .bg(p.bg_overlay)
+            .shadow_xs()
             .text_color(p.text_primary)
             .text_size(px(tokens::SMALL.size))
             .line_height(px(tokens::SMALL.line))

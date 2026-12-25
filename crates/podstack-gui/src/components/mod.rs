@@ -26,7 +26,11 @@ pub mod tooltip;
 
 use crate::theme::tokens::{self, TypeStyle, MONO_FONT, UI_FONT};
 use crate::theme::Theme;
-use gpui::{div, prelude::*, px, Div, SharedString, Styled};
+use gpui::{
+    div, point, prelude::*, px, App, BoxShadow, ClickEvent, Div, MouseDownEvent, Rgba,
+    SharedString, StyleRefinement, Styled, Window,
+};
+use std::rc::Rc;
 
 /// Aplica um `TypeStyle` (tamanho, entrelinha, peso) a qualquer elemento estilizável.
 pub fn type_style<E: Styled>(el: E, style: TypeStyle) -> E {
@@ -83,4 +87,97 @@ pub fn icon_glyph(glyph: impl Into<SharedString>, color: gpui::Rgba, size: f32) 
         .h(px(size))
         .text_color(color)
         .child(glyph.into())
+}
+
+/// Callback de clique usado por componentes (evita repetir o tipo complexo).
+pub type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+/// Callback de mouse down usado por campos/busca.
+pub type MouseDownHandler = Rc<dyn Fn(&MouseDownEvent, &mut Window, &mut App)>;
+
+/// Anel de foco de 2 px desenhado como sombra externa (sem alterar layout).
+///
+/// O GPUI 0.3 não expõe `outline`/offset de anel; `spread_radius` de 2 px é o
+/// equivalente mais próximo de `focus.ring` 2 px. Requer que o elemento tenha
+/// `focus_visible(...)` e seja focável (`track_focus` ou `focusable`).
+pub fn focus_ring_shadow(ring: Rgba) -> Vec<BoxShadow> {
+    vec![BoxShadow {
+        color: ring.into(),
+        offset: point(px(0.0), px(0.0)),
+        blur_radius: px(0.0),
+        spread_radius: px(2.0),
+        inset: false,
+    }]
+}
+
+/// Anel de foco interno de 2 px (linhas de lista, sem corte/layout shift).
+pub fn focus_ring_shadow_inner(ring: Rgba) -> Vec<BoxShadow> {
+    vec![BoxShadow {
+        color: ring.into(),
+        offset: point(px(0.0), px(0.0)),
+        blur_radius: px(0.0),
+        spread_radius: px(2.0),
+        inset: true,
+    }]
+}
+
+/// Estilo `focus_visible` com anel externo de 2 px.
+pub fn focus_ring_visible(ring: Rgba) -> impl FnOnce(StyleRefinement) -> StyleRefinement {
+    move |s| s.shadow(focus_ring_shadow(ring))
+}
+
+/// Estilo `focus_visible` com anel interno de 2 px (linhas/cartões).
+pub fn focus_ring_visible_inner(ring: Rgba) -> impl FnOnce(StyleRefinement) -> StyleRefinement {
+    move |s| s.shadow(focus_ring_shadow_inner(ring))
+}
+
+#[cfg(test)]
+mod locale_parity_tests {
+    fn keys(raw: &str) -> std::collections::BTreeMap<String, String> {
+        // Parser mínimo para catálogos planos `"chave": "valor"` com escapes.
+        raw.lines()
+            .filter_map(|line| {
+                let line = line.trim().trim_end_matches(',');
+                let (key, value) = line.strip_prefix('"')?.split_once("\": ")?;
+                let value = value.strip_suffix('"')?;
+                Some((key.to_string(), value.to_string()))
+            })
+            .collect()
+    }
+
+    fn placeholders(text: &str) -> std::collections::BTreeSet<String> {
+        let mut out = std::collections::BTreeSet::new();
+        let mut rest = text;
+        while let Some(start) = rest.find("%{") {
+            rest = &rest[start + 2..];
+            if let Some(end) = rest.find('}') {
+                out.insert(rest[..end].to_string());
+                rest = &rest[end + 1..];
+            } else {
+                break;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn catalogs_have_same_keys_and_placeholders() {
+        let pt = keys(include_str!("../../locales/pt-BR.json"));
+        let en = keys(include_str!("../../locales/en-US.json"));
+        assert!(pt.len() > 590);
+        assert_eq!(pt.len(), en.len());
+        for (key, pt_value) in &pt {
+            let en_value = en
+                .get(key)
+                .unwrap_or_else(|| panic!("chave ausente em en-US: {key}"));
+            assert!(
+                !pt_value.is_empty() && !en_value.is_empty(),
+                "valor vazio em {key}"
+            );
+            assert_eq!(
+                placeholders(pt_value),
+                placeholders(en_value),
+                "placeholders divergentes em {key}"
+            );
+        }
+    }
 }

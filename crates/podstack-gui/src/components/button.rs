@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Botões (§4.6): 6 variantes × 3 tamanhos.
 
-use crate::theme::tokens::{self, radius, size};
+use crate::components::focus_ring_visible;
+use crate::theme::tokens::{self, radius, size, TRANSPARENT};
 use crate::theme::Theme;
 use gpui::prelude::*;
-use gpui::{div, px, Div, ElementId, Rgba, SharedString, Stateful};
+use gpui::{div, px, Div, ElementId, Rgba, SharedString, Stateful, Toggled};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ButtonVariant {
@@ -54,6 +55,7 @@ struct ButtonColors {
     hover: Rgba,
     pressed: Rgba,
     fg: Rgba,
+    hover_fg: Rgba,
     border: Rgba,
 }
 
@@ -65,6 +67,7 @@ fn colors(theme: &Theme, variant: ButtonVariant) -> ButtonColors {
             hover: p.accent_fill_hover,
             pressed: p.accent_fill_pressed,
             fg: p.text_on_accent,
+            hover_fg: p.text_on_accent,
             border: p.accent_fill,
         },
         ButtonVariant::Secondary => ButtonColors {
@@ -72,41 +75,48 @@ fn colors(theme: &Theme, variant: ButtonVariant) -> ButtonColors {
             hover: p.bg_hover,
             pressed: p.bg_active,
             fg: p.text_primary,
+            hover_fg: p.text_primary,
             border: p.border_control,
         },
         ButtonVariant::Ghost => ButtonColors {
-            bg: p.bg_surface,
+            bg: TRANSPARENT,
             hover: p.bg_hover,
             pressed: p.bg_active,
             fg: p.text_secondary,
-            border: p.bg_surface,
+            hover_fg: p.text_primary,
+            border: TRANSPARENT,
         },
         ButtonVariant::Danger => ButtonColors {
             bg: p.danger_fill,
             hover: p.danger_fg,
             pressed: p.danger_text,
             fg: p.text_on_accent,
+            hover_fg: p.text_on_accent,
             border: p.danger_fill,
         },
         ButtonVariant::DangerGhost => ButtonColors {
-            bg: p.bg_surface,
+            bg: TRANSPARENT,
             hover: p.danger_soft,
             pressed: p.danger_soft,
             fg: p.danger_text,
-            border: p.bg_surface,
+            hover_fg: p.danger_text,
+            border: TRANSPARENT,
         },
         ButtonVariant::Link => ButtonColors {
-            bg: p.bg_surface,
-            hover: p.bg_surface,
-            pressed: p.bg_surface,
+            bg: TRANSPARENT,
+            hover: TRANSPARENT,
+            pressed: TRANSPARENT,
             fg: p.accent_text,
-            border: p.bg_surface,
+            hover_fg: p.accent_text,
+            border: TRANSPARENT,
         },
     }
 }
 
 /// Botão padrão. O chamador encadeia `.on_click(...)` e, quando necessário,
-/// `.aria_label(...)`/`.tooltip(...)`.
+/// `.aria_label(...)`/`.tooltip(...)`. Quando não desabilitado recebe
+/// `focusable`/`tab_stop` e `focus_visible` (anel 2 px); o GPUI converte
+/// Enter/Espaço em clique para o elemento focado.
 pub fn button(
     theme: &Theme,
     id: impl Into<ElementId>,
@@ -118,11 +128,13 @@ pub fn button(
     let c = colors(theme, variant);
     let style = size_kind.type_style();
     let label = label.into();
+    let focus = theme.palette.focus_ring;
     let el = div()
         .id(id)
         .role(gpui::Role::Button)
         .aria_label(label.clone())
         .flex()
+        .flex_none()
         .items_center()
         .justify_center()
         .gap(px(tokens::space::SM))
@@ -144,14 +156,15 @@ pub fn button(
         .font_family(tokens::UI_FONT)
         .whitespace_nowrap()
         .child(label);
-    let focus = theme.palette.focus_ring;
     if disabled {
         el.opacity(0.55)
     } else {
         el.cursor_pointer()
-            .hover(move |s| s.bg(c.hover))
-            .active(move |s| s.bg(c.pressed))
-            .focus_visible(move |s| s.border_color(focus))
+            .focusable()
+            .tab_stop(true)
+            .hover(move |s| s.bg(c.hover).text_color(c.hover_fg))
+            .active(move |s| s.bg(c.pressed).text_color(c.hover_fg))
+            .focus_visible(focus_ring_visible(focus))
     }
 }
 
@@ -169,11 +182,13 @@ pub fn button_with_icon(
     let c = colors(theme, variant);
     let style = size_kind.type_style();
     let glyph = glyph.into();
+    let focus = theme.palette.focus_ring;
     let el = div()
         .id(id)
         .role(gpui::Role::Button)
         .aria_label(label.clone())
         .flex()
+        .flex_none()
         .items_center()
         .justify_center()
         .gap(px(tokens::space::SM))
@@ -195,14 +210,81 @@ pub fn button_with_icon(
         .whitespace_nowrap()
         .child(glyph)
         .child(label);
-    let focus = theme.palette.focus_ring;
     if disabled {
         el.opacity(0.55)
     } else {
         el.cursor_pointer()
-            .hover(move |s| s.bg(c.hover))
-            .active(move |s| s.bg(c.pressed))
-            .focus_visible(move |s| s.border_color(focus))
+            .focusable()
+            .tab_stop(true)
+            .hover(move |s| s.bg(c.hover).text_color(c.hover_fg))
+            .active(move |s| s.bg(c.pressed).text_color(c.hover_fg))
+            .focus_visible(focus_ring_visible(focus))
+    }
+}
+
+/// Botão de alternância (toggle) com estado visível: ligado usa
+/// `accent.soft` + `accent.text`; desligado é ghost transparente.
+/// Substitui o par `Secondary`/`Ghost` ad-hoc em toggles de toolbar.
+pub fn toggle_button(
+    theme: &Theme,
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    active: bool,
+    size_kind: ButtonSize,
+    disabled: bool,
+) -> Stateful<Div> {
+    let p = theme.palette;
+    let style = size_kind.type_style();
+    let label = label.into();
+    let focus = p.focus_ring;
+    let bg = if active { p.accent_soft } else { TRANSPARENT };
+    let hover_bg = if active { p.accent_soft } else { p.bg_hover };
+    let pressed_bg = if active { p.accent_soft } else { p.bg_active };
+    let fg = if disabled {
+        p.text_disabled
+    } else if active {
+        p.accent_text
+    } else {
+        p.text_secondary
+    };
+    let border = if active { p.accent_brand } else { TRANSPARENT };
+    let el = div()
+        .id(id)
+        .role(gpui::Role::Button)
+        .aria_label(label.clone())
+        .aria_toggled(if active {
+            Toggled::True
+        } else {
+            Toggled::False
+        })
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .gap(px(tokens::space::SM))
+        .h(px(size_kind.height()))
+        .min_w(px(size_kind.height()))
+        .px(px(size_kind.padding_x()))
+        .rounded(px(radius::SM))
+        .border_1()
+        .border_color(border)
+        .bg(bg)
+        .text_color(fg)
+        .text_size(px(style.size))
+        .line_height(px(style.line))
+        .font_weight(style.weight)
+        .font_family(tokens::UI_FONT)
+        .whitespace_nowrap()
+        .child(label);
+    if disabled {
+        el.opacity(0.55)
+    } else {
+        el.cursor_pointer()
+            .focusable()
+            .tab_stop(true)
+            .hover(move |s| s.bg(hover_bg))
+            .active(move |s| s.bg(pressed_bg))
+            .focus_visible(focus_ring_visible(focus))
     }
 }
 

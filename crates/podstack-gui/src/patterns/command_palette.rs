@@ -2,6 +2,7 @@
 //! Paleta de comandos (`Ctrl+K`, §2.5): overlay 560 px no topo 80 px.
 
 use crate::app::AppModel;
+use crate::components::focus_ring_visible_inner;
 use crate::components::input::input_box;
 use crate::theme::tokens::{self, radius, size, UI_FONT};
 use crate::theme::Theme;
@@ -13,7 +14,7 @@ impl AppModel {
     pub fn render_command_palette(
         &mut self,
         theme: &Theme,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if !self.palette_open {
@@ -25,11 +26,12 @@ impl AppModel {
         let count = entries.len();
         let palette_focus = self.palette_focus.clone();
 
+        let placeholder = t!("Digite um comando ou recurso…").to_string();
         let input = input_box(
             theme,
             "palette-input",
             &self.palette_query,
-            "Digite um comando ou recurso…",
+            &placeholder,
             &palette_focus,
             false,
             false,
@@ -46,6 +48,7 @@ impl AppModel {
             this.on_palette_key(event, window, cx);
         }));
 
+        let max_list_h = (window.viewport_size().height.as_f32() - 180.0).clamp(120.0, 380.0);
         let mut list = div()
             .id("palette-list")
             .role(gpui::Role::List)
@@ -53,8 +56,9 @@ impl AppModel {
             .flex()
             .flex_col()
             .w_full()
-            .max_h(px(380.0))
+            .max_h(px(max_list_h))
             .overflow_y_scroll()
+            .scrollbar_width(px(4.0))
             .pb(px(tokens::space::SM));
         if entries.is_empty() {
             list = list.child(
@@ -90,12 +94,14 @@ impl AppModel {
             }
             let active = idx == selected;
             let hover = p.bg_hover;
+            let focus = p.focus_ring;
             let command = entry.command.clone();
             list = list.child(
                 div()
                     .id(("palette-entry", idx))
                     .role(gpui::Role::MenuItem)
                     .aria_selected(active)
+                    .when(active, |el| el.aria_active_descendant())
                     .flex()
                     .items_center()
                     .gap(px(tokens::space::MD))
@@ -108,7 +114,10 @@ impl AppModel {
                     .text_size(px(tokens::BODY.size))
                     .font_family(UI_FONT)
                     .cursor_pointer()
-                    .hover(move |s| s.bg(hover))
+                    .focusable()
+                    .tab_stop(true)
+                    .focus_visible(focus_ring_visible_inner(focus))
+                    .when(!active, move |el| el.hover(move |s| s.bg(hover)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.execute_palette(command.clone(), cx);
                     }))
@@ -116,7 +125,11 @@ impl AppModel {
                     .child(
                         div()
                             .flex_none()
-                            .text_color(p.text_muted)
+                            .text_color(if active {
+                                p.text_secondary
+                            } else {
+                                p.text_muted
+                            })
                             .text_size(px(tokens::MONO_SM.size))
                             .font_family(tokens::MONO_FONT)
                             .child(entry.hint),
@@ -165,9 +178,10 @@ impl AppModel {
                     .px(px(tokens::space::LG))
                     .border_t_1()
                     .border_color(p.border_subtle)
-                    .text_color(p.text_muted)
+                    .text_color(p.text_secondary)
                     .text_size(px(tokens::MONO_SM.size))
                     .font_family(tokens::MONO_FONT)
+                    .whitespace_nowrap()
                     .child(format!(
                         "↑↓ {} · Enter {} · Tab {} · Esc {}",
                         t!("navegar"),

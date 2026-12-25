@@ -3,6 +3,7 @@
 
 use crate::backend::view_models::{AuditEventVm, AuditResult};
 use crate::components::badge::{badge, BadgeKind};
+use crate::components::focus_ring_visible_inner;
 use crate::components::key_value::key_value_row;
 use crate::format::{format_audit_time, format_duration_ms, short_id};
 use crate::patterns::ClickCb;
@@ -14,9 +15,12 @@ use rust_i18n::t;
 
 pub fn audit_result_badge(theme: &Theme, result: AuditResult) -> Div {
     let kind = match result {
-        AuditResult::AllowedAuto | AuditResult::AllowedUser => BadgeKind::Success,
+        AuditResult::AllowedAuto => BadgeKind::Success,
+        AuditResult::AllowedUser => BadgeKind::Accent,
+        AuditResult::DeniedUser | AuditResult::DeniedTimeout | AuditResult::DeniedPolicy => {
+            BadgeKind::Warning
+        }
         AuditResult::Error => BadgeKind::Danger,
-        _ => BadgeKind::Danger,
     };
     let label = match result {
         AuditResult::AllowedAuto => t!("Permitida · automática").to_string(),
@@ -43,16 +47,32 @@ pub fn audit_header(theme: &Theme) -> Div {
         .text_size(px(tokens::LABEL.size))
         .font_weight(tokens::LABEL.weight)
         .font_family(UI_FONT)
-        .child(div().w(px(78.0)).child(t!("HORA").to_string()))
-        .child(div().w(px(150.0)).child(t!("AGENTE").to_string()))
+        .whitespace_nowrap()
+        .child(div().flex_none().w(px(132.0)).child(t!("HORA").to_string()))
+        .child(
+            div()
+                .flex_none()
+                .w(px(120.0))
+                .child(t!("AGENTE").to_string()),
+        )
         .child(
             div()
                 .flex_1()
                 .min_w(px(140.0))
                 .child(t!("AÇÃO").to_string()),
         )
-        .child(div().w(px(130.0)).child(t!("RECURSO").to_string()))
-        .child(div().w(px(180.0)).child(t!("RESULTADO").to_string()))
+        .child(
+            div()
+                .flex_none()
+                .w(px(110.0))
+                .child(t!("RECURSO").to_string()),
+        )
+        .child(
+            div()
+                .flex_none()
+                .w(px(160.0))
+                .child(t!("RESULTADO").to_string()),
+        )
 }
 
 pub fn audit_row(
@@ -64,6 +84,7 @@ pub fn audit_row(
 ) -> gpui::Stateful<Div> {
     let p = theme.palette;
     let hover = p.bg_hover;
+    let focus = p.focus_ring;
     div()
         .id(SharedString::from(format!("audit-row-{}", event.id)))
         .role(gpui::Role::ListItem)
@@ -90,11 +111,15 @@ pub fn audit_row(
         .text_size(px(tokens::BODY.size))
         .font_family(UI_FONT)
         .cursor_pointer()
-        .hover(move |s| s.bg(hover))
+        .focusable()
+        .focus_visible(focus_ring_visible_inner(focus))
+        .when(!selected, move |el| el.hover(move |s| s.bg(hover)))
         .on_click(move |ev, window, cx| on_select(ev, window, cx))
         .child(
             div()
-                .w(px(78.0))
+                .flex_none()
+                .w(px(132.0))
+                .whitespace_nowrap()
                 .text_color(p.text_secondary)
                 .text_size(px(tokens::MONO_SM.size))
                 .font_family(tokens::MONO_FONT)
@@ -102,7 +127,8 @@ pub fn audit_row(
         )
         .child(
             div()
-                .w(px(150.0))
+                .flex_none()
+                .w(px(120.0))
                 .text_color(p.text_primary)
                 .truncate()
                 .child(event.agent_identity()),
@@ -116,7 +142,8 @@ pub fn audit_row(
         )
         .child(
             div()
-                .w(px(130.0))
+                .flex_none()
+                .w(px(110.0))
                 .text_color(p.text_secondary)
                 .text_size(px(tokens::MONO_SM.size))
                 .font_family(tokens::MONO_FONT)
@@ -125,7 +152,9 @@ pub fn audit_row(
         )
         .child(
             div()
-                .w(px(180.0))
+                .flex_none()
+                .w(px(160.0))
+                .overflow_hidden()
                 .child(audit_result_badge(theme, event.result)),
         )
 }

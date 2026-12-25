@@ -21,6 +21,7 @@ pub fn toolbar(theme: &Theme) -> Div {
         .text_color(p.text_secondary)
         .text_size(px(tokens::SMALL.size))
         .font_family(UI_FONT)
+        .min_w(px(0.0))
 }
 
 pub fn toolbar_with(theme: &Theme, children: Vec<AnyElement>) -> Div {
@@ -55,7 +56,9 @@ pub fn spacer() -> Div {
 
 pub fn toolbar_count(theme: &Theme, text: impl Into<gpui::SharedString>) -> Div {
     div()
-        .text_color(theme.palette.text_muted)
+        .flex_none()
+        .whitespace_nowrap()
+        .text_color(theme.palette.text_secondary)
         .text_size(px(tokens::SMALL.size))
         .font_family(tokens::MONO_FONT)
         .child(text.into())

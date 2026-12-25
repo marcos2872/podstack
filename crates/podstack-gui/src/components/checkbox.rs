@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `Checkbox` e `Radio` (§4.7).
 
+use crate::components::focus_ring_visible;
 use crate::theme::tokens::{self, radius, size};
 use crate::theme::Theme;
 use gpui::prelude::*;
@@ -31,6 +32,7 @@ pub fn checkbox(
         ""
     };
     let hover = p.bg_hover;
+    let focus = p.focus_ring;
     div()
         .id(id)
         .role(gpui::Role::CheckBox)
@@ -40,9 +42,14 @@ pub fn checkbox(
         .items_center()
         .gap(px(tokens::space::MD))
         .min_h(px(size::TARGET_MIN))
-        .cursor_pointer()
         .rounded(px(radius::SM))
-        .when(!disabled, |el| el.hover(move |s| s.bg(hover)))
+        .focus_visible(focus_ring_visible(focus))
+        .when(!disabled, |el| {
+            el.cursor_pointer()
+                .focusable()
+                .tab_stop(true)
+                .hover(move |s| s.bg(hover))
+        })
         .child(
             div()
                 .flex()
@@ -51,17 +58,29 @@ pub fn checkbox(
                 .size(px(size::CHECKBOX))
                 .rounded(px(radius::XS))
                 .border_1()
-                .border_color(if checked || indeterminate {
+                .border_color(if disabled {
+                    p.border_subtle
+                } else if checked || indeterminate {
                     p.accent_fill
                 } else {
                     p.border_control
                 })
-                .bg(if checked || indeterminate {
+                .bg(if disabled {
+                    if checked || indeterminate {
+                        p.bg_active
+                    } else {
+                        p.bg_surface
+                    }
+                } else if checked || indeterminate {
                     p.accent_fill
                 } else {
                     p.bg_raised
                 })
-                .text_color(p.text_on_accent)
+                .text_color(if disabled {
+                    p.text_disabled
+                } else {
+                    p.text_on_accent
+                })
                 .text_size(px(tokens::SMALL.size))
                 .child(glyph),
         )
@@ -89,6 +108,7 @@ pub fn radio(
     let p = theme.palette;
     let label: SharedString = label.into();
     let hover = p.bg_hover;
+    let focus = p.focus_ring;
     div()
         .id(id)
         .role(gpui::Role::RadioButton)
@@ -103,8 +123,12 @@ pub fn radio(
         .gap(px(tokens::space::MD))
         .min_h(px(size::TARGET_MIN))
         .rounded(px(radius::SM))
+        .focus_visible(focus_ring_visible(focus))
         .when(!disabled, |el| {
-            el.cursor_pointer().hover(move |s| s.bg(hover))
+            el.cursor_pointer()
+                .focusable()
+                .tab_stop(true)
+                .hover(move |s| s.bg(hover))
         })
         .child(
             div()
@@ -114,14 +138,20 @@ pub fn radio(
                 .size(px(size::CHECKBOX))
                 .rounded_full()
                 .border_1()
-                .border_color(if selected {
+                .border_color(if disabled {
+                    p.border_subtle
+                } else if selected {
                     p.accent_fill
                 } else {
                     p.border_control
                 })
-                .bg(p.bg_raised)
+                .bg(if disabled { p.bg_surface } else { p.bg_raised })
                 .when(selected, |el| {
-                    el.child(div().size(px(8.0)).rounded_full().bg(p.accent_fill))
+                    el.child(div().size(px(8.0)).rounded_full().bg(if disabled {
+                        p.text_disabled
+                    } else {
+                        p.accent_fill
+                    }))
                 }),
         )
         .child(

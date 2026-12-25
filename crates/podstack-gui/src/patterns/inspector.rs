@@ -4,7 +4,8 @@
 use crate::theme::tokens::{self, radius, size, UI_FONT};
 use crate::theme::Theme;
 use gpui::prelude::*;
-use gpui::{div, px, Div, Stateful};
+use gpui::{div, px, Div, SharedString, Stateful};
+use rust_i18n::t;
 
 pub fn inspector_panel(theme: &Theme, width: f32, drawer: bool) -> Div {
     let p = theme.palette;
@@ -74,6 +75,14 @@ pub fn inspector_section(theme: &Theme, title: &str) -> Div {
 }
 
 pub fn inspector_empty_hint(theme: &Theme) -> Div {
+    inspector_empty_hint_text(
+        theme,
+        t!("Selecione um recurso para ver os detalhes.").to_string(),
+    )
+}
+
+/// Variante com copy contextual (ex.: conexão/evento) via `t!` no chamador.
+pub fn inspector_empty_hint_text(theme: &Theme, message: impl Into<SharedString>) -> Div {
     div()
         .flex()
         .flex_col()
@@ -85,7 +94,8 @@ pub fn inspector_empty_hint(theme: &Theme) -> Div {
         .text_color(theme.palette.text_secondary)
         .text_size(px(tokens::BODY.size))
         .font_family(UI_FONT)
-        .child("Selecione um recurso para ver os detalhes.")
+        .text_center()
+        .child(message.into())
 }
 
 pub fn inspector_error_banner(theme: &Theme, message: &str) -> Div {
@@ -104,6 +114,8 @@ pub fn inspector_error_banner(theme: &Theme, message: &str) -> Div {
         .text_color(p.danger_text)
         .text_size(px(tokens::SMALL.size))
         .font_family(UI_FONT)
+        .min_w(px(0.0))
+        .whitespace_normal()
         .child(message.to_string())
 }
 

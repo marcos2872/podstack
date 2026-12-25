@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `Segmented` control (§4.8) para filtros de status.
 
+use crate::components::focus_ring_visible;
 use crate::theme::tokens::{self, radius};
 use crate::theme::Theme;
 use gpui::prelude::*;
@@ -30,6 +31,7 @@ pub fn segment(
     let label: SharedString = label.into();
     let aria = SharedString::from(label.to_string());
     let hover = p.bg_hover;
+    let focus = p.focus_ring;
     div()
         .id(id)
         .role(gpui::Role::Button)
@@ -38,7 +40,9 @@ pub fn segment(
         .flex()
         .items_center()
         .gap(px(tokens::space::XS))
-        .h(px(theme.control_h().as_f32() - 4.0))
+        .h(px(
+            (theme.control_h().as_f32() - 4.0).max(tokens::size::TARGET_MIN)
+        ))
         .px(px(tokens::space::LG))
         .rounded(px(radius::XS))
         .bg(if active { p.bg_active } else { p.bg_surface })
@@ -49,13 +53,21 @@ pub fn segment(
         })
         .text_size(px(tokens::SMALL.size))
         .font_family(tokens::UI_FONT)
+        .whitespace_nowrap()
         .cursor_pointer()
-        .hover(move |s| s.bg(hover))
+        .focusable()
+        .tab_stop(true)
+        .focus_visible(focus_ring_visible(focus))
+        .when(!active, move |el| el.hover(move |s| s.bg(hover)))
         .child(label)
         .when_some(count, |el, n| {
             el.child(
                 div()
-                    .text_color(p.text_muted)
+                    .text_color(if active {
+                        p.text_secondary
+                    } else {
+                        p.text_muted
+                    })
                     .text_size(px(tokens::MONO_SM.size))
                     .font_family(tokens::MONO_FONT)
                     .child(n.to_string()),

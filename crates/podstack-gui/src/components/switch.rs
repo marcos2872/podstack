@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `Switch` (§4.7): preferências aplicadas na hora.
 
+use crate::components::focus_ring_visible;
 use crate::theme::tokens::{self, radius, size};
 use crate::theme::Theme;
 use gpui::prelude::*;
@@ -17,6 +18,7 @@ pub fn switch(
     let aria = label
         .clone()
         .unwrap_or_else(|| SharedString::from("Switch"));
+    let focus = p.focus_ring;
     let el = div()
         .id(id)
         .role(gpui::Role::Switch)
@@ -30,7 +32,14 @@ pub fn switch(
         .items_center()
         .gap(px(tokens::space::MD))
         .min_h(px(size::TARGET_MIN))
-        .when(!disabled, |el| el.cursor_pointer())
+        .rounded(px(radius::SM))
+        .focus_visible(focus_ring_visible(focus))
+        .when(!disabled, |el| {
+            el.cursor_pointer()
+                .focusable()
+                .tab_stop(true)
+                .hover(move |s| s.bg(p.bg_hover))
+        })
         .child(
             div()
                 .flex()
@@ -40,18 +49,28 @@ pub fn switch(
                 .p(px(tokens::space::TWO_XS))
                 .rounded(px(radius::PILL))
                 .border_1()
-                .border_color(if checked {
+                .border_color(if disabled {
+                    p.border_subtle
+                } else if checked {
                     p.accent_fill
                 } else {
                     p.border_control
                 })
-                .bg(if checked { p.accent_fill } else { p.bg_active })
+                .bg(if disabled {
+                    p.bg_active
+                } else if checked {
+                    p.accent_fill
+                } else {
+                    p.bg_active
+                })
                 .justify_start()
                 .when(checked, |el| el.justify_end())
-                .child(div().size(px(16.0)).rounded_full().bg(if checked {
+                .child(div().size(px(16.0)).rounded_full().bg(if disabled {
+                    p.text_disabled
+                } else if checked {
                     p.text_on_accent
                 } else {
-                    p.text_muted
+                    p.text_secondary
                 })),
         );
     match label {
