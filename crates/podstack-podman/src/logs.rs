@@ -112,6 +112,8 @@ struct Demux {
     multipart: Option<bool>,
     stream_buffers: [Vec<u8>; 2],
     stream_discard: [bool; 2],
+    /// Quantos bytes de `stream_buffers[i]` já foram varridos atrás de `\n`.
+    stream_scan: [usize; 2],
 }
 
 impl Demux {
@@ -121,6 +123,7 @@ impl Demux {
             multipart: None,
             stream_buffers: [Vec::new(), Vec::new()],
             stream_discard: [false, false],
+            stream_scan: [0, 0],
         }
     }
 
@@ -148,23 +151,43 @@ impl Demux {
                 None => return,
             }
         }
-        let buffer = &mut self.stream_buffers[stream_index];
-        buffer.extend_from_slice(payload);
-        loop {
-            if let Some(position) = buffer.iter().position(|byte| *byte == b'\n') {
-                let line: Vec<u8> = buffer.drain(..=position).collect();
-                sink.push(stream, &line[..line.len() - 1], timestamps);
-            } else {
-                if buffer.len() > MAX_LINE_BYTES {
-                    // Linha sem newline maior que o teto: descarta até o
-                    // próximo newline sem crescer `stream_buffers`.
-                    buffer.clear();
-                    self.stream_discard[stream_index] = true;
-                    sink.dropped += 1;
-                    sink.truncated = true;
-                }
-                break;
+        let previous_scan = self.stream_scan[stream_index];
+        let (new_scan, overflow) = {
+            let buffer = &mut self.stream_buffers[stream_index];
+            buffer.extend_from_slice(payload);
+            // Varre só a partir do último ponto sem newline e remove o
+            // prefixo consumido de uma vez: evita varrer/drenar O(n²) em
+            // frames com muitas linhas ou linhas partidas em muitos frames.
+            let mut line_start = 0usize;
+            let mut search_from = previous_scan.min(buffer.len());
+            while let Some(relative) = buffer[search_from..].iter().position(|byte| *byte == b'\n')
+            {
+                let newline = search_from + relative;
+                sink.push(stream, &buffer[line_start..newline], timestamps);
+                line_start = newline + 1;
+                search_from = line_start;
             }
+            if line_start > 0 {
+                buffer.drain(..line_start);
+            }
+            let scan = if line_start > 0 {
+                buffer.len()
+            } else {
+                search_from
+            };
+            let overflow = buffer.len() > MAX_LINE_BYTES;
+            if overflow {
+                // Linha sem newline maior que o teto: descarta até o próximo
+                // newline sem crescer `stream_buffers`.
+                buffer.clear();
+            }
+            (if overflow { 0 } else { scan }, overflow)
+        };
+        self.stream_scan[stream_index] = new_scan;
+        if overflow {
+            self.stream_discard[stream_index] = true;
+            sink.dropped += 1;
+            sink.truncated = true;
         }
     }
 
@@ -196,30 +219,32 @@ impl Demux {
         if self.multipart != Some(true) {
             return;
         }
+        let framed = std::mem::take(&mut self.buffer);
+        let mut consumed = 0usize;
         loop {
-            if self.buffer.len() < 8 {
+            let rest = &framed[consumed..];
+            if rest.len() < 8 {
                 break;
             }
-            let stream_type = self.buffer[0];
-            let length = u32::from_be_bytes([
-                self.buffer[4],
-                self.buffer[5],
-                self.buffer[6],
-                self.buffer[7],
-            ]) as usize;
+            let stream_type = rest[0];
+            let length = u32::from_be_bytes([rest[4], rest[5], rest[6], rest[7]]) as usize;
             if length > 16 * 1024 * 1024 {
-                let raw = std::mem::take(&mut self.buffer);
+                let raw = rest.to_vec();
                 self.multipart = Some(false);
                 self.process_raw(&raw, sink, timestamps);
+                consumed = framed.len();
                 break;
             }
-            if self.buffer.len() < 8 + length {
+            if rest.len() < 8 + length {
                 break;
             }
-            let payload: Vec<u8> = self.buffer[8..8 + length].to_vec();
-            self.buffer.drain(..8 + length);
+            let payload = &rest[8..8 + length];
             let stream_index = if stream_type == 2 { 1 } else { 0 };
-            self.process_payload(stream_index, &payload, sink, timestamps);
+            self.process_payload(stream_index, payload, sink, timestamps);
+            consumed += 8 + length;
+        }
+        if consumed < framed.len() {
+            self.buffer.extend_from_slice(&framed[consumed..]);
         }
     }
 
@@ -233,9 +258,11 @@ impl Demux {
             if self.stream_discard[index] {
                 self.stream_buffers[index].clear();
                 self.stream_discard[index] = false;
+                self.stream_scan[index] = 0;
                 sink.truncated = true;
             } else if !self.stream_buffers[index].is_empty() {
                 let raw = std::mem::take(&mut self.stream_buffers[index]);
+                self.stream_scan[index] = 0;
                 sink.push(stream, &raw, timestamps);
             }
         }
@@ -679,5 +706,43 @@ mod tests {
         demux.feed(b"\nlinha-valida\n", &mut s, false);
         assert!(s.lines.iter().any(|line| line.line == "linha-valida"));
         assert!(s.used_bytes <= MAX_COLLECTED_BYTES);
+    }
+
+    fn multipart_frame(stream_type: u8, payload: &[u8]) -> Vec<u8> {
+        let mut frame = vec![stream_type, 0, 0, 0];
+        frame.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        frame.extend_from_slice(payload);
+        frame
+    }
+
+    #[test]
+    fn many_frames_and_chunked_giant_line_stay_bounded() {
+        // Muitos frames em um único chunk: cada linha é processada uma vez e
+        // o sink continua limitado por max_lines.
+        let mut demux = Demux::new();
+        let mut s = sink(100, MAX_LINE_BYTES, MAX_COLLECTED_BYTES);
+        let mut many = Vec::new();
+        for i in 0..5_000 {
+            many.extend_from_slice(&multipart_frame(1, format!("linha-{i}\n").as_bytes()));
+        }
+        demux.feed(&many, &mut s, false);
+        assert_eq!(s.lines.len(), 100);
+        assert_eq!(s.dropped, 4_900);
+        assert!(s.truncated);
+        assert_eq!(s.lines.last().unwrap().line, "linha-99");
+
+        // Linha gigante sem newline chegando em vários frames: o buffer nunca
+        // passa do teto e o restante é descartado até o próximo newline.
+        let mut chunked = Demux::new();
+        let mut s2 = sink(10, MAX_LINE_BYTES, MAX_COLLECTED_BYTES);
+        let piece = vec![b'a'; 1024];
+        for _ in 0..((MAX_LINE_BYTES / piece.len()) + 16) {
+            chunked.feed(&multipart_frame(1, &piece), &mut s2, false);
+            assert!(chunked.stream_buffers[0].len() <= MAX_LINE_BYTES);
+        }
+        assert_eq!(s2.dropped, 1);
+        assert!(s2.truncated);
+        chunked.feed(&multipart_frame(1, b"\nlinha-valida\n"), &mut s2, false);
+        assert!(s2.lines.iter().any(|line| line.line == "linha-valida"));
     }
 }
