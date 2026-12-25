@@ -445,22 +445,16 @@ mod tests {
                 .is_ok()
         );
         assert!(validate_volume_spec(&format!("{source}:/")).is_ok());
-        // O motor só aceita bind absoluto existente; nome de volume e `~`
-        // apontando para caminho inexistente são rejeitados.
+        assert!(validate_volume_spec("/:/host").is_ok());
+        // O motor só aceita bind absoluto existente; nome de volume e caminho
+        // inexistente no tempdir são rejeitados, sem depender do HOME real.
         assert_eq!(
             validate_volume_spec("pgdata:/var/lib/postgresql/data"),
             Err(FieldError::VolumeInvalid)
         );
-        let missing_home = format!(
-            "~/podstack-missing-{}-{}:/src:ro",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        );
+        let missing = dir.join("missing-source");
         assert_eq!(
-            validate_volume_spec(&missing_home),
+            validate_volume_spec(&format!("{}:/src:ro", missing.to_string_lossy())),
             Err(FieldError::VolumeInvalid)
         );
         assert_eq!(
