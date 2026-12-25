@@ -135,3 +135,40 @@ não observada em runtime. As referências de código estão nas linhas dos rela
 - Tema claro nas telas além da Home; capturas de diálogos além de "Novo container" e de estados
   de confirmação destrutiva/busca sem resultado.
 - Medição de contraste por pixel (os números vêm dos tokens/scripts estáticos, não da imagem).
+
+## Rodadas finais (loop de correção até fechar)
+
+Após o relatório inicial (Nielsen 25/40), o loop percorreu três rodadas de correção + validação:
+
+- **Rodada 1** (`fix/gui-foundations` + `fix/gui-app`, merges `07a980c`/`f665a84`, validação
+  `08887f9`): contraste AA dos tokens, foco 2 px, Ghost transparente, tabelas alinhadas, abas
+  com scroll, key_value denso, menus/teclado, diálogos/banner/stat/log/portas/auditoria/
+  aprovação, teclado/foco (setas≠seleção, F6, Shift+F10, trap de foco, paleta contextual, Enter
+  em todas as listas), drawers compacts, ações destrutivas protegidas, Aparência sem duplicação,
+  inspetor vazio removido, backend/parsers/short_id/redaction/i18n/pluralização. Revalidação
+  visual: `/tmp/uiux-reval.DbCKmz` (37 capturas) — maioria resolvida; 11 bugs novos/parciais.
+- **Rodada 2** (`fix/r2-foundations` + `fix/r2-app`, merges `3a0fb35`/`3799455`, validação
+  `6644590`): 6 abas cabendo em 360 px, logs com scroll horizontal/fade, cabeçalho de portas,
+  cápsula do engine em 2 linhas, paleta com thumb/keep-visible, offline bloqueando nav/escrita +
+  first-run com wrap, inspetor limpo ao navegar, toast/eventos localizados sem `appearance.theme`,
+  imagem em uso com "Remover mesmo assim…" + confirmação, badge de saída no header, distro/
+  recursos formatados, dica do diálogo, copy "barra lateral", ícones SVG básicos, clippy GUI
+  zerado. Revalidação: `/tmp/uiux-reval2.r3ptNr` (41 capturas) — todos os itens anteriores
+  RESOLVIDOS; restaram 2 parciais (SVG em sidebar/busca/avisos; thumb da paleta/F1) e bugs
+  pequenos.
+- **Rodada 3** (`fix/r3`, merge `780edd2`, validação `73a89bb`): ícones SVG restantes,
+  scroll da paleta/F1 sem vazar ao fundo + thumb custom, plural do diálogo de imagem em uso,
+  sidebar offline visualmente desabilitada, banner offline sem duplicação, clippy em alvos de
+  teste zerado. Verificação final (`/tmp/uiux-reval3.GIOEOs`, 37 capturas): **todos os itens
+  RESOLVIDOS, sem regressões ou bugs novos bloqueantes**.
+
+**Estado final validado:** 83/83 testes non-GUI + 84/84 testes GUI = **167/167**; `cargo fmt`
+limpo; `cargo clippy --workspace --exclude podstack-gui --all-targets -- -D warnings` e
+`cargo clippy -p podstack-gui --all-targets -- -D warnings` com **0 lints/warnings**; smoke e2e
+(daemon/CLI/MCP 69 tools/skill) PASS; validação visual final PASS.
+
+**Ressalvas residuais (não bloqueantes):** `Detalhes técnicos` da aprovação no harness mock
+mostra um `argsPreview` divergente gerado pelo próprio mock (não pelo app); offline mantém
+`Início` acessível (rota permitida); ainda não exercitados em runtime: contraste medido por
+pixel, 960×600 exato, backend Podman/QEMU reais, leitor de tela, IME e operações longas.
+As capturas ficam nas pastas temporárias `/tmp/uiux-*` (não versionadas).
