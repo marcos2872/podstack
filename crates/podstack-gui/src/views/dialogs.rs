@@ -27,6 +27,7 @@ impl AppModel {
         let Some(dialog) = self.dialog.clone() else {
             return div().into_any_element();
         };
+        let dialog_busy = matches!(&dialog, DialogState::PullImage { busy: true, .. });
         let p = theme.palette;
         let title = match &dialog {
             DialogState::NewContainer(_) => t!("Novo container").to_string(),
@@ -95,7 +96,7 @@ impl AppModel {
                     theme,
                     &t!("Imagem"),
                     err_text(0).as_deref(),
-                    Some(t!("Obrigatória, ex.: nginx:1.27").to_string().as_str()),
+                    Some(t!("Obrigatória (nome:tag)").to_string().as_str()),
                     field!(cx, 0, &form.image, "nginx:1.27", true, err_field == 0),
                     None,
                 ));
@@ -255,7 +256,7 @@ impl AppModel {
                     theme,
                     &t!("Imagem"),
                     error.as_ref().map(crate::i18n::field_error_text).as_deref(),
-                    Some(t!("nome:tag, ex.: nginx:1.27").to_string().as_str()),
+                    Some(t!("Formato nome:tag").to_string().as_str()),
                     field!(cx, 0, &reference, "nginx:1.27", true, error.is_some()),
                     None,
                 ));
@@ -273,7 +274,7 @@ impl AppModel {
                 if busy
                     || self
                         .inflight
-                        .contains(&crate::backend::backend::ResourceKind::Images)
+                        .contains(&crate::backend::rpc::ResourceKind::Images)
                 {
                     body = body.child(
                         div()
@@ -386,7 +387,7 @@ impl AppModel {
                     theme,
                     &t!("Subnet (CIDR)"),
                     err_for(2).as_deref(),
-                    Some(t!("Opcional, ex.: 10.88.0.0/24").to_string().as_str()),
+                    Some(t!("Opcional; CIDR IPv4").to_string().as_str()),
                     field!(cx, 2, &subnet, "10.88.0.0/24", true, error_field == 2),
                     None,
                 ));
@@ -437,7 +438,7 @@ impl AppModel {
                     theme,
                     &t!("Distro / versão"),
                     err_text(1).as_deref(),
-                    Some(t!("ubuntu:24.04, fedora:42").to_string().as_str()),
+                    Some(t!("Formato distro:versão").to_string().as_str()),
                     field!(
                         cx,
                         1,
@@ -841,7 +842,11 @@ impl AppModel {
             .cursor_pointer()
             .hover(move |s| s.bg(p.bg_hover))
             .on_click(cx.listener(|this, _, _, cx| this.close_dialog(cx)))
-            .child("×");
+            .child(crate::icons::icon(
+                crate::icons::Icon::X,
+                14.0,
+                theme.palette.text_secondary,
+            ));
         let header = dialog_header(theme, title.clone()).child(close);
         let cancel = dialog_button(
             theme,
@@ -883,6 +888,10 @@ impl AppModel {
                     .id("modal-dialog")
                     .role(gpui::Role::Dialog)
                     .aria_label(title)
+                    // GPUI 0.3 não expõe aria-busy; a condição vai em aria_description.
+                    .when(dialog_busy, |el| {
+                        el.aria_description(t!("Puxando camadas…").to_string())
+                    })
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(header)
                     .child(body)
@@ -1435,5 +1444,51 @@ pub fn setting_category_label(category: SettingsCategory) -> String {
         SettingsCategory::Agents => t!("Agentes e MCP").to_string(),
         SettingsCategory::Shortcuts => t!("Atalhos").to_string(),
         SettingsCategory::Advanced => t!("Avançado").to_string(),
+    }
+}
+
+/// Indica se a ajuda do campo repete o texto do placeholder (defeito visual).
+pub fn hint_repeats_placeholder(hint: &str, placeholder: &str) -> bool {
+    let hint = hint.trim().to_ascii_lowercase();
+    let placeholder = placeholder.trim().to_ascii_lowercase();
+    !placeholder.is_empty() && hint.contains(&placeholder)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dialog_hints_do_not_repeat_placeholders() {
+        let _ = crate::i18n::set_locale("pt-BR");
+        let pairs = [
+            (t!("Obrigatória (nome:tag)").to_string(), "nginx:1.27"),
+            (t!("Opcional, RFC 1123").to_string(), "api"),
+            (
+                t!("host:container, separadas por vírgula").to_string(),
+                "8080:80",
+            ),
+            (
+                t!("origem:destino[:ro], separados por vírgula").to_string(),
+                "data:/data",
+            ),
+            (
+                t!("CHAVE=valor, separadas por vírgula").to_string(),
+                "PORT=8080",
+            ),
+            (t!("Formato nome:tag").to_string(), "nginx:1.27"),
+            (t!("Opcional; CIDR IPv4").to_string(), "10.88.0.0/24"),
+            (t!("Formato distro:versão").to_string(), "ubuntu:24.04"),
+        ];
+        for (hint, placeholder) in pairs {
+            assert!(
+                !hint_repeats_placeholder(&hint, placeholder),
+                "hint repetiu placeholder: {hint:?} / {placeholder:?}"
+            );
+        }
+        assert!(hint_repeats_placeholder(
+            "Obrigatória, ex.: nginx:1.27",
+            "nginx:1.27"
+        ));
     }
 }

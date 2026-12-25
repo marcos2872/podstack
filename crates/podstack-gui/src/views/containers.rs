@@ -3,11 +3,10 @@
 //! Visão geral, Logs, Stats, Terminal (externo, D5), Arquivos e JSON.
 
 use crate::app::{AppModel, ContextMenuTarget, DialogState, InspectorTab, MenuKind};
-use crate::backend::backend::{ContainerActionKind, ResourceKind, TerminalTarget};
+use crate::backend::rpc::{ContainerActionKind, ResourceKind, TerminalTarget};
 use crate::backend::view_models::{ContainerState, ContainerVm};
 use crate::components::button::{button, ButtonSize, ButtonVariant};
 use crate::components::empty_state::{empty_state, empty_state_compact};
-use crate::components::icon_button::icon_button;
 use crate::components::input::input_box;
 use crate::components::key_value::{key_value_copy_row, key_value_row, key_value_wrap};
 use crate::components::skeleton::{skeleton_bar, skeleton_table};
@@ -16,6 +15,7 @@ use crate::components::tabs::{tab, tab_bar};
 use crate::components::tooltip::with_tooltip;
 use crate::filter::{compose_projects, container_status_counts, filter_containers, ContainerSort};
 use crate::format::{format_bytes, format_percent_localized, format_relative_age, short_id};
+use crate::icons::{icon_action_button, Icon};
 use crate::patterns::listener_cb;
 use crate::patterns::log_view::{external_terminal_panel, log_body, log_toolbar};
 use crate::patterns::page_header::page_header;
@@ -257,10 +257,16 @@ impl AppModel {
             .w_full()
             .overflow_hidden();
         content = content.child(list);
-        if !compact && self.inspector_open {
+        let has_selected_container = self
+            .selected_container_id
+            .as_ref()
+            .is_some_and(|id| self.containers.iter().any(|c| &c.id == id));
+        if !compact && crate::app::inspector_visible(self.inspector_open, has_selected_container) {
             content = content.child(div().w(px(1.0)).h_full().flex_none().bg(p.border_subtle));
             content = content.child(self.render_container_inspector(theme, false, cx));
-        } else if compact && self.inspector_open && self.selected_container_id.is_some() {
+        } else if compact
+            && crate::app::inspector_visible(self.inspector_open, has_selected_container)
+        {
             content = content.child(self.render_container_inspector(theme, true, cx));
         }
 
@@ -365,7 +371,7 @@ impl AppModel {
             this.search_query.clear();
             this.on_search_changed(cx);
         });
-        let on_focus: std::rc::Rc<dyn Fn(&gpui::MouseDownEvent, &mut Window, &mut gpui::App)> = {
+        let on_focus: crate::views::SearchFocusHandler = {
             let focus = focus.clone();
             std::rc::Rc::new(
                 move |_ev: &gpui::MouseDownEvent, window: &mut Window, cx: &mut gpui::App| {
@@ -544,13 +550,9 @@ impl AppModel {
             .get(&id)
             .cloned()
             .or_else(|| self.machine_pending.get(&id).cloned());
-        let status_text = pending_label.clone().unwrap_or_else(|| {
-            if container.state == ContainerState::Error {
-                container.status_label()
-            } else {
-                t_state(container.state)
-            }
-        });
+        let status_text = pending_label
+            .clone()
+            .unwrap_or_else(|| container.status_label());
         let age = format_relative_age(container.created_at, self.now, crate::i18n::is_pt_br());
         let ports = if container.ports.is_empty() {
             "—".to_string()
@@ -677,10 +679,10 @@ impl AppModel {
             let name_act = name.clone();
             actions = actions.child(with_tooltip(
                 if running {
-                    icon_button(
+                    icon_action_button(
                         theme,
                         ("row-stop", idx),
-                        "■",
+                        Icon::Stop,
                         t!("Parar").to_string(),
                         26.0,
                         ButtonVariant::Ghost,
@@ -696,10 +698,10 @@ impl AppModel {
                         );
                     }))
                 } else {
-                    icon_button(
+                    icon_action_button(
                         theme,
                         ("row-start", idx),
-                        "▶",
+                        Icon::Play,
                         t!("Iniciar").to_string(),
                         26.0,
                         ButtonVariant::Ghost,
@@ -723,10 +725,10 @@ impl AppModel {
             ));
             let id_logs = id.clone();
             actions = actions.child(with_tooltip(
-                icon_button(
+                icon_action_button(
                     theme,
                     ("row-logs", idx),
-                    "▤",
+                    Icon::Logs,
                     t!("Logs").to_string(),
                     26.0,
                     ButtonVariant::Ghost,
@@ -747,10 +749,10 @@ impl AppModel {
             ));
             let id_menu = id.clone();
             actions = actions.child(with_tooltip(
-                icon_button(
+                icon_action_button(
                     theme,
                     ("row-more", idx),
-                    "⋯",
+                    Icon::More,
                     t!("Mais ações").to_string(),
                     26.0,
                     ButtonVariant::Ghost,
@@ -806,7 +808,7 @@ impl AppModel {
         let id = container.id.clone();
         let name = container.name.clone();
         let tone = container_tone(container.state);
-        let status_text = t_state(container.state);
+        let status_text = container.status_label();
 
         let close_id = id.clone();
         let header = div()
@@ -850,10 +852,10 @@ impl AppModel {
                     .items_center()
                     .gap(px(tokens::space::XS))
                     .child(
-                        icon_button(
+                        icon_action_button(
                             theme,
                             "inspector-close",
-                            "×",
+                            Icon::X,
                             t!("Fechar inspetor").to_string(),
                             28.0,
                             ButtonVariant::Ghost,
@@ -1180,10 +1182,10 @@ impl AppModel {
         );
         bar = bar.child(log_input);
         bar = bar.child(
-            icon_button(
+            icon_action_button(
                 theme,
                 "logs-refresh",
-                "↻",
+                Icon::Refresh,
                 t!("Atualizar logs").to_string(),
                 28.0,
                 ButtonVariant::Ghost,
@@ -1199,10 +1201,10 @@ impl AppModel {
             })),
         );
         bar = bar.child(
-            icon_button(
+            icon_action_button(
                 theme,
                 "logs-clear",
-                "×",
+                Icon::X,
                 t!("Limpar buffer local").to_string(),
                 28.0,
                 ButtonVariant::Ghost,

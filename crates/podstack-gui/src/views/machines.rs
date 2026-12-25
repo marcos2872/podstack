@@ -4,15 +4,15 @@
 //! usuário/SSH/agent/modo isolado/cloud-init.
 
 use crate::app::{AppModel, ContextMenuTarget, DialogState, MachineForm, MenuKind};
-use crate::backend::backend::{MachineActionKind, ResourceKind, TerminalTarget};
+use crate::backend::rpc::{MachineActionKind, ResourceKind, TerminalTarget};
 use crate::backend::view_models::{MachineState, MachineVm};
 use crate::components::button::{button, ButtonSize, ButtonVariant};
 use crate::components::empty_state::{empty_state, empty_state_compact};
-use crate::components::icon_button::icon_button;
 use crate::components::segmented::{segment, segmented_bar};
 use crate::components::skeleton::skeleton_table;
 use crate::components::tooltip::with_tooltip;
 use crate::filter::{filter_machines, MachineFilter, MachineSort};
+use crate::icons::{icon_action_button, Icon};
 use crate::patterns::page_header::page_header;
 use crate::patterns::resource_row::{col_cell, machine_tone, name_cell, row_frame, status_cell};
 use crate::patterns::toolbar::{spacer, toolbar, toolbar_count};
@@ -86,7 +86,7 @@ impl AppModel {
             this.search_query.clear();
             this.on_search_changed(cx);
         });
-        let on_focus: std::rc::Rc<dyn Fn(&gpui::MouseDownEvent, &mut Window, &mut gpui::App)> = {
+        let on_focus: crate::views::SearchFocusHandler = {
             let focus = focus.clone();
             std::rc::Rc::new(
                 move |_ev: &gpui::MouseDownEvent, window: &mut Window, cx: &mut gpui::App| {
@@ -259,7 +259,7 @@ impl AppModel {
                 theme,
                 &t!("RECURSOS"),
                 false,
-                96.0,
+                120.0,
                 true,
             ))
             .child(div().w(px(120.0)).flex_none());
@@ -326,11 +326,7 @@ impl AppModel {
                     .clone()
                     .unwrap_or_else(|| machine_state_text(machine.state));
                 let tone = machine_tone(machine.state);
-                let distro = if machine.distro_version.is_empty() {
-                    machine.distro.clone()
-                } else {
-                    format!("{} {}", machine.distro, machine.distro_version)
-                };
+                let distro = machine.distro_display();
                 let ssh = machine.ssh_target();
                 let resources = machine.resources_summary();
                 let linux = machine.state.is_running();
@@ -410,7 +406,7 @@ impl AppModel {
                     ssh_tip,
                 ));
                 row = row.child(
-                    col_cell(theme, 96.0, true)
+                    col_cell(theme, 120.0, true)
                         .text_color(p.text_secondary)
                         .child(resources),
                 );
@@ -423,10 +419,10 @@ impl AppModel {
                     .w(px(120.0));
                 if show_actions {
                     actions = actions.child(if linux {
-                        icon_button(
+                        icon_action_button(
                             theme,
                             ("machine-stop", idx),
-                            "■",
+                            Icon::Stop,
                             t!("Parar máquina").to_string(),
                             26.0,
                             ButtonVariant::Ghost,
@@ -442,10 +438,10 @@ impl AppModel {
                             );
                         }))
                     } else {
-                        icon_button(
+                        icon_action_button(
                             theme,
                             ("machine-start", idx),
-                            "▶",
+                            Icon::Play,
                             t!("Iniciar máquina").to_string(),
                             26.0,
                             ButtonVariant::Ghost,
@@ -462,10 +458,10 @@ impl AppModel {
                         }))
                     });
                     actions = actions.child(with_tooltip(
-                        icon_button(
+                        icon_action_button(
                             theme,
                             ("machine-ssh", idx),
-                            "SSH",
+                            Icon::Terminal,
                             t!("SSH (terminal externo)").to_string(),
                             28.0,
                             ButtonVariant::Ghost,
@@ -486,10 +482,10 @@ impl AppModel {
                         t!("SSH (terminal externo)").to_string(),
                     ));
                     actions = actions.child(with_tooltip(
-                        icon_button(
+                        icon_action_button(
                             theme,
                             ("machine-more", idx),
-                            "⋯",
+                            Icon::More,
                             t!("Mais ações").to_string(),
                             26.0,
                             ButtonVariant::Ghost,

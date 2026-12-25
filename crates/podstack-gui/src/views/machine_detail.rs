@@ -5,7 +5,7 @@
 use crate::app::{
     AppModel, ConfirmAction, ContextMenuTarget, DialogState, MachineTab, MenuKind, Route,
 };
-use crate::backend::backend::{MachineActionKind, ResourceKind, TerminalTarget};
+use crate::backend::rpc::{MachineActionKind, ResourceKind, TerminalTarget};
 use crate::backend::view_models::MachineDetailVm;
 use crate::components::badge::BadgeKind;
 use crate::components::breadcrumb::breadcrumb_back;
@@ -77,11 +77,7 @@ impl AppModel {
             .clone()
             .unwrap_or_else(|| machine_state_text(machine.state));
         let tone = crate::patterns::resource_row::machine_tone(machine.state);
-        let distro = if machine.distro_version.is_empty() {
-            machine.distro.clone()
-        } else {
-            format!("{} {}", machine.distro, machine.distro_version)
-        };
+        let distro = machine.distro_display();
         let subtitle = format!(
             "{} · {} vCPU · {} GiB · {} · {}",
             distro,
@@ -900,10 +896,10 @@ impl AppModel {
             let id = mid.clone();
             let name = machine.name.clone();
             Some(
-                crate::components::icon_button::icon_button(
+                crate::icons::icon_action_button(
                     theme,
                     gpui::SharedString::from(format!("port-remove-{host_port}")),
-                    "×",
+                    crate::icons::Icon::Trash,
                     format!("Remover porta {host_port}"),
                     tokens::size::TARGET_MIN,
                     ButtonVariant::Ghost,
@@ -930,55 +926,89 @@ impl AppModel {
             )
         });
         let mid_add = mid.clone();
+        let mid_notice = mid.clone();
+        let notice_visible = !self.ports_notice_dismissed.contains(&mid);
+        let mut toolbar_row = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(tokens::space::MD))
+            .w_full();
+        if notice_visible {
+            toolbar_row = toolbar_row.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(tokens::space::SM))
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .text_color(p.text_muted)
+                            .text_size(px(tokens::SMALL.size))
+                            .font_family(UI_FONT)
+                            .child(
+                                t!("Alterações de portas podem exigir reiniciar a máquina para valer.")
+                                    .to_string(),
+                            ),
+                    )
+                    .child(
+                        crate::icons::icon_action_button(
+                            theme,
+                            "ports-notice-close",
+                            crate::icons::Icon::X,
+                            t!("Fechar aviso").to_string(),
+                            24.0,
+                            ButtonVariant::Ghost,
+                            false,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.ports_notice_dismissed.insert(mid_notice.clone());
+                            cx.notify();
+                        })),
+                    ),
+            );
+        } else {
+            toolbar_row = toolbar_row.child(div().flex_1());
+        }
+        toolbar_row = toolbar_row.child(
+            button(
+                theme,
+                "machine-port-add",
+                t!("+ Adicionar porta").to_string(),
+                ButtonVariant::Secondary,
+                ButtonSize::Sm,
+                false,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.open_dialog(
+                    DialogState::AddPort {
+                        machine_id: mid_add.clone(),
+                        host: String::new(),
+                        guest: String::new(),
+                        protocol: "tcp".to_string(),
+                        lan: false,
+                        label: String::new(),
+                        error: None,
+                        error_field: 0,
+                    },
+                    cx,
+                );
+            })),
+        );
         div()
             .id("machine-ports")
             .flex()
             .flex_col()
-            .gap(px(tokens::space::LG))
+            .gap(px(tokens::space::MD))
             .flex_1()
             .min_h(px(0.0))
             .p(px(tokens::space::XXXL))
             .overflow_y_scroll()
-            .child(
-                div()
-                    .px(px(tokens::space::LG))
-                    .py(px(tokens::space::SM))
-                    .rounded(px(radius::SM))
-                    .bg(p.info_soft)
-                    .text_color(p.info_text)
-                    .text_size(px(tokens::SMALL.size))
-                    .font_family(UI_FONT)
-                    .child(
-                        t!("Alterações de portas podem exigir reiniciar a máquina para valer.")
-                            .to_string(),
-                    ),
-            )
+            .child(toolbar_row)
             .child(table)
-            .child(
-                button(
-                    theme,
-                    "machine-port-add",
-                    t!("+ Adicionar porta").to_string(),
-                    ButtonVariant::Secondary,
-                    ButtonSize::Sm,
-                    false,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.open_dialog(
-                        DialogState::AddPort {
-                            machine_id: mid_add.clone(),
-                            host: String::new(),
-                            guest: String::new(),
-                            protocol: "tcp".to_string(),
-                            lan: false,
-                            label: String::new(),
-                            error: None,
-                            error_field: 0,
-                        },
-                        cx,
-                    );
-                })),
-            )
             .into_any_element()
     }
 
