@@ -491,3 +491,101 @@ Binários de `target/debug`:
 - Runtime GUI/Wayland, screenshots, QEMU/KVM reais, RPM/DEB; aprovação interativa de tool
   destrutiva via MCP; timings reais de concorrência GUI/daemon (`settings.set` e
   `agent.approvals.list`/`AgentsLoad` lentos foram cobertos por testes de estado/reducers).
+
+---
+
+## Audit 4 — pós-correções (HEAD `0d07b25`)
+
+> **Data:** 2026-12-25 · branch `feat/rust-gpui-port`, HEAD `0d07b25` (resoluções 1–11 de
+> `docs/port/audits/audit-4.md`); árvore sem alterações de fonte nesta validação;
+> `Cargo.lock` sem diff. Limites: `CARGO_BUILD_JOBS=2`, `CARGO_PROFILE_DEV_DEBUG=0`,
+> `CARGO_TARGET_DIR=.../target`, comandos sequenciais com `timeout`.
+
+### Matriz PASS/FAIL
+
+| Etapa / alvo | Resultado | Evidência |
+|---|---|---|
+| `git status --short` | **PASS** | árvore limpa (sem `??`, inclusive sem `target-mcp/`); `Cargo.lock` sem diff |
+| `cargo fmt --all -- --check` | **PASS** | exit 0, sem diff de formatação |
+| `cargo check --workspace --exclude podstack-gui --all-targets` | **PASS** | exit 0, 0 warnings (7,41 s) |
+| `cargo test --workspace --exclude podstack-gui -- --test-threads=2` | **PASS** | **196/196** em 28 suítes (0 falhas/ignorados; antes 189; +7 testes das correções) |
+| `cargo clippy --workspace --exclude podstack-gui --all-targets -- -D warnings` | **PASS** | **exit 0**, 0 warnings |
+| `cargo check -p podstack-gui --all-targets` | **PASS** | exit 0, 0 warnings (4,75 s) |
+| `cargo test -p podstack-gui --lib` (2×) | **PASS** | execução 1: **99/99**; execução 2: **99/99** (0 falhas/ignorados) |
+| `cargo clippy -p podstack-gui --all-targets -- -D warnings` | **PASS** | **exit 0**, 0 warnings |
+| `cargo build -p podstack-gui -p podstack-daemon -p podstack` | **PASS** | exit 0 (12,47 s); binários/sha abaixo |
+| `fake-qemu`/`fake-virtiofsd` | **PASS** | `ps`/`pgrep` vazios; nenhum `/tmp/.tmp*/bin/fake-qemu`/`fake-virtiofsd`; nada a matar |
+| Smoke curto Audit 4 | **PASS** | ver evidências abaixo (HOME/XDG/config/sockets temporários) |
+
+**Totais:** non-GUI **196/196** + GUI **99/99 × 2 = 198/198** = **394/394 testes**;
+**0 lints** em clippy `-D warnings` (non-GUI e GUI all-targets). Nenhuma falha encontrada.
+
+Binários de `target/debug`:
+- `podstack-gui`: 131.473.904 bytes, mtime `2026-12-25 11:04:11 -0300`,
+  sha256 `6987591eec38955bd0e3db4b0722bced8325fa443d2efbfb7fb604aa3d0f11eb`.
+- `podstackd`: 26.422.712 bytes, mtime `2026-12-25 11:04:07 -0300`,
+  sha256 `0529dd484e2401e5b2fec00d3378980b5118ef7e7846ad98da6676df28beef3c`.
+- `podstack`: 7.481.048 bytes, mtime `2026-12-25 11:04:06 -0300`,
+  sha256 `e86ceec203d2dce0b15650c731e2e18b4ad447328bcb68df824aacc8000cde11`.
+
+### `fake-qemu` vazado?
+
+- **Não.** Ao final de `cargo test --workspace --exclude podstack-gui -- --test-threads=2`
+  e do smoke, `ps`/`pgrep` não mostraram `fake-qemu`/`fake-virtiofsd` nem `podstackd` de
+  teste remanescente; nenhum `/tmp/.tmp*/bin/fake-qemu` ou `fake-virtiofsd`; nada teve de
+  ser morto.
+
+### Smoke curto (daemons temp, HOME/XDG/config/sockets em `mktemp`; dados do usuário intactos)
+
+- **Sockets:** `control.sock` e `agent.sock` `0600` em dir `0700`.
+- **`system status --json` real** (Podman em `/run/user/1000/podman/podman.sock`, `podman 6.2.1`):
+  exit 0 — `ok:true`, `state:"ok"`, `engine.mode:"rootless"`, `reachable:true`,
+  `version:"6.2.1"`, `apiVersion:"1.44"`.
+- **`system status --json` offline** (`PODSTACK_PODMAN_SOCKET` inexistente, config temp):
+  exit 0 — `ok:true`, `state:"ok"`, `reachable:false`, `version:null`, `apiVersion:null`,
+  `note:"socket do Podman indisponível"`.
+- **`settings.set`/`settings.get`** (`machines.default =
+  http://alice:s3cr3tPW@localhost/vm`): set/get exit 0; saída devolve
+  `http://alice:[REDACTED]@localhost/vm`; o segredo **não** aparece em stdout/stderr de
+  set/get; `config.json` persistido em modo **`0600`**.
+- **`container list --json`**: real → exit 0, `ok:true`, `items:[]`, `total:0`; offline →
+  exit 7, `ok:false`, `code:"PODSTACK_ENGINE_UNAVAILABLE"`, `details.rpcCode:-32001`.
+- **`agent install claude-code` (user) + `doctor --json`**: install exit 0; token `0600`
+  (65 bytes); `doctor --json` exit 0, `ok:true`, 0 warnings (checks `binary`/`version`/
+  `token_dir`/`token_file`/`agent_socket`/`config`/`skill`; `config`/`skill` em `[usuário]`).
+- **Projeto: install/update/uninstall fora do cwd** (executados de `$HOME` em HOME temp):
+  install `--project` exit 0; `--project --update` do `$HOME` exit 0 sem criar
+  `$HOME/.mcp.json` (manteve/atualizou o `.mcp.json` do projeto original); uninstall
+  `--project` do `$HOME` exit 0, removeu `<tmp>/proj/.mcp.json` e
+  `<tmp>/proj/.claude/skills/podstack`, e não criou skill em `$HOME`.
+- **`--max-output 50` / `--raw`**: `capabilities --jsonl --max-output 50` → exit 2,
+  stdout 0 bytes, stderr `erro: --max-output insuficiente para uma linha JSONL válida`;
+  `capabilities --jsonl --max-output 100` → exit 0, stdout 93 bytes (`type:"result"`,
+  `truncated:true`); `capabilities --json --max-output 50` → exit 0, stdout 29 bytes
+  (`{"ok":true,"truncated":true}`); `--raw` rejeitado com exit 2 e
+  `PODSTACK_INVALID_PARAMS` (`--raw não é suportado...`) em `capabilities --json --raw` e
+  `container list --json --raw`; `container list --json --max-output 50 --raw` → exit 2,
+  stdout 38 bytes `{"api":1,"ok":false,"truncated":true}` (≤ cap).
+- **MCP (`podstack mcp serve --client claude-code`, `PODSTACK_AGENT_TOKEN_FILE` temp)**: exit 0;
+  `tools/list` → **69** tools únicas, primeira `podstack_status`; `tools/call
+  podstack_status` → `isError:false`, `structuredContent.ok:true`, `data.state:"ok"`,
+  `content` presente.
+- **`audit.export` path inválido**: path com `..` → **exit 2** `PODSTACK_INVALID_PARAMS`
+  (`Caminho de exportação inválido: o caminho não pode conter '..'`), arquivo não criado;
+  path via symlink → **exit 2** (`... o caminho não pode ser um symlink`), vítima permaneceu
+  `ORIGINAL`.
+- **`machine port add/rm --dry-run` (CLI + mock Unix socket JSON-RPC)**: mock só recebeu
+  `machines.ports.list` (nenhum `machines.ports.set`); `add vm1 --host 9090 --guest 90 --udp
+  --lan --label web --dry-run` → exit 0, `method:"machines.ports.set"`,
+  `params:{"id":"vm1","ports":[{"id":"p1","hostPort":8080,"guestPort":80,"protocol":"tcp","exposeLan":false},{"hostPort":9090,"guestPort":90,"protocol":"udp","exposeLan":true,"label":"web"}]}`
+  (lista completa, sem `add`); `rm vm1 p1` e `rm vm1 8080` → exit 0, `params:{"id":"vm1","ports":[]}`.
+- **`contexts.json` (`~/.config/podstack/contexts.json`)**: **ausente antes e depois** de
+  testes, clippy, build e smoke (nenhum criado/alterado; `config.json` real permaneceu com o
+  mesmo conteúdo/hash `3557c49c...071a2`).
+- **Limpeza:** daemons temp encerrados, temporários e logs de validação removidos; nenhum
+  `fake-qemu`/`fake-virtiofsd`/`podstackd` de teste restante; nenhum dado do usuário tocado.
+
+### Não verificado nesta rodada
+
+- Runtime GUI/Wayland, screenshots, QEMU/KVM reais, RPM/DEB; aprovação interativa de tool
+  destrutiva via MCP; timings reais de concorrência GUI/daemon.
