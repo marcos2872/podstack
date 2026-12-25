@@ -128,6 +128,69 @@ pub struct ContainerCreateSpec {
     pub memory_mb: Option<u64>,
 }
 
+fn port_specs_to_params(specs: &[String]) -> Vec<Value> {
+    specs
+        .iter()
+        .map(
+            |spec| match crate::validation::parse_port_mapping(spec, &[]) {
+                Ok(port) => json!({
+                    "hostPort": port.host_port,
+                    "containerPort": port.container_port,
+                    "protocol": port.protocol,
+                    "hostIp": port.host_ip,
+                }),
+                Err(_) => json!(spec),
+            },
+        )
+        .collect()
+}
+
+fn volume_specs_to_mounts(specs: &[String]) -> Vec<Value> {
+    specs
+        .iter()
+        .map(|spec| {
+            let parts: Vec<&str> = spec.trim().split(':').collect();
+            if parts.len() >= 2 && !parts[0].is_empty() && !parts[1].is_empty() {
+                let read_only = parts
+                    .get(2)
+                    .map(|mode| mode.to_ascii_lowercase().split(',').any(|m| m == "ro"))
+                    .unwrap_or(false);
+                json!({
+                    "source": parts[0],
+                    "target": parts[1],
+                    "readOnly": read_only,
+                })
+            } else {
+                json!(spec)
+            }
+        })
+        .collect()
+}
+
+fn machine_update_params(id: &str, cpus: u32, memory_mib: u64, disk_gib: u64) -> Value {
+    json!({
+        "id": id,
+        "cpus": cpus,
+        "memoryBytes": memory_mib.saturating_mul(1024 * 1024),
+        "diskBytes": disk_gib.saturating_mul(1024 * 1024 * 1024),
+    })
+}
+
+fn machine_ports_payload(ports: &[MachinePortVm]) -> Vec<Value> {
+    ports
+        .iter()
+        .map(|p| {
+            json!({
+                "hostPort": p.host_port,
+                "guestPort": p.guest_port,
+                "protocol": p.protocol,
+                "exposeLan": p.bind_lan,
+                "label": p.label,
+            })
+        })
+        .collect()
+}
+
 impl ContainerCreateSpec {
     pub fn to_params(&self) -> Value {
         let mut map = Map::new();
@@ -136,10 +199,13 @@ impl ContainerCreateSpec {
             map.insert("name".into(), json!(self.name.trim()));
         }
         if !self.ports.is_empty() {
-            map.insert("ports".into(), json!(self.ports));
+            map.insert("ports".into(), json!(port_specs_to_params(&self.ports)));
         }
         if !self.volumes.is_empty() {
-            map.insert("mounts".into(), json!(self.volumes));
+            map.insert(
+                "mounts".into(),
+                json!(volume_specs_to_mounts(&self.volumes)),
+            );
         }
         if !self.env.is_empty() {
             map.insert("env".into(), json!(self.env));
@@ -218,20 +284,26 @@ impl MachineCreateSpec {
         map.insert("distro".into(), json!(self.distro));
         map.insert("name".into(), json!(self.name));
         map.insert("cpus".into(), json!(self.cpus));
-        map.insert("memoryMiB".into(), json!(self.memory_mib));
-        map.insert("diskGiB".into(), json!(self.disk_gib));
+        map.insert(
+            "memoryBytes".into(),
+            json!(self.memory_mib.saturating_mul(1024 * 1024)),
+        );
+        map.insert(
+            "diskBytes".into(),
+            json!(self.disk_gib.saturating_mul(1024 * 1024 * 1024)),
+        );
         map.insert("user".into(), json!(self.user));
         map.insert("ssh".into(), json!(self.ssh));
         map.insert("forwardSshAgent".into(), json!(self.forward_ssh_agent));
         map.insert("isolated".into(), json!(self.isolated));
         if let Some(cloud_init) = self.cloud_init.as_ref().filter(|s| !s.trim().is_empty()) {
-            map.insert("cloudInit".into(), json!(cloud_init));
+            map.insert("userData".into(), json!(cloud_init));
         }
         if !self.ports.is_empty() {
-            map.insert("ports".into(), json!(self.ports));
+            map.insert("ports".into(), json!(port_specs_to_params(&self.ports)));
         }
         if !self.mounts.is_empty() {
-            map.insert("mounts".into(), json!(self.mounts));
+            map.insert("mounts".into(), json!(volume_specs_to_mounts(&self.mounts)));
         }
         Value::Object(map)
     }
@@ -1265,7 +1337,7 @@ async fn execute_command(
             match rpc_call(
                 socket,
                 "machines.update",
-                json!({"id": id, "cpus": cpus, "memoryMiB": memory_mib, "diskGiB": disk_gib}),
+                machine_update_params(&id, cpus, memory_mib, disk_gib),
             )
             .await
             {
@@ -1358,22 +1430,10 @@ async fn execute_command(
             }
         }
         BackendCommand::SetPorts { id, name, ports } => {
-            let payload: Vec<Value> = ports
-                .iter()
-                .map(|p| {
-                    json!({
-                        "hostPort": p.host_port,
-                        "guestPort": p.guest_port,
-                        "protocol": p.protocol,
-                        "bindLan": p.bind_lan,
-                        "label": p.label,
-                    })
-                })
-                .collect();
             match rpc_call(
                 socket,
                 "machines.ports.set",
-                json!({"id": id, "ports": payload}),
+                json!({"id": id, "ports": machine_ports_payload(&ports)}),
             )
             .await
             {
@@ -1848,7 +1908,14 @@ mod tests {
         let params = spec.to_params();
         assert_eq!(params["image"], "nginx:1.27");
         assert_eq!(params["command"][0], "nginx");
-        assert_eq!(params["ports"][0], "8080:80");
+        assert_eq!(
+            params["ports"][0],
+            json!({"hostPort": 8080, "containerPort": 80, "protocol": "tcp", "hostIp": "127.0.0.1"})
+        );
+        assert_eq!(
+            params["mounts"][0],
+            json!({"source": "data", "target": "/data", "readOnly": false})
+        );
         assert_eq!(params["user"], Value::Null);
         let machine = MachineCreateSpec {
             name: "web-01".into(),
@@ -1866,9 +1933,48 @@ mod tests {
         };
         let params = machine.to_params();
         assert_eq!(params["distro"], "ubuntu:24.04");
-        assert_eq!(params["memoryMiB"], 4096);
+        assert_eq!(params["memoryBytes"], 4096u64 * 1024 * 1024);
+        assert_eq!(params["diskBytes"], 40u64 * 1024 * 1024 * 1024);
         assert_eq!(params["ssh"], true);
+        assert!(params.get("userData").is_none());
+        let updated = machine_update_params("m1", 4, 4096, 80);
+        assert_eq!(updated["cpus"], 4);
+        assert_eq!(updated["memoryBytes"], 4096u64 * 1024 * 1024);
+        assert_eq!(updated["diskBytes"], 80u64 * 1024 * 1024 * 1024);
+        let ports = machine_ports_payload(&[MachinePortVm {
+            host_port: 8080,
+            guest_port: 80,
+            protocol: "tcp".into(),
+            bind_lan: true,
+            label: "web".into(),
+        }]);
+        assert_eq!(ports[0]["exposeLan"], true);
+        assert!(ports[0].get("bindLan").is_none());
+    }
+
+    #[test]
+    fn machine_create_params_include_cloud_init_as_user_data() {
+        let machine = MachineCreateSpec {
+            name: "ci".into(),
+            distro: "ubuntu:24.04".into(),
+            cpus: 2,
+            memory_mib: 8192,
+            disk_gib: 80,
+            user: "dev".into(),
+            ssh: true,
+            forward_ssh_agent: false,
+            isolated: false,
+            cloud_init: Some("#cloud-config\npackages: []".into()),
+            ports: vec![],
+            mounts: vec![],
+        };
+        let params = machine.to_params();
+        assert_eq!(params["memoryBytes"], 8192u64 * 1024 * 1024);
+        assert_eq!(params["diskBytes"], 80u64 * 1024 * 1024 * 1024);
+        assert_eq!(params["userData"], "#cloud-config\npackages: []");
         assert!(params.get("cloudInit").is_none());
+        assert!(params.get("memoryMiB").is_none());
+        assert!(params.get("diskGiB").is_none());
     }
 
     #[test]

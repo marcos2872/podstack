@@ -7,6 +7,8 @@ use crate::app::{
 };
 use crate::errors::CliFailure;
 use crate::output::{line_events_from_value, stats_events_from_value, CommandOutput, StreamEvent};
+use podstack_core::path_guard::{allowed_roots, check_allowed_host_path};
+use podstack_core::settings::Settings;
 use serde_json::{json, Map, Value};
 use std::io::IsTerminal;
 
@@ -37,6 +39,71 @@ fn parse_machine_port_spec(spec: &str, lang: crate::globals::Lang) -> Result<Val
         "protocol": proto,
         "exposeLan": expose_lan,
     }))
+}
+
+fn read_user_data_file(raw: &str, lang: crate::globals::Lang) -> Result<String, CliFailure> {
+    const MAX_USER_DATA_BYTES: u64 = 1024 * 1024;
+    let agent_mode = std::env::var("PODSTACK_CAPABILITY")
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false);
+    let path = if agent_mode {
+        let paths = podstack_core::Paths::from_env();
+        let settings =
+            Settings::load(&paths.config_file).unwrap_or_else(|_| Settings::defaults_for(&paths));
+        let roots = allowed_roots(&settings);
+        check_allowed_host_path(raw, &roots, false).map_err(|err| {
+            CliFailure::from_rpc(podstack_protocol::RpcError::with_data(
+                podstack_protocol::codes::PODSTACK_PERMISSION_DENIED,
+                format!("Arquivo user-data não permitido: {}", err.message()),
+                json!({
+                    "field": "userDataPath",
+                    "remediation": "Adicione o diretório canônico em agent.allowedLocalPaths.",
+                }),
+            ))
+        })?
+    } else {
+        std::path::PathBuf::from(raw)
+    };
+    let metadata = std::fs::metadata(&path).map_err(|_| {
+        CliFailure::invalid_params(
+            crate::globals::t(
+                lang,
+                &format!("arquivo user-data não encontrado: '{raw}'"),
+                &format!("user-data file not found: '{raw}'"),
+            ),
+            lang,
+        )
+    })?;
+    if !metadata.is_file() {
+        return Err(CliFailure::invalid_params(
+            crate::globals::t(
+                lang,
+                &format!("user-data precisa ser um arquivo: '{raw}'"),
+                &format!("user-data must be a regular file: '{raw}'"),
+            ),
+            lang,
+        ));
+    }
+    if metadata.len() > MAX_USER_DATA_BYTES {
+        return Err(CliFailure::invalid_params(
+            crate::globals::t(
+                lang,
+                "user-data excede o limite de 1 MiB.",
+                "user-data exceeds the 1 MiB limit.",
+            ),
+            lang,
+        ));
+    }
+    std::fs::read_to_string(&path).map_err(|err| {
+        CliFailure::invalid_params(
+            crate::globals::t(
+                lang,
+                &format!("não foi possível ler user-data: {err}"),
+                &format!("could not read user-data: {err}"),
+            ),
+            lang,
+        )
+    })
 }
 
 impl App<'_> {
@@ -675,8 +742,9 @@ impl App<'_> {
         if let Some(user) = parsed.value("user") {
             params.insert("user".into(), json!(user));
         }
-        if let Some(user_data) = parsed.value("user-data") {
-            params.insert("userData".into(), json!(user_data));
+        if let Some(user_data_path) = parsed.value("user-data") {
+            let content = read_user_data_file(user_data_path, self.lang)?;
+            params.insert("userData".into(), json!(content));
         }
         if parsed.has("isolate-network") {
             params.insert("isolateNetwork".into(), json!(true));

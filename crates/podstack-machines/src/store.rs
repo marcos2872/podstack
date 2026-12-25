@@ -212,7 +212,8 @@ impl Store {
             .ok_or_else(|| not_found("Machine não encontrada.", id_or_name))
     }
 
-    pub fn persist(&self, meta: &MachineMeta) -> Result<MachineMeta, RpcError> {
+    /// Grava `meta.json`/`config.json` da machine sem tocar no índice.
+    pub fn write_meta_files(&self, meta: &MachineMeta) -> Result<MachineMeta, RpcError> {
         self.ensure_root()?;
         let mut copy = meta.clone();
         copy.updated_at = now_iso();
@@ -232,7 +233,11 @@ impl Store {
             .map_err(|e| io_error("Não foi possível gravar meta.json.", e.to_string()))?;
         atomic_write(&dir.join("config.json"), &payload, 0o600)
             .map_err(|e| io_error("Não foi possível gravar config.json.", e.to_string()))?;
+        Ok(copy)
+    }
 
+    pub fn persist(&self, meta: &MachineMeta) -> Result<MachineMeta, RpcError> {
+        let copy = self.write_meta_files(meta)?;
         let mut items = self.load_all()?;
         if let Some(existing) = items.iter_mut().find(|m| m.id == copy.id) {
             *existing = copy.clone();

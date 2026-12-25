@@ -334,7 +334,7 @@ fn sample_args(id: &str) -> (serde_json::Value, Vec<&'static str>) {
             vec!["podstack", "machine", "info", "dev", "--json"],
         ),
         "machines.create" => (
-            json!({"name":"dev","distro":"ubuntu","version":"24.04","arch":"x86_64","cpus":2,"memoryBytes":4294967296u64,"diskBytes":21474836480u64,"user":"marcos","userDataPath":"/tmp/user.yaml","isolated":true,"forwardSshAgent":true,"mounts":[{"source":"/tmp","target":"/src"}],"start":true}),
+            json!({"name":"dev","distro":"ubuntu","version":"24.04","arch":"x86_64","cpus":2,"memoryBytes":4294967296u64,"diskBytes":21474836480u64,"user":"marcos","userDataPath":"/tmp/user.yaml","isolated":true,"forwardSshAgent":true,"mounts":[{"source":"/tmp","target":"/src"}]}),
             vec![
                 "podstack",
                 "machine",
@@ -359,7 +359,6 @@ fn sample_args(id: &str) -> (serde_json::Value, Vec<&'static str>) {
                 "--forward-ssh-agent",
                 "--mount",
                 "/tmp:/src",
-                "--start",
                 "--json",
             ],
         ),

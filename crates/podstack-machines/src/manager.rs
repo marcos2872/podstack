@@ -1883,6 +1883,13 @@ impl Manager {
                 archive_path,
             ));
         }
+        use podstack_core::path_guard::canonical_write_target;
+        let write_path = canonical_write_target(path).map_err(|err| {
+            invalid_params(
+                "Destino de export inválido (sem '..'/symlink e com diretório existente).",
+                format!("{archive_path}: {}", err.message()),
+            )
+        })?;
         let meta = self.load(id_or_name)?;
         if matches!(
             meta.state.as_str(),
@@ -1895,22 +1902,41 @@ impl Manager {
         }
         let _machine_guard = self.locks.acquire(&meta.id)?;
         let _archive_guard = self.archive_lock.lock().unwrap_or_else(|e| e.into_inner());
-        if path == Path::new(&meta.disk_path)
-            || path == Path::new(&meta.seed_path)
-            || path == Path::new(&meta.ssh_key_path)
-        {
+        let data_dir_canon = self
+            .data_dir
+            .canonicalize()
+            .unwrap_or_else(|_| self.data_dir.clone());
+        if write_path.starts_with(&data_dir_canon) {
             return Err(invalid_params(
-                "O export não pode sobrescrever um arquivo interno da machine.",
+                "O export não pode sobrescrever arquivos internos de machines.",
                 archive_path,
             ));
         }
-        if path.exists() {
-            let lm = path.symlink_metadata().map_err(|e| {
+        for internal in [&meta.disk_path, &meta.seed_path, &meta.ssh_key_path] {
+            let internal_path = Path::new(internal);
+            let resolved = internal_path
+                .canonicalize()
+                .unwrap_or_else(|_| internal_path.to_path_buf());
+            if write_path == internal_path || write_path == resolved {
+                return Err(invalid_params(
+                    "O export não pode sobrescrever um arquivo interno da machine.",
+                    archive_path,
+                ));
+            }
+        }
+        if write_path.exists() {
+            let lm = write_path.symlink_metadata().map_err(|e| {
                 io_error(
                     "Não foi possível inspecionar o destino do export.",
                     e.to_string(),
                 )
             })?;
+            if lm.file_type().is_symlink() {
+                return Err(invalid_params(
+                    "O destino do export não pode ser um symlink.",
+                    archive_path,
+                ));
+            }
             if lm.is_dir() {
                 return Err(invalid_params(
                     "O destino do export não é um arquivo.",
@@ -1924,18 +1950,6 @@ impl Manager {
                     "Escolha outro caminho ou use --force para substituir.",
                 ));
             }
-        }
-        let Some(parent) = path.parent() else {
-            return Err(invalid_params(
-                "O diretório do export não existe.",
-                archive_path,
-            ));
-        };
-        if !parent.is_dir() {
-            return Err(invalid_params(
-                "O diretório do export não existe.",
-                parent.to_string_lossy(),
-            ));
         }
         let mut meta = meta;
         let dir = self.machine_dir(&meta.id)?;
@@ -2004,7 +2018,7 @@ impl Manager {
         };
         progress("archive", 55);
         let result = archive::write_archive(
-            path,
+            &write_path,
             manifest,
             &flattened,
             Path::new(&meta.seed_path),
@@ -2067,24 +2081,20 @@ impl Manager {
         } else {
             requested.to_string()
         };
-        validate_machine_name_or_err(&final_name)?;
-        let existing = self.existing()?;
-        let mut replaced_id: Option<String> = None;
-        if let Some(existing_meta) = existing.iter().find(|m| m.name == final_name) {
-            if !force {
-                cleanup_dir(&staging);
-                return Err(conflict_hint(
-                    "Já existe uma machine com esse nome.",
-                    &final_name,
-                    "Escolha outro nome ou use --force para substituir.",
-                ));
-            }
-            replaced_id = Some(existing_meta.id.clone());
-        }
-        if let Some(id) = &replaced_id {
-            self.delete(id, true)?;
+        if let Err(e) = validate_machine_name_or_err(&final_name) {
+            cleanup_dir(&staging);
+            return Err(e);
         }
         let existing = self.existing()?;
+        let replaced = existing.iter().find(|m| m.name == final_name).cloned();
+        if replaced.is_some() && !force {
+            cleanup_dir(&staging);
+            return Err(conflict_hint(
+                "Já existe uma machine com esse nome.",
+                &final_name,
+                "Escolha outro nome ou use --force para substituir.",
+            ));
+        }
         let ssh_port = match self.find_free_port(&existing) {
             Ok(p) => p,
             Err(e) => {
@@ -2101,9 +2111,8 @@ impl Manager {
                 e.to_string(),
             ));
         }
-        let cleanup_final = || {
+        let cleanup_new = || {
             cleanup_dir(&final_dir);
-            let _ = self.store.remove_from_index(&new_id);
         };
         let _ = extracted;
         let disk_path = final_dir.join("disk.qcow2");
@@ -2157,14 +2166,72 @@ impl Manager {
             audio_enabled: false,
         };
         progress("metadata", 80);
-        if let Err(e) = self.store.persist(&meta) {
-            cleanup_final();
+        let meta = match self.store.write_meta_files(&meta) {
+            Ok(meta) => meta,
+            Err(e) => {
+                cleanup_new();
+                return Err(e);
+            }
+        };
+        let original_items = existing.clone();
+        let mut new_items: Vec<MachineMeta> = existing
+            .iter()
+            .filter(|m| replaced.as_ref().map(|old| old.id != m.id).unwrap_or(true))
+            .cloned()
+            .collect();
+        new_items.push(meta.clone());
+        let ssh_config = SshConfig::from_env();
+        let rollback = |restore_old: Option<&MachineMeta>| {
+            cleanup_new();
+            if let Some(old) = restore_old {
+                let _ = ssh_config.sync(old, old.forward_ssh_agent);
+            } else {
+                let _ = ssh_config.remove(&final_name);
+            }
+            let _ = self.store.write_index(&original_items);
+        };
+        if let Err(e) = ssh_config.sync(&meta, meta.forward_ssh_agent) {
+            rollback(replaced.as_ref());
             return Err(e);
         }
-        let ssh_config = SshConfig::from_env();
-        if let Err(e) = ssh_config.sync(&meta, meta.forward_ssh_agent) {
-            cleanup_final();
+        let mut backup_dir: Option<PathBuf> = None;
+        if let Some(old) = replaced.as_ref() {
+            let mut old_live = self.load(&old.id).unwrap_or_else(|_| old.clone());
+            let old_dir = self.machine_dir(&old_live.id)?;
+            let probe = self.probe_spec(&old_live, &old_dir);
+            let was_running = old_live.state == "running"
+                || old_live.state == "starting"
+                || qemu::is_running(&probe);
+            if was_running {
+                if let Err(e) = self.stop_vm(&mut old_live, true) {
+                    rollback(Some(old));
+                    return Err(e);
+                }
+            }
+            if old_dir.exists() {
+                let backup = self
+                    .data_dir
+                    .join(format!(".backup-{}-{}", old.id, fresh_id("s")));
+                if let Err(e) = fs::rename(&old_dir, &backup) {
+                    rollback(Some(old));
+                    return Err(io_error(
+                        "Não foi possível preservar a machine substituída.",
+                        e.to_string(),
+                    ));
+                }
+                backup_dir = Some(backup);
+            }
+        }
+        if let Err(e) = self.store.write_index(&new_items) {
+            if let (Some(old), Some(backup)) = (replaced.as_ref(), backup_dir.as_ref()) {
+                let old_dir = self.machine_dir(&old.id)?;
+                let _ = fs::rename(backup, &old_dir);
+            }
+            rollback(replaced.as_ref());
             return Err(e);
+        }
+        if let Some(backup) = backup_dir {
+            cleanup_dir(&backup);
         }
         progress("done", 100);
         Ok(meta)

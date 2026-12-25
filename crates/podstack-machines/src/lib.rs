@@ -1950,4 +1950,206 @@ while True:
             self.root.path().join("ssh_config")
         }
     }
+
+    #[test]
+    fn gui_contract_machine_create_update_and_ports_with_fakes() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut env = EnvGuard::new();
+        let fakes = setup_fakes(&mut env);
+        seed_image(&fakes.data_dir);
+        let service = MachinesService::with_data_dir(fakes.data_dir.to_string_lossy());
+        let created = service
+            .dispatch(
+                "machines.create",
+                json!({
+                    "name": "contract",
+                    "distro": "ubuntu",
+                    "version": "24.04",
+                    "cpus": 2,
+                    "memoryBytes": 8i64 * 1024 * 1024 * 1024,
+                    "diskBytes": 40i64 * 1024 * 1024 * 1024,
+                    "user": "dev",
+                    "userData": "#cloud-config\npackages: []\n",
+                    "isolated": false
+                }),
+            )
+            .unwrap();
+        let job_id = created["jobId"].as_str().unwrap().to_string();
+        let done = poll_job(&service, &job_id);
+        assert_eq!(done["status"], "succeeded", "{done}");
+        let meta = done["result"]["machine"].clone();
+        assert_eq!(meta["memoryBytes"], json!(8i64 * 1024 * 1024 * 1024));
+        assert_eq!(meta["diskBytes"], json!(40i64 * 1024 * 1024 * 1024));
+        let id = meta["id"].as_str().unwrap().to_string();
+        let seed = fs::read(fakes.data_dir.join(&id).join("seed.iso")).unwrap();
+        assert!(
+            String::from_utf8_lossy(&seed).contains("#cloud-config"),
+            "userData não entrou no seed"
+        );
+        service
+            .dispatch("machines.stop", json!({ "id": id }))
+            .unwrap();
+        let updated = service
+            .dispatch(
+                "machines.update",
+                json!({
+                    "id": id,
+                    "cpus": 4,
+                    "memoryBytes": 12i64 * 1024 * 1024 * 1024,
+                    "diskBytes": 50i64 * 1024 * 1024 * 1024
+                }),
+            )
+            .unwrap();
+        assert_eq!(updated["memoryBytes"], json!(12i64 * 1024 * 1024 * 1024));
+        assert_eq!(updated["diskBytes"], json!(50i64 * 1024 * 1024 * 1024));
+        let ports = service
+            .dispatch(
+                "machines.ports.set",
+                json!({
+                    "id": id,
+                    "ports": [{
+                        "hostPort": 38090,
+                        "guestPort": 90,
+                        "protocol": "tcp",
+                        "exposeLan": true,
+                        "label": "web"
+                    }]
+                }),
+            )
+            .unwrap();
+        let web = ports["ports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["guestPort"] == json!(90))
+            .expect("porta web");
+        assert_eq!(web["exposeLan"], json!(true));
+    }
+
+    #[test]
+    fn import_force_preserves_old_machine_on_mid_failure() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut env = EnvGuard::new();
+        let fakes = setup_fakes(&mut env);
+        seed_image(&fakes.data_dir);
+        let service = MachinesService::with_data_dir(fakes.data_dir.to_string_lossy());
+        let old = create_machine(&service, "dev", false);
+        let old_id = old["id"].as_str().unwrap().to_string();
+        service
+            .dispatch("machines.stop", json!({ "id": "dev" }))
+            .unwrap();
+        let old_key = fs::read(fakes.data_dir.join(&old_id).join("id_ed25519")).unwrap();
+        let old_disk = fs::read(fakes.data_dir.join(&old_id).join("disk.qcow2")).unwrap();
+        let archive = fakes.root.path().join("dev.tar.zst");
+        let exported = service
+            .dispatch(
+                "machines.export",
+                json!({"id": "dev", "path": archive.to_string_lossy()}),
+            )
+            .unwrap();
+        let done = poll_job(&service, exported["jobId"].as_str().unwrap());
+        assert_eq!(done["status"], "succeeded", "{done}");
+        // Força falha no meio do import (sync do ssh config) após extrair/staging.
+        let blocked = fakes.root.path().join("blocked");
+        fs::write(&blocked, b"nao-e-dir").unwrap();
+        env.set(
+            "PODSTACK_SSH_CONFIG",
+            &blocked.join("ssh_config").to_string_lossy(),
+        );
+        let imported = service
+            .dispatch(
+                "machines.import",
+                json!({
+                    "path": archive.to_string_lossy(),
+                    "name": "dev",
+                    "force": true
+                }),
+            )
+            .unwrap();
+        let done = poll_job(&service, imported["jobId"].as_str().unwrap());
+        assert_eq!(done["status"], "failed", "{done}");
+        // A machine antiga continua no índice/diretório com os mesmos artefatos.
+        let listed = service.dispatch("machines.list", json!({})).unwrap();
+        let items = listed["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1, "{listed}");
+        assert_eq!(items[0]["id"], json!(old_id));
+        assert_eq!(items[0]["name"], json!("dev"));
+        assert_eq!(
+            fs::read(fakes.data_dir.join(&old_id).join("id_ed25519")).unwrap(),
+            old_key
+        );
+        assert_eq!(
+            fs::read(fakes.data_dir.join(&old_id).join("disk.qcow2")).unwrap(),
+            old_disk
+        );
+        // Nenhum diretório novo vazou.
+        let dirs: Vec<String> = fs::read_dir(&fakes.data_dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            !dirs
+                .iter()
+                .any(|d| d.starts_with(".import") || d.starts_with(".backup")),
+            "temporários vazaram: {dirs:?}"
+        );
+    }
+
+    #[test]
+    fn export_rejects_traversal_symlink_and_internal_paths() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut env = EnvGuard::new();
+        let fakes = setup_fakes(&mut env);
+        seed_image(&fakes.data_dir);
+        let service = MachinesService::with_data_dir(fakes.data_dir.to_string_lossy());
+        let machine = create_machine(&service, "dev", false);
+        let id = machine["id"].as_str().unwrap().to_string();
+        service
+            .dispatch("machines.stop", json!({ "id": "dev" }))
+            .unwrap();
+        let disk_path = fakes.data_dir.join(&id).join("disk.qcow2");
+        let original_disk = fs::read(&disk_path).unwrap();
+        let traversal = format!(
+            "{}/../{}/disk.qcow2",
+            fakes.data_dir.join(&id).to_string_lossy(),
+            id
+        );
+        for bad_path in [
+            traversal,
+            disk_path.to_string_lossy().into_owned(),
+            fakes
+                .data_dir
+                .join("export.tar.zst")
+                .to_string_lossy()
+                .into_owned(),
+        ] {
+            let job = service
+                .dispatch(
+                    "machines.export",
+                    json!({"id": "dev", "path": bad_path, "force": true}),
+                )
+                .unwrap();
+            let done = poll_job(&service, job["jobId"].as_str().unwrap());
+            assert_eq!(done["status"], "failed", "path={bad_path}: {done}");
+            assert_eq!(
+                fs::read(&disk_path).unwrap(),
+                original_disk,
+                "disk alterado por {bad_path}"
+            );
+        }
+        let victim = fakes.root.path().join("victim.tar.zst");
+        fs::write(&victim, b"old-victim").unwrap();
+        let link = fakes.root.path().join("alias.tar.zst");
+        std::os::unix::fs::symlink(&victim, &link).unwrap();
+        let job = service
+            .dispatch(
+                "machines.export",
+                json!({"id": "dev", "path": link.to_string_lossy(), "force": true}),
+            )
+            .unwrap();
+        let done = poll_job(&service, job["jobId"].as_str().unwrap());
+        assert_eq!(done["status"], "failed", "{done}");
+        assert_eq!(fs::read(&victim).unwrap(), b"old-victim");
+    }
 }

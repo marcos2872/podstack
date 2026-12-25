@@ -1346,6 +1346,57 @@ async fn compose_build_and_machine_calls() {
     assert_eq!(call.params["forwardSshAgent"], json!(true));
     assert_eq!(call.params["password"], json!("s3cr3t"));
 
+    // --user-data recebe caminho de arquivo e envia o conteúdo como userData.
+    let ud_dir = tempfile::tempdir().unwrap();
+    let ud_path = ud_dir.path().join("cloud-init.yaml");
+    std::fs::write(&ud_path, "#cloud-config\npackages: []\n").unwrap();
+    server.clear();
+    let (code, io) = run_sock(
+        &server,
+        &[
+            "machine",
+            "create",
+            "ubuntu",
+            "ci-user-data",
+            "--user-data",
+            ud_path.to_str().unwrap(),
+            "--json",
+        ],
+        &[],
+    )
+    .await;
+    assert_eq!(code, 0, "stderr={}", io.stderr);
+    let create_call = server
+        .calls()
+        .into_iter()
+        .rev()
+        .find(|c| c.method == "machines.create")
+        .unwrap();
+    assert_eq!(
+        create_call.params["userData"],
+        json!("#cloud-config\npackages: []\n")
+    );
+    assert_ne!(
+        create_call.params["userData"],
+        json!(ud_path.to_string_lossy())
+    );
+    let (code, io) = run_sock(
+        &server,
+        &[
+            "machine",
+            "create",
+            "ubuntu",
+            "ci-missing",
+            "--user-data",
+            "/tmp/nao-existe-user-data.yaml",
+            "--json",
+        ],
+        &[],
+    )
+    .await;
+    assert_eq!(code, 2, "stderr={}", io.stderr);
+    assert!(io.stdout.contains("PODSTACK_INVALID_PARAMS"));
+
     server.clear();
     let (code, io) = run_sock(
         &server,

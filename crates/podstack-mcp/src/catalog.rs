@@ -481,7 +481,6 @@ pub fn input_schema(cap_id: &str) -> Value {
                 ("isolated", b("Modo isolado (sem rede do host).")),
                 ("forwardSshAgent", b("Encaminha o SSH agent.")),
                 ("mounts", mounts_s()),
-                ("start", b("Inicia após criar.")),
             ]),
             &["name", "distro"],
         ),
@@ -1780,9 +1779,6 @@ pub fn build_argv(tool_or_id: &str, args: &Value) -> Result<Vec<String>, ArgvErr
                     };
                     push_flag_value(&mut argv, "--mount", spec);
                 }
-            }
-            if arg_bool(args, "start") {
-                push_flag(&mut argv, "--start");
             }
             Ok(finish(argv))
         }
