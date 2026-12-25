@@ -553,11 +553,13 @@ Binários de `target/debug`:
 - **`agent install claude-code` (user) + `doctor --json`**: install exit 0; token `0600`
   (65 bytes); `doctor --json` exit 0, `ok:true`, 0 warnings (checks `binary`/`version`/
   `token_dir`/`token_file`/`agent_socket`/`config`/`skill`; `config`/`skill` em `[usuário]`).
-- **Projeto: install/update/uninstall fora do cwd** (executados de `$HOME` em HOME temp):
-  install `--project` exit 0; `--project --update` do `$HOME` exit 0 sem criar
-  `$HOME/.mcp.json` (manteve/atualizou o `.mcp.json` do projeto original); uninstall
-  `--project` do `$HOME` exit 0, removeu `<tmp>/proj/.mcp.json` e
-  `<tmp>/proj/.claude/skills/podstack`, e não criou skill em `$HOME`.
+- **Projeto: install/update/uninstall no cwd correto** (após Review 4; HOME temp):
+  install `--project` em dois diretórios coexiste no manifesto (um por path canônico);
+  update/uninstall de diretório externo recusam com erro claro sem criar/remover arquivos
+  (`$HOME` intacto); dentro do projeto correto update repara e uninstall remove apenas o
+  projeto selecionado (preservando o outro e o token compartilhado). Coberto pelos testes
+  `podstack-agent` `two_project_installs_only_update_and_remove_matching_project` e
+  `project_update_and_uninstall_require_matching_cwd_and_use_manifest_paths`.
 - **`--max-output 50` / `--raw`**: `capabilities --jsonl --max-output 50` → exit 2,
   stdout 0 bytes, stderr `erro: --max-output insuficiente para uma linha JSONL válida`;
   `capabilities --jsonl --max-output 100` → exit 0, stdout 93 bytes (`type:"result"`,

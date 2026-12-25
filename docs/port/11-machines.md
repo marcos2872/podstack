@@ -36,7 +36,10 @@
   são limpos.
 - Falhas ao reiniciar/redimensionar (update, set_ports, snapshots, clone/export) nunca deixam
   `state:"starting"`: o estado e a mensagem de erro são persistidos como `state:"error"` e o
-  erro é propagado com remediação; `update` com falha de resize religa a VM anterior.
+  erro é propagado com remediação; `update` com falha de resize religa a VM anterior. Quando
+  `persist` falha (ex.: `config.json` indisponível), o estado é gravado no índice via
+  `commit_index`, mantendo `machines.json` coerente com o processo real (nunca `running`
+  stale após falha de restart).
 
 ## 3. Métodos RPC
 

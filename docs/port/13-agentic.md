@@ -237,20 +237,25 @@ Arquivos: `crates/podstack-daemon/src/{agent,admin,server}.rs`.
   `paths::token_dir` (`0700`), grava config apontando
   `PODSTACK_AGENT_TOKEN_FILE` (token **nunca** inline), grava skill e atualiza
   manifesto `~/.local/share/podstack/agent/installed.json` (`0600`; entradas de
-  projeto gravam também `projectPath`). JSON e TOML
-  existentes são mesclados preservando outras entradas; backup
-  `<arquivo>.podstack.bak` antes de alterar/remover. Idempotente.
+  projeto gravam também `projectPath` canônico e são chaveadas por ele, então
+  projetos distintos coexistem). JSON e TOML existentes são mesclados
+  preservando outras entradas; backup `<arquivo>.podstack.bak` antes de
+  alterar/remover. Idempotente.
 - `--print`/`--dry-run`: imprime cliente, escopo, path do token/config/skill e
   snippet MCP sem criar nada.
 - `--update` exige instalação no escopo pedido (entrada de manifesto ou config
   MCP correspondente); o token compartilhado entre escopos não é prova de
-  instalação e não autoriza escrever no HOME.
+  instalação e não autoriza escrever no HOME. Em `--project`, o alvo é a entrada
+  cujo `projectPath` canônico corresponde ao cwd; cwd de outro projeto ou fora
+  dele recusa com erro claro e sem efeitos.
 - `status`/`doctor` validam os caminhos de projeto gravados no manifesto
-  (independentemente do cwd); fora de um projeto instalado não emitem warnings
-  de projeto.
+  (preferindo a entrada correspondente ao cwd quando há vários projetos); fora
+  de um projeto instalado não emitem warnings de projeto.
 - `uninstall`: remove entrada MCP (preservando o resto do arquivo, backup antes
-  de remover arquivo vazio), skill e manifesto; revoga o token quando
-  aplicável (uninstall de projeto preserva token de uma instalação de usuário).
+  de remover arquivo vazio), skill e a entrada de manifesto do alvo; `--project`
+  só remove o projeto cujo path canônico corresponde ao cwd (erro claro sem
+  efeitos se divergente/ambíguo). Revoga o token quando aplicável (preserva-o
+  enquanto houver instalação de usuário ou outro projeto ativo).
 - `status --json`: por cliente `installed`, `scope` (`user`/`project`/null),
   `tokenPresent`, `tokenMode`, `skillVersion`, `skillOutdated`, `skillPresent`,
   `configDrift`, `scopes.user`/`scopes.project` (cada um com `installed`,

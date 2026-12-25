@@ -94,3 +94,26 @@ Verdict: fix 1 first; 2 is small and worth doing now.
 Not checked: I did not run `cargo build`, `cargo test`, `clippy`, `cargo fmt`, or a live
 daemon/GUI/MCP/Podman/QEMU session; I did not read all of `podstack-gui/src/app.rs` or every
 test body outside the touched hunks.
+
+---
+
+## Resolution — Review 4
+
+1. **FIXED (Must)** — `installed.json` agora suporta múltiplas entradas de projeto por
+   cliente, chaveadas por `projectPath` canônico (`upsert_manifest` substitui só a entrada do
+   mesmo projeto; `remove_manifest` remove só a entrada selecionada). `update --project` e
+   `uninstall --project` selecionam a entrada pelo cwd canonicalizado: correspondência única
+   opera apenas nela; cwd divergente, múltiplas entradas ambíguas ou duplicadas para o mesmo
+   path falham com erro claro **antes** de qualquer efeito. `install --project` cria/atualiza
+   a entrada do cwd sem apagar outros projetos; `uninstall` preserva o token compartilhado
+   enquanto houver outro projeto ou instalação de usuário. Testes cobrem dois projetos com
+   update/uninstall em cada um e de diretório externo (sem efeitos), update/uninstall fora do
+   cwd, manifesto duplicado e caminhos fora do projeto.
+2. **FIXED (Should)** — `persist_state_best_effort` tenta `store.persist` e, em falha (ex.:
+   `config.json` como diretório), cai para `store.commit_index(None, meta)` para atualizar
+   `machines.json`. É usado em `restart_vm_best_effort` (sucesso grava `running`; falha de
+   firmware/mounts/start grava `error`) e em `persist_and_start_restart` (falha de persist ou
+   start grava `error`). Assim, falha dupla de persist + restart após resize não deixa mais
+   `running` stale no índice; restart bem-sucedido mantém `running` coerente com o processo.
+   Teste com fake QEMU (persist falha + bad-qemu) verifica `machines.get` e `machines.json`
+   em `error`, disco antigo e ausência de pidfile.
