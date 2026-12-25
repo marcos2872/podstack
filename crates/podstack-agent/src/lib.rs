@@ -146,6 +146,120 @@ fn scope_paths(spec: &ClientSpec, project: bool, install: Option<&Value>) -> (Pa
     (config_target(spec, project), skill_target(spec, project))
 }
 
+fn manifest_entries<'a>(manifest: &'a Value, client: &str, scope: &str) -> Vec<&'a Value> {
+    manifest
+        .get("installations")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter(|item| {
+                    item.get("client").and_then(Value::as_str) == Some(client)
+                        && item.get("scope").and_then(Value::as_str) == Some(scope)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Resolve a entrada única de projeto no manifesto; múltiplas entradas
+/// (ambíguas) viram erro claro em vez de adivinhar qual projeto tocar.
+fn project_manifest_entry<'a>(manifest: &'a Value, spec: &ClientSpec) -> Result<Option<&'a Value>> {
+    let entries = manifest_entries(manifest, spec.id, "project");
+    if entries.len() > 1 {
+        bail!(
+            "há múltiplas instalações de projeto de {} no manifesto; remova as entradas ambíguas antes de atualizar/desinstalar",
+            spec.id
+        );
+    }
+    Ok(entries.into_iter().next())
+}
+
+fn current_project_paths(spec: &ClientSpec) -> Result<(PathBuf, PathBuf, PathBuf)> {
+    let project_path = std::env::current_dir()
+        .context("não foi possível resolver o diretório atual do projeto")?;
+    if !project_path.is_absolute()
+        || project_path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        bail!(
+            "diretório atual do projeto inválido: {}",
+            project_path.display()
+        );
+    }
+    let config_file = project_path.join(spec.config_project);
+    let skill_dir = project_path.join(spec.skill_project);
+    Ok((project_path, config_file, skill_dir))
+}
+
+/// Valida os caminhos gravados no manifesto contra o `projectPath` e as
+/// convenções do cliente, para nunca escrever/remover fora do projeto.
+fn stored_project_paths(spec: &ClientSpec, entry: &Value) -> Result<(PathBuf, PathBuf, PathBuf)> {
+    let project_path = entry
+        .get("projectPath")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "instalação de projeto de {} sem projectPath no manifesto",
+                spec.id
+            )
+        })?;
+    if !project_path.is_absolute()
+        || project_path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        bail!(
+            "projectPath inválido no manifesto de {}: {}",
+            spec.id,
+            project_path.display()
+        );
+    }
+    let paths = entry
+        .get("paths")
+        .and_then(Value::as_object)
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "instalação de projeto de {} sem paths no manifesto",
+                spec.id
+            )
+        })?;
+    let config_file = paths
+        .get("config")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "instalação de projeto de {} sem caminho de config no manifesto",
+                spec.id
+            )
+        })?;
+    let skill_dir = paths
+        .get("skill")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "instalação de projeto de {} sem caminho de skill no manifesto",
+                spec.id
+            )
+        })?;
+    let expected_config = project_path.join(spec.config_project);
+    let expected_skill = project_path.join(spec.skill_project);
+    if config_file != expected_config || skill_dir != expected_skill {
+        bail!(
+            "caminhos do projeto de {} no manifesto não correspondem a projectPath; recusei para evitar escrever fora do projeto",
+            spec.id
+        );
+    }
+    Ok((project_path, config_file, skill_dir))
+}
+
 fn token_path(paths: &Paths, client: &str) -> PathBuf {
     paths.token_dir.join(format!("{client}.token"))
 }
@@ -435,19 +549,18 @@ fn update_toml_config(path: &Path, block: &str, install: bool) -> Result<bool> {
     Ok(true)
 }
 
-fn write_config_entry(
+fn write_config_entry_at(
+    path: &Path,
     spec: &ClientSpec,
-    project: bool,
     token_file: &Path,
     install: bool,
 ) -> Result<bool> {
-    let path = config_target(spec, project);
     match spec.kind {
         ConfigKind::CodexToml => {
             let block = codex_toml_block(spec.id, token_file);
-            update_toml_config(&path, &block, install)
+            update_toml_config(path, &block, install)
         }
-        kind => merge_json_config(&path, kind, spec.id, token_file, install),
+        kind => merge_json_config(path, kind, spec.id, token_file, install),
     }
 }
 
@@ -810,10 +923,6 @@ fn manifest_for<'a>(manifest: &'a Value, client: &str, scope: &str) -> Option<&'
         })
 }
 
-fn config_contains_entry(spec: &ClientSpec, project: bool, token_file: &Path) -> bool {
-    config_contains_entry_at(&config_target(spec, project), spec, token_file)
-}
-
 fn config_contains_entry_at(path: &Path, spec: &ClientSpec, token_file: &Path) -> bool {
     let Ok(text) = fs::read_to_string(path) else {
         return false;
@@ -883,9 +992,30 @@ fn install_impl(
     let spec = spec_for(client)?;
     let paths = Paths::from_env();
     let scope = if project { "project" } else { "user" };
-    let skill_dir = skill_target(spec, project);
-    let config_file = config_target(spec, project);
-    let token_file = token_path(&paths, client);
+    let token_path = token_path(&paths, client);
+    let manifest = load_manifest(&paths);
+    let existing_project = if project {
+        project_manifest_entry(&manifest, spec)?
+    } else {
+        None
+    };
+    let (project_path, config_file, skill_dir) = if project {
+        if update {
+            if let Some(entry) = existing_project {
+                stored_project_paths(spec, entry)?
+            } else {
+                current_project_paths(spec)?
+            }
+        } else {
+            current_project_paths(spec)?
+        }
+    } else {
+        (
+            PathBuf::new(),
+            config_target(spec, false),
+            skill_target(spec, false),
+        )
+    };
 
     if print_only {
         println!(
@@ -896,27 +1026,33 @@ fn install_impl(
         );
         println!(
             "[dry-run] token: {}{}",
-            token_file.display(),
+            token_path.display(),
             if rotate { " (rotacionar)" } else { "" }
         );
         println!("[dry-run] config MCP: {}", config_file.display());
         println!("[dry-run] skill: {}", skill_dir.display());
+        if project {
+            println!("[dry-run] projeto: {}", project_path.display());
+        }
         println!("[dry-run] snippet MCP:");
         println!("{}", config_snippet(client)?);
         return Ok(());
     }
 
     if update {
-        let manifest = load_manifest(&paths);
-        let installed = manifest_for(&manifest, client, scope).is_some()
-            || config_contains_entry(spec, project, &token_file);
+        let installed = if project {
+            existing_project.is_some() || config_contains_entry_at(&config_file, spec, &token_path)
+        } else {
+            manifest_for(&manifest, client, scope).is_some()
+                || config_contains_entry_at(&config_file, spec, &token_path)
+        };
         if !installed {
             bail!("{client} não está instalado no escopo {scope}; rode `podstack agent install`");
         }
     }
 
     let token_file = ensure_token(&paths, client, rotate)?;
-    let config_changed = write_config_entry(spec, project, &token_file, true)?;
+    let config_changed = write_config_entry_at(&config_file, spec, &token_file, true)?;
     install_skill(&skill_dir)?;
     let mut entry = json!({
         "client": client,
@@ -931,9 +1067,7 @@ fn install_impl(
         "installedAt": now_rfc3339(),
     });
     if project {
-        if let Ok(cwd) = std::env::current_dir() {
-            entry["projectPath"] = json!(cwd.to_string_lossy());
-        }
+        entry["projectPath"] = json!(project_path.to_string_lossy());
     }
     upsert_manifest(&paths, client, scope, entry)?;
     println!(
@@ -962,21 +1096,31 @@ pub fn uninstall(client: &str, project: bool) -> Result<()> {
     let spec = spec_for(client)?;
     let paths = Paths::from_env();
     let scope = if project { "project" } else { "user" };
-    let skill_dir = skill_target(spec, project);
-    let config_file = config_target(spec, project);
     let token_file = token_path(&paths, client);
+    let manifest_before = load_manifest(&paths);
+    let (config_file, skill_dir) = if project {
+        match project_manifest_entry(&manifest_before, spec)? {
+            Some(entry) => {
+                let (_, config_file, skill_dir) = stored_project_paths(spec, entry)?;
+                (config_file, skill_dir)
+            }
+            None => (config_target(spec, true), skill_target(spec, true)),
+        }
+    } else {
+        (config_target(spec, false), skill_target(spec, false))
+    };
 
-    let config_changed = write_config_entry(spec, project, &token_file, false)?;
+    let config_changed = write_config_entry_at(&config_file, spec, &token_file, false)?;
     let skill_removed = remove_skill(&skill_dir)?;
     // O token é compartilhado no diretório de dados do usuário: preserve-o
     // enquanto houver instalação ativa no outro escopo (user ↔ project).
-    let manifest_before = load_manifest(&paths);
     let other_scope_install_exists = if project {
         manifest_for(&manifest_before, client, "user").is_some()
-            || config_contains_entry(spec, false, &token_file)
+            || config_contains_entry_at(&config_target(spec, false), spec, &token_file)
+    } else if manifest_for(&manifest_before, client, "project").is_some() {
+        true
     } else {
-        manifest_for(&manifest_before, client, "project").is_some()
-            || config_contains_entry(spec, true, &token_file)
+        config_contains_entry_at(&config_target(spec, true), spec, &token_file)
     };
     let remove_token = !other_scope_install_exists;
     let token_removed = if token_file.exists() && remove_token {

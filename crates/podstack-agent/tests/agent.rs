@@ -878,3 +878,131 @@ fn project_scope_status_and_doctor_do_not_report_false_user_warnings() {
 
     std::env::set_current_dir(env.saved_cwd.clone()).unwrap();
 }
+
+#[test]
+fn update_and_uninstall_project_use_manifest_paths_outside_cwd() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let env = TestEnv::new();
+    let project = env.dir.path().join("proj-manifest");
+    fs::create_dir_all(&project).unwrap();
+    std::env::set_current_dir(&project).unwrap();
+    agent::install("pi", true, false).expect("install project pi");
+    let cfg = project.join(".pi/mcp.json");
+    let skill = project.join(".pi/skills/podstack/SKILL.md");
+    assert!(cfg.is_file() && skill.is_file());
+
+    let elsewhere = env.dir.path().join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    std::env::set_current_dir(&elsewhere).unwrap();
+
+    // Prepara drift no projeto: update de outro cwd deve consertar o projeto,
+    // não criar arquivos no cwd atual nem no HOME.
+    fs::write(&cfg, "{}\n").unwrap();
+    fs::write(&skill, "stale").unwrap();
+    agent::update("pi", true, false).expect("update project fora do cwd");
+    assert!(!elsewhere.join(".pi/mcp.json").exists());
+    assert!(!elsewhere.join(".pi/skills/podstack").exists());
+    assert!(!env.home().join(".pi/agent/mcp.json").exists());
+    let parsed: Value = serde_json::from_str(&fs::read_to_string(&cfg).unwrap()).unwrap();
+    assert_eq!(
+        parsed["mcpServers"]["podstack"]["args"],
+        serde_json::json!(["mcp", "serve", "--client", "pi"])
+    );
+    assert!(fs::read_to_string(&skill).unwrap().contains("# PodStack"));
+    let manifest: Value =
+        serde_json::from_str(&fs::read_to_string(env.manifest()).unwrap()).unwrap();
+    let entry = manifest["installations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["client"] == "pi" && e["scope"] == "project")
+        .expect("entrada project");
+    assert_eq!(
+        entry["projectPath"],
+        serde_json::json!(project.to_string_lossy().to_string())
+    );
+
+    // Uninstall de outro cwd remove os arquivos do projeto original, não do cwd.
+    let stray_cfg = elsewhere.join(".pi/mcp.json");
+    std::env::set_current_dir(env.dir.path().join("elsewhere")).unwrap();
+    agent::uninstall("pi", true).expect("uninstall project fora do cwd");
+    assert!(!cfg.exists());
+    assert!(!project.join(".pi/skills/podstack").exists());
+    assert!(!stray_cfg.exists());
+    assert!(!elsewhere.join(".pi/skills/podstack").exists());
+    std::env::set_current_dir(env.saved_cwd.clone()).unwrap();
+}
+
+#[test]
+fn project_scope_rejects_ambiguous_or_unsafe_manifest_paths() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let env = TestEnv::new();
+    let project = env.dir.path().join("proj-amb");
+    fs::create_dir_all(&project).unwrap();
+    std::env::set_current_dir(&project).unwrap();
+    agent::install("pi", true, false).expect("install project pi");
+
+    let manifest_path = env.manifest();
+    let original: Value =
+        serde_json::from_str(&fs::read_to_string(&manifest_path).unwrap()).unwrap();
+
+    // Caminho do manifesto apontando para fora do projeto: recusa.
+    let mut unsafe_manifest = original.clone();
+    let entry = unsafe_manifest["installations"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|e| e["client"] == "pi" && e["scope"] == "project")
+        .expect("entrada project");
+    entry["paths"]["config"] = serde_json::json!(env
+        .dir
+        .path()
+        .join("fora/mcp.json")
+        .to_string_lossy()
+        .to_string());
+    fs::write(
+        &manifest_path,
+        serde_json::to_string_pretty(&unsafe_manifest).unwrap(),
+    )
+    .unwrap();
+    let err = agent::update("pi", true, false).expect_err("paths fora do projeto");
+    assert!(
+        err.to_string().contains("não correspondem"),
+        "erro inesperado: {err}"
+    );
+    let err = agent::uninstall("pi", true).expect_err("uninstall paths fora do projeto");
+    assert!(
+        err.to_string().contains("não correspondem"),
+        "erro inesperado: {err}"
+    );
+
+    // Múltiplas entradas de projeto no mesmo cliente: erro claro.
+    let mut duplicate_manifest = original.clone();
+    let dup = duplicate_manifest["installations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["client"] == "pi" && e["scope"] == "project")
+        .cloned()
+        .unwrap();
+    duplicate_manifest["installations"]
+        .as_array_mut()
+        .unwrap()
+        .push(dup);
+    fs::write(
+        &manifest_path,
+        serde_json::to_string_pretty(&duplicate_manifest).unwrap(),
+    )
+    .unwrap();
+    let err = agent::update("pi", true, false).expect_err("manifesto ambíguo");
+    assert!(
+        err.to_string().contains("múltiplas"),
+        "erro inesperado: {err}"
+    );
+    let err = agent::uninstall("pi", true).expect_err("manifesto ambíguo");
+    assert!(
+        err.to_string().contains("múltiplas"),
+        "erro inesperado: {err}"
+    );
+    std::env::set_current_dir(env.saved_cwd.clone()).unwrap();
+}
