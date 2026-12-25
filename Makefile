@@ -22,11 +22,9 @@ RUNTIME_DIR := $(if $(strip $(XDG_RUNTIME_DIR)),$(XDG_RUNTIME_DIR),/tmp/podstack
 CONTROL_SOCKET ?= $(if $(PODSTACK_CONTROL_SOCKET),$(PODSTACK_CONTROL_SOCKET),$(if $(PODSTACK_SOCKET),$(PODSTACK_SOCKET),$(RUNTIME_DIR)/podstack/control.sock))
 AGENT_SOCKET ?= $(if $(PODSTACK_AGENT_SOCKET),$(PODSTACK_AGENT_SOCKET),$(RUNTIME_DIR)/podstack/agent.sock)
 
-export PODSTACK_CONTROL_SOCKET := $(CONTROL_SOCKET)
-export PODSTACK_AGENT_SOCKET := $(AGENT_SOCKET)
-export PODSTACK_SOCKET := $(CONTROL_SOCKET)
-
 # --- Argumentos auxiliares ---------------------------------------------------
+# Os overrides PODSTACK_*_SOCKET são aplicados apenas nas receitas de
+# daemon/cli/run (não globalmente), para não interferir em cargo test/check.
 ARGS ?=
 PODSTACK_SKIP_BUILD ?=
 
@@ -60,17 +58,27 @@ build-core:
 	cargo build -p podstack-daemon -p podstack
 
 daemon:
-	@exec "$(BIN_DIR)/podstackd" --socket "$(CONTROL_SOCKET)" --agent-socket "$(AGENT_SOCKET)"
+	@mkdir -p "$$(dirname "$(CONTROL_SOCKET)")" "$$(dirname "$(AGENT_SOCKET)")"; \
+	exec env PODSTACK_CONTROL_SOCKET="$(CONTROL_SOCKET)" PODSTACK_AGENT_SOCKET="$(AGENT_SOCKET)" PODSTACK_SOCKET="$(CONTROL_SOCKET)" "$(BIN_DIR)/podstackd" --socket "$(CONTROL_SOCKET)" --agent-socket "$(AGENT_SOCKET)"
 
 cli:
-	@"$(BIN_DIR)/podstack" $(ARGS)
+	@env PODSTACK_CONTROL_SOCKET="$(CONTROL_SOCKET)" PODSTACK_AGENT_SOCKET="$(AGENT_SOCKET)" PODSTACK_SOCKET="$(CONTROL_SOCKET)" "$(BIN_DIR)/podstack" $(ARGS)
 
 run: $(if $(filter 1,$(PODSTACK_SKIP_BUILD)),,build)
 	@set -u; \
+	PODSTACK_CONTROL_SOCKET="$(CONTROL_SOCKET)"; \
+	PODSTACK_AGENT_SOCKET="$(AGENT_SOCKET)"; \
+	PODSTACK_SOCKET="$(CONTROL_SOCKET)"; \
+	export PODSTACK_CONTROL_SOCKET PODSTACK_AGENT_SOCKET PODSTACK_SOCKET; \
 	daemon_pid=""; \
+	daemon_pgid=""; \
 	cleanup() { \
 	  if [ -n "$$daemon_pid" ]; then \
-	    kill "$$daemon_pid" 2>/dev/null || true; \
+	    if [ -n "$$daemon_pgid" ]; then \
+	      kill -TERM -- "-$$daemon_pid" 2>/dev/null || kill -TERM "$$daemon_pid" 2>/dev/null || true; \
+	    else \
+	      kill -TERM "$$daemon_pid" 2>/dev/null || true; \
+	    fi; \
 	    wait "$$daemon_pid" 2>/dev/null || true; \
 	  fi; \
 	}; \
@@ -82,8 +90,13 @@ run: $(if $(filter 1,$(PODSTACK_SKIP_BUILD)),,build)
 	if ! "$(BIN_DIR)/podstack" --socket "$(CONTROL_SOCKET)" system status --json >/dev/null 2>&1; then \
 	  mkdir -p "$$(dirname "$(CONTROL_SOCKET)")" "$$(dirname "$(AGENT_SOCKET)")"; \
 	  echo "make run: iniciando podstackd em $(CONTROL_SOCKET)"; \
-	  "$(BIN_DIR)/podstackd" --socket "$(CONTROL_SOCKET)" --agent-socket "$(AGENT_SOCKET)" >"$(DAEMON_LOG)" 2>&1 & \
-	  daemon_pid=$$!; \
+	  if command -v setsid >/dev/null 2>&1; then \
+	    setsid "$(BIN_DIR)/podstackd" --socket "$(CONTROL_SOCKET)" --agent-socket "$(AGENT_SOCKET)" >"$(DAEMON_LOG)" 2>&1 & \
+	    daemon_pid=$$!; daemon_pgid=1; \
+	  else \
+	    "$(BIN_DIR)/podstackd" --socket "$(CONTROL_SOCKET)" --agent-socket "$(AGENT_SOCKET)" >"$(DAEMON_LOG)" 2>&1 & \
+	    daemon_pid=$$!; \
+	  fi; \
 	  ready=0; i=0; \
 	  while [ "$$i" -lt 50 ]; do \
 	    if "$(BIN_DIR)/podstack" --socket "$(CONTROL_SOCKET)" system status --json >/dev/null 2>&1; then \
