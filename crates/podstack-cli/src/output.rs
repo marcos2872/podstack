@@ -492,6 +492,243 @@ fn minimal_truncated_envelope(max_bytes: usize, original_bytes: usize) -> Option
     })
 }
 
+/// Trunca o envelope de resultado JSONL preservando os campos estruturais
+/// obrigatórios (`api`, `type`, `seq`, `ts`, `ok`). Retorna `None` quando o cap
+/// não cabe nem a linha estrutural mínima (o chamador devolve erro claro).
+fn truncate_jsonl_result(
+    envelope: Value,
+    max_output: usize,
+    warnings: &mut Vec<String>,
+) -> Option<Value> {
+    let max_bytes = max_output.saturating_sub(1);
+    let serialized = serde_json::to_string(&envelope).ok()?;
+    if serialized.len() <= max_bytes {
+        return Some(envelope);
+    }
+    let original_data = envelope.get("data").cloned().unwrap_or(Value::Null);
+    let data_text = serde_json::to_string(&original_data).unwrap_or_default();
+    let original_bytes = serialized.len();
+    warnings.push(format!(
+        "saída truncada de {original_bytes} para {max_output} bytes"
+    ));
+    let mut budget = max_bytes.saturating_sub(128);
+    loop {
+        let preview = truncate_bytes_on_char_boundary(&data_text, budget).to_string();
+        let mut candidate = envelope.clone();
+        if let Some(obj) = candidate.as_object_mut() {
+            obj.insert(
+                "data".into(),
+                json!({
+                    "truncated": true,
+                    "originalBytes": original_bytes,
+                    "preview": preview,
+                }),
+            );
+            obj.insert(
+                "meta".into(),
+                meta_value_with_warnings(envelope.get("meta"), warnings, true),
+            );
+            obj.insert("truncated".into(), json!(true));
+        }
+        let len = serde_json::to_string(&candidate)
+            .map(|s| s.len())
+            .unwrap_or(usize::MAX);
+        if len <= max_bytes {
+            return Some(candidate);
+        }
+        if budget == 0 {
+            break;
+        }
+        let overflow = len.saturating_sub(max_bytes);
+        budget = budget.saturating_sub(overflow.max(4));
+    }
+    let api = envelope.get("api").cloned().unwrap_or(json!(1));
+    let kind = envelope.get("type").cloned().unwrap_or(json!("result"));
+    let seq = envelope.get("seq").cloned().unwrap_or(json!(1));
+    let ts = envelope.get("ts").cloned().unwrap_or(Value::Null);
+    let ok = envelope.get("ok").cloned().unwrap_or(json!(true));
+    let candidates = [
+        json!({
+            "api": api.clone(),
+            "type": kind.clone(),
+            "seq": seq.clone(),
+            "ts": ts.clone(),
+            "ok": ok.clone(),
+            "truncated": true,
+            "data": {"truncated": true, "originalBytes": original_bytes},
+        }),
+        json!({
+            "api": api,
+            "type": kind,
+            "seq": seq,
+            "ts": ts,
+            "ok": ok,
+            "truncated": true,
+        }),
+    ];
+    candidates.into_iter().find(|candidate| {
+        serde_json::to_string(candidate)
+            .map(|text| text.len() <= max_bytes)
+            .unwrap_or(false)
+    })
+}
+
+/// Trunca o envelope de erro preservando `api`, `ok`, `error.code`,
+/// `error.message` (quando couber) e `truncated`. Retorna `None` se nem o
+/// menor JSON válido couber no cap.
+fn truncate_error_envelope(envelope: Value, max_output: usize) -> Option<Value> {
+    let max_bytes = max_output.saturating_sub(1);
+    let serialized = serde_json::to_string(&envelope).ok()?;
+    if serialized.len() <= max_bytes {
+        return Some(envelope);
+    }
+    let api = envelope.get("api").cloned().unwrap_or(json!(1));
+    let ok = envelope.get("ok").cloned().unwrap_or(json!(false));
+    let error = envelope.get("error");
+    let code = error
+        .and_then(|e| e.get("code"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let message = error
+        .and_then(|e| e.get("message"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+
+    // Primeiro tenta manter o restante do envelope (sem `details`, que é o
+    // campo potencialmente grande) e encurtar apenas `message`.
+    let mut lean = envelope.clone();
+    if let Some(obj) = lean.as_object_mut() {
+        obj.insert("truncated".into(), json!(true));
+        if let Some(err) = obj.get_mut("error").and_then(Value::as_object_mut) {
+            err.remove("details");
+            err.insert("truncated".into(), json!(true));
+            err.insert("message".into(), json!(""));
+        }
+    }
+    if let Some(obj) = lean.as_object_mut() {
+        if let Some(err) = obj.get_mut("error").and_then(Value::as_object_mut) {
+            err.insert("message".into(), json!(message));
+        }
+    }
+    let mut budget = message.len();
+    loop {
+        if let Some(obj) = lean.as_object_mut() {
+            if let Some(err) = obj.get_mut("error").and_then(Value::as_object_mut) {
+                err.insert(
+                    "message".into(),
+                    json!(truncate_bytes_on_char_boundary(&message, budget)),
+                );
+            }
+        }
+        let len = serde_json::to_string(&lean)
+            .map(|s| s.len())
+            .unwrap_or(usize::MAX);
+        if len <= max_bytes {
+            return Some(lean);
+        }
+        if budget == 0 {
+            break;
+        }
+        let overflow = len.saturating_sub(max_bytes);
+        budget = budget.saturating_sub(overflow.max(4));
+    }
+
+    let mut budget = message.len();
+    loop {
+        let preview = truncate_bytes_on_char_boundary(&message, budget);
+        let candidate = json!({
+            "api": api.clone(),
+            "ok": ok.clone(),
+            "error": {"code": code.clone(), "message": preview, "truncated": true},
+            "truncated": true,
+        });
+        if serde_json::to_string(&candidate)
+            .map(|s| s.len() <= max_bytes)
+            .unwrap_or(false)
+        {
+            return Some(candidate);
+        }
+        if budget == 0 {
+            break;
+        }
+        let len = serde_json::to_string(&candidate)
+            .map(|s| s.len())
+            .unwrap_or(usize::MAX);
+        budget = budget.saturating_sub(len.saturating_sub(max_bytes).max(4));
+    }
+    let candidates = [
+        json!({"api": api.clone(), "ok": ok.clone(), "error": {"code": code.clone(), "truncated": true}, "truncated": true}),
+        json!({"api": api.clone(), "ok": ok.clone(), "error": {"code": code.clone()}, "truncated": true}),
+        json!({"api": api.clone(), "ok": ok.clone(), "truncated": true}),
+        json!({"ok": ok, "truncated": true}),
+        json!({"truncated": true}),
+    ];
+    candidates.into_iter().find(|candidate| {
+        serde_json::to_string(candidate)
+            .map(|text| text.len() <= max_bytes)
+            .unwrap_or(false)
+    })
+}
+
+/// Trunca uma linha JSONL de erro preservando `api/type/seq/ts/ok` e o
+/// essencial de `error` (`code`/`message`). Retorna `None` se não couber.
+fn truncate_jsonl_error_line(line: Value, max_output: usize) -> Option<Value> {
+    let max_bytes = max_output.saturating_sub(1);
+    let serialized = serde_json::to_string(&line).ok()?;
+    if serialized.len() <= max_bytes {
+        return Some(line);
+    }
+    let api = line.get("api").cloned().unwrap_or(json!(1));
+    let kind = line.get("type").cloned().unwrap_or(json!("error"));
+    let seq = line.get("seq").cloned().unwrap_or(json!(1));
+    let ts = line.get("ts").cloned().unwrap_or(Value::Null);
+    let ok = line.get("ok").cloned().unwrap_or(json!(false));
+    let code = line
+        .get("error")
+        .and_then(|e| e.get("code"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let message = line
+        .get("error")
+        .and_then(|e| e.get("message"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let mut budget = message.len();
+    loop {
+        let preview = truncate_bytes_on_char_boundary(&message, budget);
+        let candidate = json!({
+            "api": api.clone(),
+            "type": kind.clone(),
+            "seq": seq.clone(),
+            "ts": ts.clone(),
+            "ok": ok.clone(),
+            "error": {"code": code.clone(), "message": preview, "truncated": true},
+            "truncated": true,
+        });
+        let len = serde_json::to_string(&candidate)
+            .map(|s| s.len())
+            .unwrap_or(usize::MAX);
+        if len <= max_bytes {
+            return Some(candidate);
+        }
+        if budget == 0 {
+            break;
+        }
+        budget = budget.saturating_sub(len.saturating_sub(max_bytes).max(4));
+    }
+    let candidates = [
+        json!({"api": api.clone(), "type": kind.clone(), "seq": seq.clone(), "ts": ts.clone(), "ok": ok.clone(), "error": {"code": code.clone(), "truncated": true}, "truncated": true}),
+        json!({"api": api.clone(), "type": kind.clone(), "seq": seq.clone(), "ts": ts.clone(), "ok": ok.clone(), "error": {"code": code.clone()}, "truncated": true}),
+    ];
+    candidates.into_iter().find(|candidate| {
+        serde_json::to_string(candidate)
+            .map(|text| text.len() <= max_bytes)
+            .unwrap_or(false)
+    })
+}
+
 fn truncate_envelope(envelope: Value, max_output: usize, warnings: &mut Vec<String>) -> Value {
     // O cap cobre o stdout total, incluindo o `\n` final da linha.
     let max_bytes = max_output.saturating_sub(1);
@@ -663,8 +900,21 @@ pub fn emit_success(
                         serde_json::to_string(&result_obj).unwrap_or_else(|_| "{}".into());
                 }
                 if total_len(&event_lines, &result_line) > max {
-                    result_obj = truncate_envelope(result_obj, max, &mut warnings);
-                    result_line = serde_json::to_string(&result_obj).unwrap_or_default();
+                    match truncate_jsonl_result(result_obj.clone(), max, &mut warnings) {
+                        Some(truncated_obj) => {
+                            result_obj = truncated_obj;
+                            result_line = serde_json::to_string(&result_obj).unwrap_or_default();
+                        }
+                        None => {
+                            let message = crate::globals::t(
+                                globals.lang,
+                                "erro: --max-output insuficiente para uma linha JSONL válida",
+                                "error: --max-output is too small for a valid JSONL line",
+                            );
+                            io.write_stderr(&format!("{message}\n"));
+                            return 2;
+                        }
+                    }
                 }
             }
             let mut output = String::new();
@@ -736,8 +986,21 @@ pub fn emit_error(
     let envelope = render_error_envelope(failure, trace_id);
     match globals.format {
         OutputFormat::Json => {
-            if let Ok(text) = serde_json::to_string(&envelope) {
-                io.write_stdout(&format!("{text}\n"));
+            let envelope = match globals.max_output {
+                Some(max) => truncate_error_envelope(envelope, max),
+                None => Some(envelope),
+            };
+            if let Some(envelope) = envelope {
+                if let Ok(text) = serde_json::to_string(&envelope) {
+                    let line = format!("{text}\n");
+                    if globals
+                        .max_output
+                        .map(|max| line.len() <= max)
+                        .unwrap_or(true)
+                    {
+                        io.write_stdout(&line);
+                    }
+                }
             }
         }
         OutputFormat::Jsonl => {
@@ -749,8 +1012,21 @@ pub fn emit_error(
                 "ok": false,
                 "error": envelope.get("error").cloned().unwrap_or(Value::Null),
             });
-            if let Ok(text) = serde_json::to_string(&line) {
-                io.write_stdout(&format!("{text}\n"));
+            let line = match globals.max_output {
+                Some(max) => truncate_jsonl_error_line(line, max),
+                None => Some(line),
+            };
+            if let Some(line) = line {
+                if let Ok(text) = serde_json::to_string(&line) {
+                    let out = format!("{text}\n");
+                    if globals
+                        .max_output
+                        .map(|max| out.len() <= max)
+                        .unwrap_or(true)
+                    {
+                        io.write_stdout(&out);
+                    }
+                }
             }
         }
         OutputFormat::Table | OutputFormat::Text | OutputFormat::Quiet => {

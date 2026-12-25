@@ -54,7 +54,7 @@ Aliases legados top-level: `version`, `status`, `doctor`, `report`, `ps`,
 | `--for DUR` | Limite de streams `--follow` (default 10 s) |
 | `--idempotency-key KEY` | Injetado como `idempotencyKey` em mutações; habilita retry seguro |
 | `--retries N` | Retry com backoff curto para erros `retryable`; mutações sem chave não são reenviadas |
-| `--max-output BYTES` | Garante stdout total (incluindo `\n`) ≤ BYTES quando possível; trunca com aviso e `meta.truncated=true`; caps menores que o envelope canônico emitem JSON mínimo (ou vazio se não couber JSON válido) |
+| `--max-output BYTES` | Garante stdout total (incluindo `\n`) ≤ BYTES quando possível (sucesso e erro); trunca com aviso e `meta.truncated=true`; em JSONL preserva os campos estruturais `api/type/seq/ts/ok` ou devolve erro claro (exit 2) quando o cap não cabe uma linha válida; caps extremos em JSON emitem envelope mínimo (`ok`/`truncated`) ou vazio se não couber JSON válido |
 | `--fields a,b` | Projeta campos de objetos/`items` |
 | `--cursor`, `--limit`, `--filter` | Paginação/filtro (containers/images/volumes/networks/machines); `cursor` numérico vira `offset`; `--sort` não é aceito |
 | `--verbose`, `--trace` | Diagnóstico mínimo em stderr (nunca loga tokens/params) |
@@ -85,7 +85,11 @@ Cada linha é um objeto NDJSON com `api:1`, `type`
 (`event|progress|result|error`), `seq`, `ts` RFC3339 UTC, além de `stream`/
 `source`/`data` em eventos e `ok/data/meta` ou `error` no resultado/erro.
 Logs, console, stats, eventos, pull/push e build logs emitem `event` por
-amostra/linha e um `result` final.
+amostra/linha e um `result` final. Em caps pequenos, `event` podem ser
+descartados, mas a linha `result`/`error` mantém `api`, `type`, `seq`, `ts` e
+`ok` (o payload vai para `data.preview`/`truncated`, e o restante só é reduzido
+até o mínimo estrutural); se nem essa linha mínima couber, o CLI sai 2 com erro
+em stderr e stdout vazio (≤ cap).
 
 ### 3.3 Humano, quiet, projeção, redaction e limite
 
@@ -95,7 +99,9 @@ de `data`; `--max-output` trunca em bytes UTF-8 válidos com aviso e
 `meta.truncated`, e o stdout total (incluindo o `\n` final) respeita o cap:
 quando o envelope canônico não cabe, emite um envelope JSON mínimo que caiba
 (`{"ok":true,"truncated":true}` ou menor; caps extremos sem JSON válido não
-emitem stdout). Toda saída de
+emitem stdout). O mesmo cap se aplica ao envelope de erro em `--json`/`--jsonl`
+(preservando `api`, `ok:false`, `error.code`, `error.message` quando couberem e
+`truncated:true`; `details` é o primeiro campo descartado). Toda saída de
 sucesso e detalhes de erro passam por `redact_json`/`redact_str` (segredos,
 tokens, `Authorization`, PEM, userinfo de URL); `config`/`schema`/`catalog`
 preservam o campo estrutural `key`. Respostas de exec one-shot em JSON

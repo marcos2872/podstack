@@ -2833,8 +2833,20 @@ async fn raw_is_rejected_and_max_output_fits_small_caps_and_utf8() {
         assert!(io.stdout.is_char_boundary(io.stdout.len()));
     }
 
-    // JSONL com cap pequeno também respeita o limite total.
-    for (raw_cap, cap) in [("50", 50usize), ("100", 100), ("1KiB", 1024)] {
+    // JSONL com cap pequeno também respeita o limite total. Quando o cap não
+    // cabe nem a linha estrutural mínima (api/type/seq/ts/ok), falha claro.
+    let (code, io) = run_sock(
+        &server,
+        &["--jsonl", "--max-output", "50", "container", "ls"],
+        &[],
+    )
+    .await;
+    assert_eq!(code, 2, "jsonl cap=50 stderr={}", io.stderr);
+    assert!(io.stdout.len() <= 50, "stdout={}", io.stdout);
+    assert!(io.stdout.is_empty(), "stdout={}", io.stdout);
+    assert!(io.stderr.contains("--max-output"), "stderr={}", io.stderr);
+
+    for (raw_cap, cap) in [("100", 100usize), ("1KiB", 1024)] {
         let (code, io) = run_sock(
             &server,
             &["--jsonl", "--max-output", raw_cap, "container", "ls"],
@@ -2848,10 +2860,84 @@ async fn raw_is_rejected_and_max_output_fits_small_caps_and_utf8() {
             io.stdout.len(),
             io.stdout
         );
-        for line in io.stdout.lines().filter(|line| !line.trim().is_empty()) {
-            let _: Value = serde_json::from_str(line).expect("linha JSONL válida");
+        let lines: Vec<Value> = io
+            .stdout
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| serde_json::from_str(line).expect("linha JSONL válida"))
+            .collect();
+        assert!(!lines.is_empty(), "jsonl cap={cap} sem linhas");
+        let result = lines
+            .iter()
+            .find(|line| line["type"] == json!("result"))
+            .expect("linha type=result no cap pequeno");
+        assert_eq!(result["api"], json!(1), "cap={cap} result={result}");
+        assert_eq!(result["seq"], json!(1), "cap={cap} result={result}");
+        assert!(result["ts"].as_str().is_some(), "cap={cap} result={result}");
+        assert_eq!(result["ok"], json!(true), "cap={cap} result={result}");
+        assert_eq!(
+            result["truncated"],
+            json!(true),
+            "cap={cap} result={result}"
+        );
+    }
+
+    // --max-output também limita o envelope de erro no stdout.
+    for (raw_cap, cap) in [("50", 50usize), ("200", 200usize)] {
+        let (code, io) = run_sock(
+            &server,
+            &[
+                "--json",
+                "--max-output",
+                raw_cap,
+                "container",
+                "ls",
+                "--raw",
+            ],
+            &[],
+        )
+        .await;
+        assert_eq!(
+            code, 2,
+            "cap={raw_cap} stdout={} stderr={}",
+            io.stdout, io.stderr
+        );
+        assert!(
+            io.stdout.len() <= cap,
+            "erro cap={cap} len={} stdout={}",
+            io.stdout.len(),
+            io.stdout
+        );
+        let env: Value = serde_json::from_str(io.stdout.trim()).expect("erro JSON válido");
+        assert_eq!(env["ok"], json!(false), "cap={raw_cap} env={env}");
+        assert_eq!(env["truncated"], json!(true), "cap={raw_cap} env={env}");
+        if cap >= 200 {
+            assert_eq!(env["api"], json!(1), "cap={raw_cap} env={env}");
+            assert_eq!(
+                env["error"]["code"],
+                json!("PODSTACK_INVALID_PARAMS"),
+                "cap={raw_cap} env={env}"
+            );
+            assert!(env["error"]["message"].as_str().is_some());
         }
     }
+    // JSONL de erro com cap suficiente preserva campos estruturais e essenciais.
+    let (code, io) = run_sock(
+        &server,
+        &["--jsonl", "--max-output", "220", "container", "ls", "--raw"],
+        &[],
+    )
+    .await;
+    assert_eq!(code, 2, "stdout={} stderr={}", io.stdout, io.stderr);
+    assert!(io.stdout.len() <= 220, "stdout={}", io.stdout);
+    let err_line: Value = serde_json::from_str(io.stdout.trim()).expect("jsonl erro válido");
+    assert_eq!(err_line["api"], json!(1));
+    assert_eq!(err_line["type"], json!("error"));
+    assert_eq!(err_line["seq"], json!(1));
+    assert!(err_line["ts"].as_str().is_some());
+    assert_eq!(err_line["ok"], json!(false));
+    assert_eq!(err_line["error"]["code"], json!("PODSTACK_INVALID_PARAMS"));
+    assert_eq!(err_line["truncated"], json!(true));
 }
 
 #[tokio::test]

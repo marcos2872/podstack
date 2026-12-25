@@ -310,8 +310,33 @@ pub fn prescan_format(argv: &[String]) -> Option<OutputFormat> {
     None
 }
 
+pub fn prescan_max_output(argv: &[String]) -> Option<usize> {
+    let mut i = 0usize;
+    while i < argv.len() {
+        let arg = &argv[i];
+        if arg == "--" {
+            break;
+        }
+        if let Some(value) = arg.strip_prefix("--max-output=") {
+            if let Some(bytes) = parse_size_bytes(value) {
+                return Some(bytes as usize);
+            }
+        }
+        if arg == "--max-output" {
+            if let Some(value) = argv.get(i + 1) {
+                if let Some(bytes) = parse_size_bytes(value) {
+                    return Some(bytes as usize);
+                }
+            }
+            i += 1;
+        }
+        i += 1;
+    }
+    None
+}
+
 /// Globals de fallback para erros ocorridos durante o parsing das próprias
-/// flags globais (respeita idioma/formato já presentes no argv).
+/// flags globais (respeita idioma/formato/cap já presentes no argv).
 pub fn fallback_globals(argv: &[String]) -> Globals {
     let mut globals = Globals::default_with_env();
     globals.lang = prescan_lang(argv);
@@ -319,6 +344,7 @@ pub fn fallback_globals(argv: &[String]) -> Globals {
         globals.format = format;
         globals.explicit_format = true;
     }
+    globals.max_output = prescan_max_output(argv);
     if env_truthy("PODSTACK_NO_INPUT") {
         globals.no_input = true;
     }
