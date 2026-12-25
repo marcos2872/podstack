@@ -603,7 +603,7 @@ Erros da área: `PODSTACK_INVALID_PARAMS` (parâmetros/ID ausente), `PODSTACK_NO
 | Método | Params | Result |
 |---|---|---|
 | `compose.projects.list` | `{}` | `{items: ComposeProject[], total}` |
-| `compose.up` | `{projectPath, detach?}` | `{projectPath, action, ok:true}` |
+| `compose.up` | `{projectPath, file?, detach?, service?\|services?}` | `{projectPath, service, services, action, ok:true}` |
 | `compose.down` | `{projectPath, volumes?}` | `{projectPath, action, ok:true}` |
 | `compose.restart` / `stop` / `start` | `{projectPath, service?}` | `{projectPath, service, action, ok:true}` |
 | `compose.logs.subscribe` | `{project, service?}` | `{subscriptionId, project}` + `compose.logs.delta {service, containerId, line}` |

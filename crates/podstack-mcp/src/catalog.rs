@@ -345,7 +345,6 @@ pub fn input_schema(cap_id: &str) -> Value {
                     "localPath",
                     s("Caminho local (dentro de agent.allowedLocalPaths)."),
                 ),
-                ("maxBytes", int_min("Tamanho máximo em bytes.", 1)),
             ]),
             &["id", "action", "path"],
         ),
@@ -541,7 +540,6 @@ pub fn input_schema(cap_id: &str) -> Value {
                     "localPath",
                     s("Caminho local (dentro de agent.allowedLocalPaths)."),
                 ),
-                ("maxBytes", int_min("Tamanho máximo em bytes.", 1)),
             ]),
             &["id", "action", "path"],
         ),
@@ -1224,9 +1222,6 @@ fn files_argv(resource: &str, args: &Value) -> Result<Vec<String>, ArgvError> {
         }
         other => return Err(ArgvError(format!("action inválida: {other}"))),
     }
-    if let Some(max) = arg_u64(args, "maxBytes") {
-        push_flag_value(&mut argv, "--max-bytes", max);
-    }
     Ok(finish(argv))
 }
 
@@ -1236,6 +1231,22 @@ pub fn build_argv(tool_or_id: &str, args: &Value) -> Result<Vec<String>, ArgvErr
     let cap = by_tool(tool_or_id)
         .or_else(|| by_id(tool_or_id))
         .ok_or_else(|| ArgvError(format!("tool desconhecida '{tool_or_id}'")))?;
+    let mut argv = build_argv_raw(cap.id, args)?;
+    if cap.risk >= RiskClass::Destructive {
+        // O agente não tem TTY; a aprovação destrutiva é do daemon (política +
+        // modal + auditoria). Pular a confirmação local do CLI evita
+        // PODSTACK_CONFIRMATION_REQUIRED sem afetar o uso humano da CLI.
+        if let Some(pos) = argv.iter().position(|arg| arg == "--json") {
+            argv.insert(pos, "--yes".to_string());
+        } else {
+            argv.push("--yes".to_string());
+        }
+    }
+    Ok(argv)
+}
+
+fn build_argv_raw(cap_id: &str, args: &Value) -> Result<Vec<String>, ArgvError> {
+    let cap = by_id(cap_id).ok_or_else(|| ArgvError(format!("tool desconhecida '{cap_id}'")))?;
     let args = if args.is_null() {
         &Value::Object(Map::new())
     } else {
@@ -1837,7 +1848,7 @@ pub fn build_argv(tool_or_id: &str, args: &Value) -> Result<Vec<String>, ArgvErr
                 push_flag_value(&mut argv, "--timeout", timeout);
             }
             if let Some(stdin) = arg_str(args, "stdin") {
-                push_flag_value(&mut argv, "--stdin", stdin);
+                push_flag_value(&mut argv, "--stdin-text", stdin);
             }
             let command = args
                 .get("command")
@@ -1855,16 +1866,21 @@ pub fn build_argv(tool_or_id: &str, args: &Value) -> Result<Vec<String>, ArgvErr
         }
         "machines.files" => files_argv("machine", args),
         "machines.logs" => {
-            argv.extend(["machine", "console"].map(String::from));
-            argv.push(req_str(args, "id")?.into());
-            if let Some(tail) = arg_u64(args, "tail") {
-                push_flag_value(&mut argv, "--tail", tail);
-            }
             if let Some(seconds) = arg_u64(args, "followSeconds") {
+                argv.extend(["machine", "console"].map(String::from));
+                argv.push(req_str(args, "id")?.into());
+                if let Some(tail) = arg_u64(args, "tail") {
+                    let bytes = tail.saturating_mul(1024).clamp(1024, 512 * 1024);
+                    push_flag_value(&mut argv, "--tail-bytes", bytes);
+                }
                 push_flag(&mut argv, "--follow");
                 push_flag_value(&mut argv, "--for", seconds);
             } else {
-                push_flag(&mut argv, "--no-follow");
+                argv.extend(["machine", "logs"].map(String::from));
+                argv.push(req_str(args, "id")?.into());
+                if let Some(tail) = arg_u64(args, "tail") {
+                    push_flag_value(&mut argv, "--tail", tail);
+                }
             }
             Ok(finish(argv))
         }
@@ -1904,17 +1920,23 @@ pub fn build_argv(tool_or_id: &str, args: &Value) -> Result<Vec<String>, ArgvErr
                     .get("protocol")
                     .and_then(Value::as_str)
                     .unwrap_or("tcp");
-                let spec = if proto == "udp" {
+                let mut spec = if proto == "udp" {
                     format!("{host}:{guest}/udp")
                 } else {
                     format!("{host}:{guest}")
                 };
-                push_flag_value(&mut argv, "--port", spec);
-                if let Some(label) = port.get("label").and_then(Value::as_str) {
-                    push_flag_value(&mut argv, "--label", label);
-                }
                 if port.get("lan").and_then(Value::as_bool).unwrap_or(false) {
-                    push_flag(&mut argv, "--lan");
+                    spec.push_str("@lan");
+                }
+                push_flag_value(&mut argv, "--port", spec);
+            }
+            let has_labels = ports
+                .iter()
+                .any(|port| port.get("label").and_then(Value::as_str).is_some());
+            if has_labels {
+                for port in ports {
+                    let label = port.get("label").and_then(Value::as_str).unwrap_or("");
+                    push_flag_value(&mut argv, "--label", label);
                 }
             }
             Ok(finish(argv))
@@ -1983,10 +2005,13 @@ pub fn build_argv(tool_or_id: &str, args: &Value) -> Result<Vec<String>, ArgvErr
         }
         "compose.up" => {
             argv.extend(["compose", "up"].map(String::from));
-            let path = arg_str(args, "projectDir")
-                .or_else(|| arg_str(args, "file"))
-                .ok_or_else(|| ArgvError("projectDir ou file obrigatório".into()))?;
-            argv.push(path.into());
+            if let Some(project_dir) = arg_str(args, "projectDir") {
+                argv.push(project_dir.into());
+            } else if let Some(file) = arg_str(args, "file") {
+                push_flag_value(&mut argv, "--file", file);
+            } else {
+                return Err(ArgvError("projectDir ou file obrigatório".into()));
+            }
             if let Some(services) = args.get("services").and_then(Value::as_array) {
                 for service in services.iter().filter_map(Value::as_str) {
                     push_flag_value(&mut argv, "--service", service);
@@ -1994,6 +2019,8 @@ pub fn build_argv(tool_or_id: &str, args: &Value) -> Result<Vec<String>, ArgvErr
             }
             if args.get("detach").and_then(Value::as_bool).unwrap_or(true) {
                 push_flag(&mut argv, "--detach");
+            } else {
+                push_flag(&mut argv, "--no-detach");
             }
             Ok(finish(argv))
         }

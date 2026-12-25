@@ -207,6 +207,14 @@ impl<'a> App<'a> {
         if self.globals.dry_run || self.globals.yes {
             return Ok(());
         }
+        // Em modo agente (MCP), a confirmação destrutiva é feita pela política
+        // e pelo modal de aprovação do daemon em agent.sock — nunca só aqui.
+        if std::env::var("PODSTACK_CAPABILITY")
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false)
+        {
+            return Ok(());
+        }
         if self.globals.no_input || env_ci() {
             return Err(CliFailure::confirmation(self.lang));
         }

@@ -138,8 +138,9 @@ quota 150000/period 100000), `resource_limits.memory.limit` (MB → bytes),
   `{name, workingDir, configFiles[], services:[{name, containerIds[], status}], status}`;
   `configFiles` tem fallback `compose.yaml|compose.yml|docker-compose.yaml|docker-compose.yml` no
   `workingDir`.
-- `compose.up {projectPath, detach?=true, service?}`, `compose.down {projectPath, volumes?}`,
-  `compose.restart|stop|start {projectPath, service?}` → `{projectPath, service, action, ok:true}`.
+- `compose.up {projectPath, file?, detach?=true, service?|services?}`, `compose.down {projectPath, volumes?}`,
+  `compose.restart|stop|start {projectPath, service?}` → `{projectPath, service, services, action, ok:true}`.
+  `file` (absoluto ou relativo ao `projectPath`) precisa existir e é passado ao provider via `-f`.
   Timeout 600 s (`timeoutSeconds` opcional), lock por diretório (`CONFLICT` se já houver operação),
   `DOCKER_HOST=unix://<socket>`, `COMPOSE_ANSI=never`, sem shell.
 - Provider resolvido e cacheado na ordem: `PODSTACK_COMPOSE_PROVIDER` (override) →

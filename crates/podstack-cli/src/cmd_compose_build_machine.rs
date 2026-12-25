@@ -106,7 +106,55 @@ fn read_user_data_file(raw: &str, lang: crate::globals::Lang) -> Result<String, 
     })
 }
 
+fn compose_project_dir(raw: &str) -> String {
+    let path = std::path::Path::new(raw);
+    if path.is_file() {
+        return path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .map(|parent| parent.to_string_lossy().into_owned())
+            .unwrap_or_else(|| ".".to_string());
+    }
+    raw.to_string()
+}
+
 impl App<'_> {
+    async fn resolve_compose_project_path(&mut self, raw: &str) -> Result<String, CliFailure> {
+        let path = std::path::Path::new(raw);
+        if path.is_dir() {
+            return Ok(raw.to_string());
+        }
+        if path.is_file() {
+            return Ok(compose_project_dir(raw));
+        }
+        // Caminhos explícitos continuam passando como antes (o engine valida);
+        // apenas nomes simples de projeto são resolvidos via compose.list.
+        if raw.contains('/') || raw.starts_with('.') || raw.starts_with('~') {
+            return Ok(raw.to_string());
+        }
+        let data = self.call("compose.projects.list", json!({}), false).await?;
+        if let Some(items) = data.get("items").and_then(Value::as_array) {
+            for item in items {
+                let name = item.get("name").and_then(Value::as_str).unwrap_or("");
+                let working_dir = item.get("workingDir").and_then(Value::as_str).unwrap_or("");
+                if (name == raw || working_dir == raw) && !working_dir.trim().is_empty() {
+                    return Ok(working_dir.to_string());
+                }
+            }
+        }
+        Err(self.usage(format!(
+            "{}: '{raw}' ({} )",
+            self.tr(
+                "projeto Compose não encontrado",
+                "Compose project not found"
+            ),
+            self.tr(
+                "informe um diretório ou nome listado",
+                "use a directory or listed name"
+            )
+        )))
+    }
+
     pub async fn cmd_compose(&mut self, tail: &[String]) -> Result<CommandOutput, CliFailure> {
         let Some(verb_raw) = tail.first() else {
             return Err(self.usage("compose <verbo> (use --help)"));
@@ -128,22 +176,31 @@ impl App<'_> {
             "up" => {
                 let parsed = self.parse(
                     rest,
-                    &["file"],
+                    &["file", "service"],
                     &["detach", "no-detach"],
-                    &[("-d", "detach"), ("-f", "file")],
+                    &[("-d", "detach"), ("-f", "file"), ("-s", "service")],
                 )?;
-                let project = parsed
+                let file = parsed.value("file").map(ToString::to_string);
+                let raw_project = parsed
                     .positional(0)
                     .map(ToString::to_string)
-                    .or_else(|| parsed.value("file").map(ToString::to_string))
+                    .or_else(|| file.clone())
                     .ok_or_else(|| self.usage("compose up <projectPath>"))?;
+                let project = compose_project_dir(&raw_project);
                 let detach = !parsed.has("no-detach");
-                let data = self
-                    .mutate(
-                        "compose.up",
-                        json!({"projectPath": project, "detach": detach}),
-                    )
-                    .await?;
+                let mut params = Map::new();
+                params.insert("projectPath".into(), json!(project));
+                params.insert("detach".into(), json!(detach));
+                if let Some(file) = file {
+                    params.insert("file".into(), json!(file));
+                }
+                let services = parsed.values("service");
+                if services.len() == 1 {
+                    params.insert("service".into(), json!(services[0]));
+                } else if !services.is_empty() {
+                    params.insert("services".into(), json!(services));
+                }
+                let data = self.mutate("compose.up", Value::Object(params)).await?;
                 Ok(CommandOutput::new(data))
             }
             "down" => {
@@ -154,6 +211,7 @@ impl App<'_> {
                     "projectPath",
                     "compose down <projectPath>",
                 )?;
+                let project = self.resolve_compose_project_path(&project).await?;
                 self.confirm_destructive(
                     "Derrubar projeto Compose?",
                     "Bring down Compose project?",
@@ -174,6 +232,7 @@ impl App<'_> {
                     "projectPath",
                     &format!("compose {verb} <projectPath> [--service S]"),
                 )?;
+                let project = self.resolve_compose_project_path(&project).await?;
                 let mut params = Map::new();
                 params.insert("projectPath".into(), json!(project));
                 if let Some(service) = parsed.value("service") {
@@ -779,7 +838,7 @@ impl App<'_> {
     }
 
     async fn cmd_machine_exec(&mut self, rest: &[String]) -> Result<CommandOutput, CliFailure> {
-        let parsed = self.parse(rest, &["user", "workdir"], &["stdin"], &[])?;
+        let parsed = self.parse(rest, &["user", "workdir", "stdin-text"], &["stdin"], &[])?;
         let id = self.require_positional(&parsed, 0, "id", "machine exec <id> -- <cmd...>")?;
         let command: Vec<String> = if !parsed.rest.is_empty() {
             parsed.rest.clone()
@@ -803,7 +862,9 @@ impl App<'_> {
                 json!(duration_ceil_seconds(timeout)),
             );
         }
-        if parsed.has("stdin") {
+        if let Some(text) = parsed.value("stdin-text") {
+            params.insert("stdin".into(), json!(text));
+        } else if parsed.has("stdin") {
             let stdin = self.read_stdin_all();
             params.insert("stdin".into(), json!(stdin));
         }
@@ -1086,12 +1147,26 @@ impl App<'_> {
                 Ok(CommandOutput::new(data))
             }
             "set" => {
-                let parsed = self.parse(tail, &["port"], &[], &[])?;
+                let parsed = self.parse(tail, &["port", "label"], &[], &[])?;
                 let id =
                     self.require_positional(&parsed, 0, "id", "machine port set <id> --port H:G")?;
+                let labels = parsed.values("label");
+                let specs = parsed.values("port");
+                if labels.len() > specs.len() {
+                    return Err(self.usage(self.tr(
+                        "cada --label corresponde a um --port na mesma ordem",
+                        "each --label corresponds to one --port in order",
+                    )));
+                }
                 let mut ports = Vec::new();
-                for spec in parsed.values("port") {
-                    ports.push(parse_machine_port_spec(&spec, self.lang)?);
+                for (index, spec) in specs.iter().enumerate() {
+                    let mut port = parse_machine_port_spec(spec, self.lang)?;
+                    if let Some(label) = labels.get(index) {
+                        if !label.is_empty() {
+                            port["label"] = json!(label);
+                        }
+                    }
+                    ports.push(port);
                 }
                 let data = self
                     .mutate("machines.ports.set", json!({"id": id, "ports": ports}))

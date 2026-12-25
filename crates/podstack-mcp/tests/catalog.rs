@@ -2,10 +2,13 @@
 //! Testes de contrato do catálogo MCP: 69 tools, schemas, anotações, ordem
 //! determinística, validação de argumentos e mapeamento tool → argv.
 
+use podstack_cli::{run_async, BufferIo};
 use podstack_core::capabilities::CAPABILITIES;
 use podstack_core::policy::RiskClass;
 use podstack_mcp::catalog;
-use serde_json::json;
+use podstack_protocol::{read_line_frame, write_frame};
+use serde_json::{json, Value};
+use tokio::net::UnixListener;
 
 fn sample_args(id: &str) -> (serde_json::Value, Vec<&'static str>) {
     match id {
@@ -200,7 +203,7 @@ fn sample_args(id: &str) -> (serde_json::Value, Vec<&'static str>) {
             ],
         ),
         "containers.files" => (
-            json!({"id":"web","action":"download","path":"/etc/hosts","localPath":"/tmp/hosts","maxBytes":1000}),
+            json!({"id":"web","action":"download","path":"/etc/hosts","localPath":"/tmp/hosts"}),
             vec![
                 "podstack",
                 "container",
@@ -210,8 +213,6 @@ fn sample_args(id: &str) -> (serde_json::Value, Vec<&'static str>) {
                 "/etc/hosts",
                 "-o",
                 "/tmp/hosts",
-                "--max-bytes",
-                "1000",
                 "--json",
             ],
         ),
@@ -400,7 +401,7 @@ fn sample_args(id: &str) -> (serde_json::Value, Vec<&'static str>) {
                 "/tmp",
                 "--timeout",
                 "30",
-                "--stdin",
+                "--stdin-text",
                 "hi",
                 "--json",
                 "--",
@@ -417,14 +418,7 @@ fn sample_args(id: &str) -> (serde_json::Value, Vec<&'static str>) {
         "machines.logs" => (
             json!({"id":"dev","tail":100}),
             vec![
-                "podstack",
-                "machine",
-                "console",
-                "dev",
-                "--tail",
-                "100",
-                "--no-follow",
-                "--json",
+                "podstack", "machine", "logs", "dev", "--tail", "100", "--json",
             ],
         ),
         "machines.stats" => (
@@ -450,10 +444,11 @@ fn sample_args(id: &str) -> (serde_json::Value, Vec<&'static str>) {
                 "--port",
                 "8080:80",
                 "--port",
-                "5353:53/udp",
+                "5353:53/udp@lan",
+                "--label",
+                "",
                 "--label",
                 "dns",
-                "--lan",
                 "--json",
             ],
         ),
@@ -682,12 +677,20 @@ fn every_tool_maps_to_deterministic_argv_and_valid_sample() {
             cap.tool,
             validation
         );
-        let argv = catalog::build_argv(cap.tool, &args).expect("argv");
+        let argv_full = catalog::build_argv(cap.tool, &args).expect("argv");
+        let mut argv = argv_full.clone();
+        if cap.risk >= RiskClass::Destructive {
+            let pos = argv
+                .iter()
+                .position(|arg| arg == "--yes")
+                .unwrap_or_else(|| panic!("risco alto/destrutivo sem --yes: {}", cap.tool));
+            argv.remove(pos);
+        }
         assert_eq!(argv, expected, "argv divergente para {}", cap.tool);
         assert_eq!(argv[0], "podstack");
         assert!(argv.iter().any(|arg| arg == "--json"));
-        assert_eq!(catalog::build_argv(cap.tool, &args).unwrap(), argv);
-        assert_eq!(catalog::build_argv(cap.id, &args).unwrap(), argv);
+        assert_eq!(catalog::build_argv(cap.tool, &args).unwrap(), argv_full);
+        assert_eq!(catalog::build_argv(cap.id, &args).unwrap(), argv_full);
         covered += 1;
     }
     assert_eq!(covered, 69);
@@ -777,7 +780,160 @@ fn build_argv_errors_on_missing_required_and_prune_confirm() {
     assert!(catalog::build_argv("podstack_nao_existe", &json!({})).is_err());
     assert_eq!(
         catalog::build_argv("podstack_volumes_prune", &json!({"confirm": true})).unwrap(),
-        vec!["podstack", "volume", "prune", "--json"]
+        vec!["podstack", "volume", "prune", "--yes", "--json"]
+    );
+}
+
+#[test]
+fn mcp_argv_matches_cli_forms_for_previously_broken_tools() {
+    let file = catalog::build_argv(
+        "podstack_compose_up",
+        &json!({"file": "/tmp/app/compose.yaml", "services": ["web", "db"], "detach": false}),
+    )
+    .unwrap();
+    assert_eq!(
+        file,
+        vec![
+            "podstack",
+            "compose",
+            "up",
+            "--file",
+            "/tmp/app/compose.yaml",
+            "--service",
+            "web",
+            "--service",
+            "db",
+            "--no-detach",
+            "--yes",
+            "--json"
+        ]
+    );
+    let logs = catalog::build_argv(
+        "podstack_machines_logs",
+        &json!({"id": "dev", "tail": 100, "followSeconds": 2}),
+    )
+    .unwrap();
+    assert_eq!(
+        logs,
+        vec![
+            "podstack",
+            "machine",
+            "console",
+            "dev",
+            "--tail-bytes",
+            "102400",
+            "--follow",
+            "--for",
+            "2",
+            "--json"
+        ]
+    );
+    assert_eq!(
+        catalog::build_argv(
+            "podstack_machines_exec",
+            &json!({"id": "dev", "command": ["cat"], "stdin": "olá"})
+        )
+        .unwrap(),
+        vec![
+            "podstack",
+            "machine",
+            "exec",
+            "dev",
+            "--stdin-text",
+            "olá",
+            "--yes",
+            "--json",
+            "--",
+            "cat"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn every_tool_argv_reaches_real_cli_parser() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let socket = dir.path().join("control.sock");
+    let listener = UnixListener::bind(&socket).expect("bind");
+    let working_dir = dir.path().to_string_lossy().into_owned();
+    let methods: std::sync::Arc<std::sync::Mutex<Vec<String>>> =
+        std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let methods_server = std::sync::Arc::clone(&methods);
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                break;
+            };
+            let working_dir = working_dir.clone();
+            let methods_server = std::sync::Arc::clone(&methods_server);
+            tokio::spawn(async move {
+                let (read_half, mut write_half) = stream.into_split();
+                let mut reader = tokio::io::BufReader::new(read_half);
+                while let Ok(Some(line)) = read_line_frame(&mut reader).await {
+                    let request: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
+                    let id = request.get("id").cloned().unwrap_or(Value::Null);
+                    let method = request.get("method").and_then(Value::as_str).unwrap_or("");
+                    methods_server.lock().unwrap().push(method.to_string());
+                    let result = if method == "compose.projects.list" {
+                        json!({
+                            "items": [{
+                                "name": "app",
+                                "workingDir": working_dir,
+                                "configFiles": [],
+                                "services": [],
+                                "status": "stopped"
+                            }],
+                            "total": 1
+                        })
+                    } else {
+                        json!({"items": [], "total": 0, "ok": true, "id": "dev", "path": "/tmp"})
+                    };
+                    let response = json!({"jsonrpc": "2.0", "id": id, "result": result});
+                    if write_frame(&mut write_half, &response).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+
+    let mut failures = Vec::new();
+    for cap in CAPABILITIES {
+        let (args, _) = sample_args(cap.id);
+        let argv = catalog::build_argv(cap.id, &args).expect("argv");
+        let mut argv = argv;
+        argv.insert(1, "--socket".into());
+        argv.insert(2, socket.to_string_lossy().into_owned());
+        methods.lock().unwrap().clear();
+        let mut io = BufferIo::new();
+        let _code = run_async(argv.clone(), &mut io).await;
+        let output = format!("{}{}", io.stdout, io.stderr);
+        if cap.risk == RiskClass::Destructive {
+            let called = !methods.lock().unwrap().is_empty();
+            assert!(
+                called,
+                "{} destrutiva não chegou ao RPC (confirm local?): {output}",
+                cap.tool
+            );
+        }
+        for needle in [
+            "flag desconhecida",
+            "exige um valor",
+            "não aceita valor",
+            "valor inválido para",
+            "comando desconhecido",
+            "PODSTACK_CONFIRMATION_REQUIRED",
+        ] {
+            if output.contains(needle) {
+                failures.push(format!("{} => {argv:?}\n{output}", cap.tool));
+                break;
+            }
+        }
+    }
+    server.abort();
+    assert!(
+        failures.is_empty(),
+        "mismatches:\n{}",
+        failures.join("\n---\n")
     );
 }
 

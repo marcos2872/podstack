@@ -6,8 +6,8 @@
 use crate::containers::{list_raw, normalize_container};
 use crate::logs::{collect_logs, LogLine};
 use crate::util::{
-    coded_error, conflict, not_found, param_bool, param_f64, param_i64, param_str, require_str,
-    timeout_error, HandlerResult,
+    coded_error, conflict, invalid_params_detail, not_found, param_bool, param_f64, param_i64,
+    param_str, require_str, timeout_error, HandlerResult,
 };
 use crate::Inner;
 use podstack_protocol::codes;
@@ -212,6 +212,7 @@ fn compose_error_detail(stderr_text: &str, stdout_text: &str) -> String {
 async fn run_compose(
     inner: &Arc<Inner>,
     project_path: &str,
+    compose_file: Option<&str>,
     args: &[String],
     timeout_seconds: i64,
 ) -> HandlerResult<()> {
@@ -219,6 +220,9 @@ async fn run_compose(
     let mut command = Command::new(&provider.program);
     command.args(&provider.prefix_args);
     command.arg("--project-directory").arg(project_path);
+    if let Some(file) = compose_file {
+        command.arg("-f").arg(file);
+    }
     command.args(args);
     command
         .env(
@@ -289,7 +293,43 @@ pub async fn action(inner: &Arc<Inner>, action: &str, params: &Value) -> Handler
             project_path,
         ));
     }
-    let service = param_str(params, &["service"]).unwrap_or_default();
+    let services: Vec<String> = match params.get("services").and_then(Value::as_array) {
+        Some(items) => items
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .collect(),
+        None => {
+            let service = param_str(params, &["service"]).unwrap_or_default();
+            if service.trim().is_empty() {
+                Vec::new()
+            } else {
+                vec![service.trim().to_string()]
+            }
+        }
+    };
+    let service = services.first().cloned().unwrap_or_default();
+    let compose_file = param_str(params, &["file", "composeFile", "compose_file"])
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .map(|value| {
+            let raw = Path::new(&value);
+            let resolved = if raw.is_absolute() {
+                raw.to_path_buf()
+            } else {
+                project_dir.join(raw)
+            };
+            if !resolved.is_file() {
+                return Err(invalid_params_detail(
+                    "Arquivo Compose inválido ou não encontrado.",
+                    resolved.to_string_lossy().into_owned(),
+                ));
+            }
+            Ok(resolved.to_string_lossy().into_owned())
+        })
+        .transpose()?;
     let timeout_seconds = param_i64(params, &["timeoutSeconds", "timeout_seconds", "timeout"])
         .unwrap_or(600)
         .clamp(1, 600);
@@ -314,8 +354,8 @@ pub async fn action(inner: &Arc<Inner>, action: &str, params: &Value) -> Handler
             if detach {
                 args.push("-d".into());
             }
-            if !service.trim().is_empty() {
-                args.push(service.trim().to_string());
+            for name in &services {
+                args.push(name.clone());
             }
         }
         "down" => {
@@ -326,8 +366,8 @@ pub async fn action(inner: &Arc<Inner>, action: &str, params: &Value) -> Handler
         }
         "restart" | "stop" | "start" => {
             args.push(action.to_string());
-            if !service.trim().is_empty() {
-                args.push(service.trim().to_string());
+            for name in &services {
+                args.push(name.clone());
             }
         }
         other => {
@@ -337,10 +377,18 @@ pub async fn action(inner: &Arc<Inner>, action: &str, params: &Value) -> Handler
         }
     }
 
-    run_compose(inner, &project_path, &args, timeout_seconds).await?;
+    run_compose(
+        inner,
+        &project_path,
+        compose_file.as_deref(),
+        &args,
+        timeout_seconds,
+    )
+    .await?;
     Ok(json!({
         "projectPath": project_path,
         "service": service,
+        "services": services,
         "action": action,
         "ok": true,
     }))

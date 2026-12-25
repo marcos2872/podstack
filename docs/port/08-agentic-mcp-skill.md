@@ -179,7 +179,7 @@ env = { PODSTACK_AGENT_TOKEN_FILE = "/home/marcos/.local/share/podstack/agent/to
 | `podstack_containers_remove` | `{targets[] ≤20, force?, volumes?}` | `containers rm <ids…> [--force] [--volumes]` [novo] / `containers.remove` | D, I | M |
 | `podstack_containers_rename` | `{id, name}` | `containers rename <id> <nome>` [novo] / `containers.rename` | D=false, I | M |
 | `podstack_containers_duplicate` | `{id, name?}` | `containers duplicate <id> [--name]` [novo] / `containers.duplicate` | D=false | C |
-| `podstack_containers_files` | `{id, action: list\|download\|upload, path, localPath?, maxBytes?}` | `container files …` [novo] / `containers.files.list/download/upload` | D, OW=false | C (roots) |
+| `podstack_containers_files` | `{id, action: list\|download\|upload, path, localPath?}` | `container files …` [novo] / `containers.files.list/download/upload` | D, OW=false | C (roots) |
 | `podstack_containers_publish_lan` | `{id, expose:bool}` | `containers expose-lan <id> on\|off` [novo] / `containers.exposeLan` | D, OW=true | C (só com helper) |
 
 Não expostos: `checkpoint`/`restore` (CRIU; cortado no porte), `top`/`changes` (o agente consegue o essencial com `inspect`/`exec`), sessão TTY (`containers.exec.create` não existe hoje — `api-rpc.md` §9) e `commit` (pode ser feito com build).
@@ -221,13 +221,13 @@ Volumes clone/export/import/import-host (tar.zst, reflink, arquivos do host) fic
 | `podstack_machines_lifecycle` | `{id, action: start\|stop\|restart, force?}` | `machine start\|stop\|restart` / `machines.start/stop/restart` | D=false, I=false | M |
 | `podstack_machines_delete` | `{id, force?}` | `machine delete <id> --force` / `machines.delete` | D | M |
 | `podstack_machines_update` | `{id, cpus?, memoryBytes?, diskBytes?, forwardSshAgent?}` | `machine update` / `machines.update` | D=false, I | M |
-| `podstack_machines_exec` | `{id, command[], user?, workDir?, timeoutSeconds? ≤120, stdin?}` | `machine exec <id> -- cmd…` [novo; `machine run` é ⬜ hoje] / `machines.exec` [novo] | D, OW=false | C (`agent.exec.enabled`) |
-| `podstack_machines_files` | `{id, action: list\|download\|upload, path, localPath?, maxBytes?}` | `machine files …` / `machines.files.*` | D, OW=false | C (`agent.files.enabled`, roots) |
-| `podstack_machines_logs` | `{id, tail?, followSeconds?, maxLines?}` | `machine console <id> --no-follow --json` / `machines.console.read`+`machines.console` | RO | R |
+| `podstack_machines_exec` | `{id, command[], user?, workDir?, timeoutSeconds? ≤120, stdin?}` | `machine exec <id> [--stdin-text T] -- cmd…` / `machines.exec` | D, OW=false | C (`agent.exec.enabled`) |
+| `podstack_machines_files` | `{id, action: list\|download\|upload, path, localPath?}` | `machine files …` / `machines.files.*` | D, OW=false | C (`agent.files.enabled`, roots) |
+| `podstack_machines_logs` | `{id, tail?, followSeconds?, maxLines?}` | `machine logs <id> --tail N --json` (sem follow) ou `machine console <id> --tail-bytes B --follow --for S` / `machines.logs`/`machines.console.read`+`machines.console` | RO | R |
 | `podstack_machines_stats` | `{id}` | `machine stats <id> --json` [novo CLI] / `machines.stats` | RO, I | R |
 | `podstack_machines_ports_list` | `{id}` | `machine port ls <id> --json` / `machines.ports.list` | RO, I | R |
 | `podstack_machines_snapshots_list` | `{id}` | `machine snapshot ls <id> --json` / `machines.snapshots.list` | RO, I | R |
-| `podstack_machines_ports_set` | `{id, ports[]}` (lista completa não-SSH; reinicia se rodando) | `machine port set` [novo; `add/rm` são compostos na CLI] / `machines.ports.set` | D, I | C |
+| `podstack_machines_ports_set` | `{id, ports[]}` (lista completa não-SSH; reinicia se rodando) | `machine port set <id> --port H:G[/proto][@lan] --label L` / `machines.ports.set` | D, I | C |
 | `podstack_machines_snapshots_create` | `{id, name}` | `machine snapshot create` / `machines.snapshots.create` | D=false, I=false | C |
 | `podstack_machines_snapshots_restore` | `{id, name}` | `machine snapshot restore` / `machines.snapshots.restore` | D | C |
 | `podstack_machines_snapshots_remove` | `{id, name}` | `machine snapshot rm` / `machines.snapshots.remove` | D | C |
@@ -245,7 +245,7 @@ Só existem se o novo app mantiver Compose/pods/build (Pacote B mantém Compose 
 | Tool | Inputs (resumo) | CLI / RPC | Anotações | Nível |
 |---|---|---|---|---|
 | `podstack_compose_list` | `{}` | `compose ls --json` / `compose.projects.list` | RO, I | R |
-| `podstack_compose_up` | `{projectDir\|file (root), services?, detach?}` | `compose up` / `compose.up` (operação) | D=false, OW=true | C + aprovação |
+| `podstack_compose_up` | `{projectDir\|file (root), services?, detach?}` | `compose up <dir> [--file F] [--service S] [--no-detach]` / `compose.up` (operação) | D=false, OW=true | C + aprovação |
 | `podstack_compose_lifecycle` | `{project, action: start\|stop\|restart}` | `compose start\|stop\|restart` / `compose.*` | D=false, I=false | M |
 | `podstack_compose_down` | `{project, volumes?}` | `compose down [--volumes]` / `compose.down` | D | M |
 | `podstack_compose_logs` | `{project, service?, tail?, followSeconds?}` | `compose logs` / `compose.logs` | RO | R |

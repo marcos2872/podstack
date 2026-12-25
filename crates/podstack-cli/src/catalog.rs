@@ -1034,7 +1034,9 @@ fn commands() -> Vec<Value> {
         &["projectPath"],
         &[
             "--detach|-d|bool|Modo destacado (default)",
+            "--no-detach|-|bool|Roda em foreground",
             "--file|-f|value|Arquivo Compose",
+            "--service|-s|value|Serviço específico (repetível)",
         ],
         true,
         false,
@@ -1383,6 +1385,7 @@ fn commands() -> Vec<Value> {
             "--user|-|value|Usuário",
             "--workdir|-|value|Diretório",
             "--stdin|-|bool|Envia stdin",
+            "--stdin-text|-|value|Texto para stdin sem ler o processo",
         ],
         false,
         false,
@@ -1491,7 +1494,10 @@ fn commands() -> Vec<Value> {
         "M",
         &["machines.ports.set"],
         &["id"],
-        &["--port|-|value|porta host:guest[/proto][@lan] (repetível)"],
+        &[
+            "--port|-|value|porta host:guest[/proto][@lan] (repetível)",
+            "--label|-|value|Rótulo da porta correspondente (repetível)",
+        ],
         false,
         false,
     ));

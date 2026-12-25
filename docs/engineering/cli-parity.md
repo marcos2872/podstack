@@ -49,7 +49,7 @@
 | `serial [M]` | `machine console <id\|nome>` | `--tail BYTES`, `--no-follow`, `--json` (só com `--no-follow`) | Console serial: follow por padrão até Ctrl+C/erro; `--no-follow` imprime o tail one-shot (default 64 KiB, máximo 512 KiB) | ✅ T4-15 |
 | `ssh` | `machine ssh` / `ssh M` | `--x11` (`-X`), `--x11-trusted` (`-Y`), `-- cmd...` | Chave + bloco gerenciado em `~/.ssh/config`; `--` anexa comando; `-A` quando o SSH agent está encaminhado; `-X`/`-Y` para X11 | ✅ T4-04 (agent T4-13; X11 T8-04) |
 | — | `machine files ls <id\|nome>` | `--path`, `--json` | Lista arquivos via SSH; `.`/`..` omitidos, caminho remoto escapado | ✅ T4-08 |
-| `run [-m M] CMD` | `machine run [-m M] CMD` | `--user`, `--workdir`, `--shell`, `--path` | | ⬜ |
+| `run [-m M] CMD` | `machine run [-m M] CMD` / `machine exec <id> [--stdin\|--stdin-text T] -- CMD` | `--user`, `--workdir`, `--shell`, `--path` | `--stdin` lê o processo; `--stdin-text` recebe o texto no argv (MCP) | ✅ |
 | `pull [-m M] SRC [DST]` | `machine pull <id\|nome> <remoto> <local>` | — | Guest → host via `scp -r`; o local precisa existir como diretório ou arquivo | ✅ T4-08 |
 | `push [-m M] SRC [DST]` | `machine push <id\|nome> <local> <remoto>` | — | Host → guest via `scp -r` | ✅ T4-08 |
 | `export M FILE.tar.zst` | `machine export <id\|nome> <arquivo>` | `--force`, `--json` | Pausa/reinicia a máquina; `--force` substitui o arquivo | ✅ T4-09 |
@@ -60,6 +60,7 @@
 | — | `machine update <id\|nome>` | `--cpus`, `--memory`, `--disk`, `--forward-agent`, `--no-forward-agent`, `--json` | Ao menos um recurso **ou** o agent; para/reinicia só quando recursos mudam; disco só cresce (`qemu-img resize` offline); agent só sincroniza metadado/`~/.ssh/config` | ✅ T4-11 (agent na T4-13) |
 | — | `machine port ls <id\|nome>` | `--json` | Lista host/guest/protocolo/bind/rótulo; a SSH aparece mas é gerenciada | ✅ T4-12 |
 | — | `machine port add <id\|nome>` | `--host N`, `--guest N`, `--udp`, `--lan`, `--label L`, `--json` | Envia a lista completa não-SSH; para/reinicia se rodando | ✅ T4-12 |
+| — | `machine port set <id\|nome>` | `--port H:G[/proto][@lan]` (repetível), `--label L` (mesma ordem), `--json` | Substitui a lista completa; aceita rótulo/LAN | ✅ |
 | — | `machine port rm <id\|nome> <portId\|hostPort>` | `--json` | Remove por ID ou hostPort; recusa a porta SSH e hostPort ambíguo | ✅ T4-12 |
 | — | `machine snapshot ls <id\|nome>` | `--json` | Lista snapshots internos do qcow2 (nome/data/tamanho); funciona com a machine parada ou rodando | ✅ T4-16 |
 | — | `machine snapshot create <id\|nome> <nome>` | `--json` | Cria snapshot offline; para/reinicia a machine se rodando; nome único `[A-Za-z0-9][A-Za-z0-9._-]{0,63}` | ✅ T4-16 |
@@ -116,7 +117,7 @@
 | `docker volume export V FILE` | `volume export V FILE` | — | `.tar.zst` |
 | `docker volume import FILE` | `volume import FILE` | `--name` | |
 | — | `volume export/import` (top-level) | — | Conveniência PodStack |
-| — | `compose up/down/restart` | `--file`, `--detach`, `--volumes` | Provider Docker Compose |
+| — | `compose up/down/restart` | `--file`/`-f`, `--service`/`-s` (repetível no up), `--detach`/`--no-detach`, `--volumes`, `--json` | Provider Docker Compose; nomes de projeto resolvidos via `compose.projects.list` |
 | — | `build` | `--file`, `--tag`, `--platform`, `--build-arg` | Libpod build |
 | `debug CONTAINER` | `debug CONTAINER` | `--context`, `--workdir`, `--fallback`, `--reset` | Debug shell (P2) |
 
@@ -174,7 +175,7 @@ Comandos próprios para imagens, volumes, redes e pods (o `orb` delega ao Docker
 | Comando | Flags | Notas |
 |---|---|---|
 | `podstack compose ls` | | Projetos agrupados por labels |
-| `podstack compose up <dir>` | | `up -d` via provider; timeout 10 min |
+| `podstack compose up <dir>` | `-f/--file`, `-s/--service`, `--no-detach` | `up -d` via provider; timeout 10 min |
 | `podstack compose down <dir>` | `--volumes` | |
 | `podstack compose restart|stop|start <dir> [serviço]` | | |
 | `podstack compose logs <projeto> [serviço]` | | Stream agregado ou por serviço |
