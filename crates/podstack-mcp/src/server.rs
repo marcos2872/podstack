@@ -597,12 +597,21 @@ impl McpServer {
                                         .map(PathBuf::from)
                                 })
                             };
+                            let operation_timeout = cap
+                                .rpc
+                                .iter()
+                                .filter_map(|method| {
+                                    podstack_protocol::operation_timeout(method, &args)
+                                })
+                                .max()
+                                .map(|duration| duration + std::time::Duration::from_secs(30));
                             let ctx = ExecContext {
                                 client: self.client.clone(),
                                 capability: cap.id.to_string(),
                                 agent_token_file: token_file,
                                 agent_token,
                                 socket,
+                                operation_timeout,
                             };
                             match exec::run_cli(argv, self.mode(), &ctx).await {
                                 Err(message) => tool_error_result(error_object(

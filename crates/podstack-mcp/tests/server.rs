@@ -5,6 +5,10 @@
 use podstack_mcp::server::McpServer;
 use serde_json::{json, Value};
 use std::os::unix::fs::PermissionsExt;
+use std::sync::Mutex;
+
+/// Serializa testes que alteram variáveis de ambiente do processo.
+static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn resp_for(messages: &[Value], id: i64) -> &Value {
     messages
@@ -222,6 +226,7 @@ fn write_script(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
 
 #[tokio::test]
 async fn subprocess_mode_env_clear_success_long_operation_streaming_and_progress() {
+    let _env = ENV_LOCK.lock().await;
     let dir = tempfile::tempdir().expect("tempdir");
     let script = write_script(
         dir.path(),
@@ -240,7 +245,7 @@ if [ "$PODSTACK_CAPABILITY" = "containers.logs" ]; then
   printf '{"api":1,"ok":true,"data":{"lines":["l1","l2","l3","l4","l5"]}}\n'
   exit 0
 fi
-printf '{"api":1,"ok":true,"data":{"cap":"%s","leak":"%s","noInput":"%s","output":"%s","socket":"%s"}}\n' "$PODSTACK_CAPABILITY" "$PODSTACK_SENTINEL" "$PODSTACK_NO_INPUT" "$PODSTACK_OUTPUT" "$PODSTACK_SOCKET"
+printf '{"api":1,"ok":true,"data":{"cap":"%s","leak":"%s","noInput":"%s","output":"%s","socket":"%s","client":"%s"}}\n' "$PODSTACK_CAPABILITY" "$PODSTACK_SENTINEL" "$PODSTACK_NO_INPUT" "$PODSTACK_OUTPUT" "$PODSTACK_SOCKET" "$PODSTACK_MCP_CLIENT"
 "#,
     );
     // Variáveis de ambiente do processo de teste (usadas só neste teste).
@@ -280,6 +285,7 @@ printf '{"api":1,"ok":true,"data":{"cap":"%s","leak":"%s","noInput":"%s","output
         envelope["data"]["socket"],
         json!(expected_agent_socket.to_string_lossy())
     );
+    assert_eq!(envelope["data"]["client"], json!("test"));
     let text = result["content"][0]["text"].as_str().unwrap();
     assert_eq!(text, serde_json::to_string(envelope).unwrap());
 
@@ -347,6 +353,160 @@ printf '{"api":1,"ok":true,"data":{"cap":"%s","leak":"%s","noInput":"%s","output
     match prev_agent_socket {
         Some(v) => std::env::set_var("PODSTACK_AGENT_SOCKET", v),
         None => std::env::remove_var("PODSTACK_AGENT_SOCKET"),
+    }
+}
+
+#[tokio::test]
+async fn subprocess_timeout_override_and_client_label_env() {
+    let _env = ENV_LOCK.lock().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let script = write_script(
+        dir.path(),
+        r#"#!/bin/sh
+sleep 3
+printf '{"api":1,"ok":true,"data":{}}\n'
+"#,
+    );
+    let keys = [
+        "PODSTACK_MCP_BIN",
+        "PODSTACK_MCP_SUBPROCESS_TIMEOUT",
+        "PODSTACK_AGENT_TOKEN_FILE",
+        "PODSTACK_AGENT_TOKEN",
+        "PODSTACK_SOCKET",
+        "PODSTACK_AGENT_SOCKET",
+    ];
+    let saved: Vec<(&str, Option<std::ffi::OsString>)> = keys
+        .iter()
+        .map(|key| (*key, std::env::var_os(key)))
+        .collect();
+    std::env::set_var("PODSTACK_MCP_BIN", &script);
+    std::env::set_var("PODSTACK_MCP_SUBPROCESS_TIMEOUT", "1");
+    std::env::remove_var("PODSTACK_AGENT_TOKEN_FILE");
+    std::env::remove_var("PODSTACK_AGENT_TOKEN");
+    std::env::remove_var("PODSTACK_SOCKET");
+    std::env::remove_var("PODSTACK_AGENT_SOCKET");
+
+    let mut server = McpServer::new("claude-code", Some("subprocess"));
+    let started = std::time::Instant::now();
+    let out = server
+        .handle_line(
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"podstack_containers_list","arguments":{}}}"#,
+        )
+        .await;
+    let elapsed = started.elapsed();
+    let result = &resp_for(&out, 1)["result"];
+    assert_eq!(result["isError"], json!(true), "result={result}");
+    assert!(
+        result["structuredContent"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("timeout"),
+        "result={result}"
+    );
+    assert!(
+        elapsed < std::time::Duration::from_secs(3),
+        "override de timeout não respeitado: {elapsed:?}"
+    );
+
+    for (key, value) in saved {
+        match value {
+            Some(value) => std::env::set_var(key, value),
+            None => std::env::remove_var(key),
+        }
+    }
+}
+
+#[tokio::test]
+async fn in_process_client_label_reaches_agent_hello_and_request_meta() {
+    use podstack_protocol::{read_line_frame, write_frame};
+    use std::sync::Arc;
+
+    let _env = ENV_LOCK.lock().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let socket = dir.path().join("agent.sock");
+    let token_path = dir.path().join("claude-code.token");
+    std::fs::write(&token_path, "tok-mcp-label\n").expect("token");
+    std::fs::set_permissions(&token_path, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+
+    let keys = [
+        "PODSTACK_AGENT_TOKEN_FILE",
+        "PODSTACK_AGENT_TOKEN",
+        "PODSTACK_AGENT_SOCKET",
+        "PODSTACK_SOCKET",
+        "PODSTACK_CONTROL_SOCKET",
+        "PODSTACK_MCP_CLIENT",
+    ];
+    let saved: Vec<(&str, Option<std::ffi::OsString>)> = keys
+        .iter()
+        .map(|key| (*key, std::env::var_os(key)))
+        .collect();
+    std::env::set_var("PODSTACK_AGENT_TOKEN_FILE", &token_path);
+    std::env::remove_var("PODSTACK_AGENT_TOKEN");
+    std::env::set_var("PODSTACK_AGENT_SOCKET", &socket);
+    std::env::remove_var("PODSTACK_SOCKET");
+    std::env::remove_var("PODSTACK_CONTROL_SOCKET");
+    std::env::remove_var("PODSTACK_MCP_CLIENT");
+
+    let listener = tokio::net::UnixListener::bind(&socket).expect("bind mock agent");
+    let calls: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let calls_clone = Arc::clone(&calls);
+    let handle = tokio::spawn(async move {
+        let Ok((stream, _)) = listener.accept().await else {
+            return;
+        };
+        let (read_half, mut write_half) = stream.into_split();
+        let mut reader = tokio::io::BufReader::new(read_half);
+        while let Ok(Some(line)) = read_line_frame(&mut reader).await {
+            let Ok(request) = serde_json::from_str::<Value>(&line) else {
+                break;
+            };
+            let id = request.get("id").cloned().unwrap_or(Value::Null);
+            let method = request
+                .get("method")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            calls_clone.lock().unwrap().push(request);
+            let result = if method == "agent.hello" {
+                json!({"clientId": "claude-code", "policy": {}})
+            } else {
+                json!({"state": "ok"})
+            };
+            let response = json!({"jsonrpc": "2.0", "id": id, "result": result});
+            if write_frame(&mut write_half, &response).await.is_err() {
+                break;
+            }
+        }
+    });
+
+    let mut server = McpServer::new("claude-code", Some("in-process"));
+    let out = server
+        .handle_line(
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"podstack_status","arguments":{}}}"#,
+        )
+        .await;
+    let result = &resp_for(&out, 1)["result"];
+    assert_eq!(result["isError"], json!(false), "result={result}");
+    let calls = calls.lock().unwrap().clone();
+    let hello = calls
+        .iter()
+        .find(|call| call["method"] == json!("agent.hello"))
+        .expect("agent.hello enviado");
+    assert_eq!(hello["params"]["client"], json!("claude-code"));
+    assert_eq!(hello["_meta"]["client"], json!("claude-code"));
+    assert_eq!(hello["_meta"]["clientInfo"]["name"], json!("claude-code"));
+    let status = calls
+        .iter()
+        .find(|call| call["method"] == json!("system.status"))
+        .expect("system.status enviado");
+    assert_eq!(status["_meta"]["client"], json!("claude-code"));
+    handle.abort();
+
+    for (key, value) in saved {
+        match value {
+            Some(value) => std::env::set_var(key, value),
+            None => std::env::remove_var(key),
+        }
     }
 }
 

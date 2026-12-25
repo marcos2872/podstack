@@ -41,6 +41,9 @@ pub struct ExecContext {
     pub agent_token_file: Option<PathBuf>,
     pub agent_token: Option<String>,
     pub socket: Option<PathBuf>,
+    /// Timeout derivado da operação/RPC (alinhado a `operation_timeout`),
+    /// usado pelo modo subprocesso para não matar builds/pull/compose em 60 s.
+    pub operation_timeout: Option<std::time::Duration>,
 }
 
 /// Resultado bruto da execução CLI.
@@ -67,6 +70,7 @@ pub const ALLOWED_ENV_KEYS: &[&str] = &[
     "PODSTACK_PODMAN_SOCKET",
     "PODSTACK_LOG_LEVEL",
     "PODSTACK_AGENT_TOKEN",
+    "PODSTACK_MCP_CLIENT",
 ];
 
 fn is_allowed_inherited_key(key: &str) -> bool {
@@ -189,11 +193,16 @@ async fn run_in_process(argv: Vec<String>, ctx: &ExecContext) -> Result<ExecOutc
         "PODSTACK_AGENT_TOKEN_FILE",
         "PODSTACK_AGENT_TOKEN",
         "PODSTACK_SOCKET",
+        "PODSTACK_MCP_CLIENT",
     ]);
     // Env exports para o runner da CLI; não logar token.
     std::env::set_var("PODSTACK_CAPABILITY", &ctx.capability);
     std::env::set_var("PODSTACK_OUTPUT", "json");
     std::env::set_var("PODSTACK_NO_INPUT", "1");
+    let client_label = ctx.client.trim();
+    if !client_label.is_empty() {
+        std::env::set_var("PODSTACK_MCP_CLIENT", client_label);
+    }
     if let Some(token_file) = resolve_token_file(ctx) {
         std::env::set_var("PODSTACK_AGENT_TOKEN_FILE", &token_file);
     }
@@ -248,8 +257,31 @@ pub fn subprocess_command(
     cmd.env("PODSTACK_CAPABILITY", &ctx.capability);
     cmd.env("PODSTACK_OUTPUT", "json");
     cmd.env("PODSTACK_NO_INPUT", "1");
+    let client_label = ctx.client.trim();
+    if !client_label.is_empty() {
+        cmd.env("PODSTACK_MCP_CLIENT", client_label);
+    }
     cmd.kill_on_drop(true);
     cmd
+}
+
+/// Timeout do subprocesso: override explícito por env (testes/diagnóstico),
+/// senão o timeout derivado da operação/RPC (pull/build/compose/etc.), senão 60 s.
+fn resolve_subprocess_timeout(
+    env_override_secs: Option<u64>,
+    operation_timeout: Option<std::time::Duration>,
+) -> std::time::Duration {
+    if let Some(secs) = env_override_secs.filter(|value| *value > 0) {
+        return std::time::Duration::from_secs(secs);
+    }
+    operation_timeout.unwrap_or_else(|| std::time::Duration::from_secs(60))
+}
+
+fn subprocess_timeout(ctx: &ExecContext) -> std::time::Duration {
+    let env_override = std::env::var("PODSTACK_MCP_SUBPROCESS_TIMEOUT")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok());
+    resolve_subprocess_timeout(env_override, ctx.operation_timeout)
 }
 
 async fn run_subprocess(argv: Vec<String>, ctx: &ExecContext) -> Result<ExecOutcome, String> {
@@ -258,21 +290,17 @@ async fn run_subprocess(argv: Vec<String>, ctx: &ExecContext) -> Result<ExecOutc
         .or_else(|| std::env::current_exe().ok())
         .ok_or_else(|| "não foi possível resolver o binário atual".to_string())?;
     let mut cmd = subprocess_command(&program, &argv, ctx);
+    let timeout = subprocess_timeout(ctx);
     let output = {
-        match tokio::time::timeout(
-            std::time::Duration::from_secs(
-                std::env::var("PODSTACK_MCP_SUBPROCESS_TIMEOUT")
-                    .ok()
-                    .and_then(|v| v.parse::<u64>().ok())
-                    .unwrap_or(60),
-            ),
-            cmd.output(),
-        )
-        .await
-        {
+        match tokio::time::timeout(timeout, cmd.output()).await {
             Ok(Ok(output)) => output,
             Ok(Err(err)) => return Err(format!("falha ao executar CLI em subprocesso: {err}")),
-            Err(_) => return Err("timeout executando CLI em subprocesso".into()),
+            Err(_) => {
+                return Err(format!(
+                    "timeout executando CLI em subprocesso após {}s",
+                    timeout.as_secs()
+                ))
+            }
         }
     };
     Ok(ExecOutcome {
@@ -378,5 +406,58 @@ mod tests {
         std::env::set_var("PODSTACK_AGENT_TOKEN_FILE", "/tmp/client.token");
         assert_eq!(resolve_socket(&ctx), Some(agent));
         restore();
+    }
+    #[test]
+    fn subprocess_timeout_uses_operation_timeout_and_env_override() {
+        let long = std::time::Duration::from_secs(690);
+        assert_eq!(
+            resolve_subprocess_timeout(None, Some(long)),
+            std::time::Duration::from_secs(690)
+        );
+        assert_eq!(
+            resolve_subprocess_timeout(None, None),
+            std::time::Duration::from_secs(60)
+        );
+        assert_eq!(
+            resolve_subprocess_timeout(Some(2), Some(long)),
+            std::time::Duration::from_secs(2)
+        );
+        // Operações longas do catálogo ficam bem acima de 60 s por padrão.
+        let ctx = ExecContext {
+            client: "claude-code".into(),
+            capability: "images.pull".into(),
+            operation_timeout: Some(long),
+            ..ExecContext::default()
+        };
+        assert!(subprocess_timeout(&ctx) > std::time::Duration::from_secs(60));
+    }
+
+    #[test]
+    fn subprocess_command_propagates_client_label_and_sets_env() {
+        let ctx = ExecContext {
+            client: "claude-code".into(),
+            capability: "containers.list".into(),
+            ..ExecContext::default()
+        };
+        let program = PathBuf::from("/bin/true");
+        let argv = vec![
+            "podstack".to_string(),
+            "container".to_string(),
+            "ls".to_string(),
+        ];
+        let cmd = subprocess_command(&program, &argv, &ctx);
+        let envs: Vec<(String, String)> = cmd
+            .as_std()
+            .get_envs()
+            .filter_map(|(k, v)| {
+                Some((
+                    k.to_string_lossy().into_owned(),
+                    v?.to_string_lossy().into_owned(),
+                ))
+            })
+            .collect();
+        assert!(envs
+            .iter()
+            .any(|(k, v)| k == "PODSTACK_MCP_CLIENT" && v == "claude-code"));
     }
 }
