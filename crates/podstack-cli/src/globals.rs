@@ -80,7 +80,6 @@ pub struct Globals {
     pub cursor: Option<String>,
     pub limit: Option<u64>,
     pub filter: Option<String>,
-    pub sort: Option<String>,
     pub verbose: bool,
     pub trace: bool,
     pub color: String,
@@ -110,7 +109,6 @@ impl Globals {
             cursor: None,
             limit: None,
             filter: None,
-            sort: None,
             verbose: false,
             trace: false,
             color: if std::env::var_os("NO_COLOR").is_some() {
@@ -598,10 +596,6 @@ pub fn extract_globals(argv: Vec<String>) -> Result<(Globals, Vec<String>, bool)
             "--filter" => {
                 let value = take_value(&mut iter, inline, name, globals.lang)?;
                 globals.filter = Some(value);
-            }
-            "--sort" => {
-                let value = take_value(&mut iter, inline, name, globals.lang)?;
-                globals.sort = Some(value);
             }
             "--color" => {
                 let value = take_value(&mut iter, inline, name, globals.lang)?;

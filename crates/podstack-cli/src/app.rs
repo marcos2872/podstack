@@ -244,9 +244,6 @@ impl<'a> App<'a> {
         if let Some(filter) = &self.globals.filter {
             obj.insert("filter".into(), json!(filter));
         }
-        if let Some(sort) = &self.globals.sort {
-            obj.insert("sort".into(), json!(sort));
-        }
         if let Some(cursor) = &self.globals.cursor {
             if let Ok(offset) = cursor.parse::<u64>() {
                 obj.insert("offset".into(), json!(offset));
