@@ -173,9 +173,10 @@ fn has_parent_dir_segment(path: &str) -> bool {
 }
 
 /// `origem:destino[:ro]` com a mesma forma aceita pelo engine: origem é um
-/// diretório absoluto existente no host (ou `~/...`, expandido para o HOME) e
-/// destino é um caminho absoluto dentro do container. Volumes nomeados não são
-/// suportados pelo engine; rejeite-os com `VolumeInvalid`.
+/// caminho absoluto existente no host (arquivo ou diretório; `~/...` é
+/// expandido para o HOME) e destino é um caminho absoluto dentro do container.
+/// Volumes nomeados não são suportados pelo engine; rejeite-os com
+/// `VolumeInvalid`.
 pub fn parse_volume_spec(spec: &str) -> Result<(String, String, bool), FieldError> {
     let s = spec.trim();
     if s.is_empty() {
@@ -198,14 +199,11 @@ pub fn parse_volume_spec(spec: &str) -> Result<(String, String, bool), FieldErro
     let target = parts[1].to_string();
     if !std::path::Path::new(&source).is_absolute()
         || has_parent_dir_segment(&source)
-        || !std::path::Path::new(&source).is_dir()
+        || !std::path::Path::new(&source).exists()
     {
         return Err(FieldError::VolumeInvalid);
     }
-    if !std::path::Path::new(&target).is_absolute()
-        || has_parent_dir_segment(&target)
-        || target == "/"
-    {
+    if !std::path::Path::new(&target).is_absolute() || has_parent_dir_segment(&target) {
         return Err(FieldError::VolumeInvalid);
     }
     Ok((source, target, read_only))
@@ -439,14 +437,30 @@ mod tests {
         assert_eq!(parsed.0, source);
         assert_eq!(parsed.1, "/src");
         assert!(parsed.2);
+        // Mesmas regras do engine: arquivo existente e destino "/" são aceitos.
+        let file_source = dir.join("hosts");
+        std::fs::write(&file_source, b"127.0.0.1 localhost").expect("file");
+        assert!(
+            validate_volume_spec(&format!("{}:/etc/hosts:ro", file_source.to_string_lossy()))
+                .is_ok()
+        );
+        assert!(validate_volume_spec(&format!("{source}:/")).is_ok());
         // O motor só aceita bind absoluto existente; nome de volume e `~`
-        // cru (sem existir no HOME) são rejeitados com erro acionável.
+        // apontando para caminho inexistente são rejeitados.
         assert_eq!(
             validate_volume_spec("pgdata:/var/lib/postgresql/data"),
             Err(FieldError::VolumeInvalid)
         );
+        let missing_home = format!(
+            "~/podstack-missing-{}-{}:/src:ro",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        );
         assert_eq!(
-            validate_volume_spec("~/src:/src:ro"),
+            validate_volume_spec(&missing_home),
             Err(FieldError::VolumeInvalid)
         );
         assert_eq!(
