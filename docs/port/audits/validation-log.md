@@ -306,3 +306,91 @@ Binários de `target/debug`:
 
 - Aprovação interativa de tool destrutiva via MCP (testes unitários cobrem `--yes`/política);
   runtime GUI/Wayland, screenshots, QEMU/KVM reais, RPM/DEB.
+
+---
+
+## Audit 3 — pós-correções (HEAD `fae4710`)
+
+> **Data:** 2026-12-25 · branch `feat/rust-gpui-port`, HEAD `fae4710` (resoluções
+> Must 1–4, Should 5–15 e flake de `podstack-core` em `docs/port/audits/audit-3.md`);
+> árvore sem alterações de fonte nesta validação; `Cargo.lock` sem diff. Limites:
+> `CARGO_BUILD_JOBS=2`, `CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_TARGET_DIR=.../target`,
+> comandos sequenciais com `timeout`.
+
+### Matriz PASS/FAIL
+
+| Etapa / alvo | Resultado | Evidência |
+|---|---|---|
+| `git status` | **PASS** | árvore limpa; `target-mcp/` presente e coberto pelo `.gitignore:49` (`!! target-mcp/`, não `??`); `Cargo.lock` sem diff |
+| `cargo fmt --all -- --check` | **PASS** | exit 0, 0 diffs |
+| `cargo check --workspace --exclude podstack-gui --all-targets` | **PASS** | exit 0, 0 warnings (8,28 s) |
+| `cargo test --workspace --exclude podstack-gui -- --test-threads=2` | **PASS** | **184/184** em 28 suítes (0 falhas/ignorados; antes 174; +10 testes da auditoria) |
+| `cargo clippy --workspace --exclude podstack-gui --all-targets -- -D warnings` | **PASS** | **exit 0**, 0 warnings |
+| `cargo check -p podstack-gui --all-targets` | **PASS** | exit 0, 0 warnings (5,61 s) |
+| `cargo test -p podstack-gui --lib` (2×) | **PASS** | execução 1: **96/96**; execução 2: **96/96** (0 falhas) |
+| `cargo clippy -p podstack-gui --all-targets -- -D warnings` | **PASS** | **exit 0**, 0 warnings |
+| `cargo build -p podstack-gui -p podstack-daemon -p podstack` | **PASS** | exit 0 (16,16 s); binários/sha abaixo |
+| `fake-qemu`/`fake-virtiofsd` | **PASS** | `pgrep -af` vazio ao final dos testes non-GUI; nenhum processo remanescente, nada a matar |
+| Smoke curto Audit 3 | **PASS** | ver evidências abaixo (HOME/XDG/config/sockets temporários) |
+
+**Totais:** non-GUI **184/184** + GUI **96/96 × 2 = 192/192** = **376/376 testes**;
+**0 lints** em clippy `-D warnings` (non-GUI e GUI all-targets). Nenhuma falha de teste/lint.
+
+Binários de `target/debug`:
+- `podstack-gui`: 131.440.664 bytes, mtime `2026-12-25 10:09:23 -0300`,
+  sha256 `946761cb07b270a6b28397482abd0626f1da41b8165513c4275f6c6691a346bd`.
+- `podstackd`: 26.411.200 bytes, mtime `2026-12-25 10:09:14 -0300`,
+  sha256 `36cdfa67ba49ae1973a47ed21b7edf2f6c32222f1f6a82f3ca9d981355322d34`.
+- `podstack`: 7.310.208 bytes, mtime `2026-12-25 10:09:13 -0300`,
+  sha256 `4d545f7d3dbd64e17505f7b1f5524647e88b247b36733d2cb8abe4c887bc4282`.
+
+### `fake-qemu` vazado?
+
+- **Não.** Ao final de `cargo test --workspace --exclude podstack-gui -- --test-threads=2`,
+  `pgrep -af`/`ps` não mostraram nenhum `fake-qemu`/`fake-virtiofsd` remanescente e nenhum
+  `podstackd` de teste ficou vivo; nenhum processo teve de ser morto.
+
+### Smoke curto (daemon temp, HOME/XDG/config/sockets em `mktemp`; dados do usuário intactos)
+
+- **`system status --json` real** (Podman em `/run/user/1000/podman/podman.sock`,
+  `podman 6.2.1`): exit 0 em **199 ms** — `reachable:true`, `version:"6.2.1"`,
+  `apiVersion:"1.44"`, `mode:"rootless"`.
+- **`system status --json` offline** (config temp limpa, socket
+  `/tmp/nao-existe-audit3.sock`): exit 0 em **6 ms** — `reachable:false`, `version:null`,
+  `apiVersion:null`, `note:"socket do Podman indisponível"`.
+- **`settings.set`/`settings.get`** (`machines.default =
+  http://alice:s3cr3tPW@localhost/vm`): set/get exit 0; saída de ambos devolve
+  `http://alice:[REDACTED]@localhost/vm` e o segredo **não** aparece no stdout/stderr;
+  `config.json` persistido em modo **`0600`** (844 bytes na execução focada).
+- **`container list --json`**: Podman real → exit 0, `ok:true`, 0 itens; offline → exit 7,
+  `ok:false`, `code:"PODSTACK_ENGINE_UNAVAILABLE"` (`rpcCode:-32001`).
+- **`agent install claude-code` (user) + `doctor`/`status`**: exit 0; `doctor --json`
+  `ok:true` com checks `config`/`skill` em `[usuário]`; `status` scope `user`.
+- **`agent install claude-code --project` + `doctor`/`status`** (projeto temp, daemon com
+  `agent.sock` ativo): install exit 0; `doctor --client claude-code --json` **exit 0,
+  `ok:true`**, 0 warnings (checks `config`/`skill` em `[projeto]`, sem avisos falsos de
+  `~/.claude.json`/skill de usuário); `status` scope `project`, `configDrift:false`,
+  `skillPresent:true`, `scopes.project.installed:true`, `scopes.user.installed:false`.
+- **`container create --no-start`**: via `--dry-run --json` (sem mutação real) → exit 0,
+  `method:"containers.create"`, `params:{"image":"nginx:alpine","start":false}`;
+  `containers.create` real via MCP não foi executado (coberto por testes de argv/engine).
+- **`--max-output 50`** (`capabilities --json`): exit 0, stdout total **29 bytes**
+  (`{"ok":true,"truncated":true}`), dentro do cap de 50.
+- **`--raw` rejeitado**: `capabilities --json --raw` → **exit 2**, `PODSTACK_INVALID_PARAMS`
+  (`"--raw não é suportado: a redaction é sempre aplicada ..."`);
+  `container list --raw` → exit 2, stdout vazio.
+- **MCP (`podstack mcp serve --client claude-code`)**: `tools/list` → **69** tools únicas,
+  todas com `inputSchema`/`annotations`, primeira `podstack_status`; `tools/call
+  podstack_status` → `isError:false`, `ok:true`, `data.state:"ok"`; exit 0.
+- **`audit.export` path inválido**: path absoluto com `..` → **exit 2**,
+  `PODSTACK_INVALID_PARAMS` (`"o caminho não pode conter '..'"`), `escape.json` não criado;
+  path symlink para vítima → **exit 2**, `"o caminho não pode ser um symlink"`, vítima
+  permanece `ORIGINAL`.
+- **Limpeza:** daemons temp encerrados, temporários e scripts de validação removidos; nenhum
+  `fake-qemu`/`fake-virtiofsd`/`podstackd` de teste restante; nenhum dado do usuário tocado.
+
+### Não verificado nesta rodada
+
+- `containers.create start:false` real no engine/MCP (validado por `--dry-run` no CLI e testes
+  unitários de argv/params/engine); aprovação interativa de tool destrutiva via MCP; runtime
+  GUI/Wayland, screenshots, QEMU/KVM reais, RPM/DEB.
