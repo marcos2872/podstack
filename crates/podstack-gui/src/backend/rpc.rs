@@ -262,7 +262,6 @@ pub struct MachineCreateSpec {
     pub memory_mib: u64,
     pub disk_gib: u64,
     pub user: String,
-    pub ssh: bool,
     pub forward_ssh_agent: bool,
     pub isolated: bool,
     pub cloud_init: Option<String>,
@@ -285,7 +284,6 @@ impl MachineCreateSpec {
             json!(self.disk_gib.saturating_mul(1024 * 1024 * 1024)),
         );
         map.insert("user".into(), json!(self.user));
-        map.insert("ssh".into(), json!(self.ssh));
         map.insert("forwardSshAgent".into(), json!(self.forward_ssh_agent));
         map.insert("isolated".into(), json!(self.isolated));
         if let Some(cloud_init) = self.cloud_init.as_ref().filter(|s| !s.trim().is_empty()) {
@@ -1932,7 +1930,6 @@ mod tests {
             memory_mib: 4096,
             disk_gib: 40,
             user: "dev".into(),
-            ssh: true,
             forward_ssh_agent: false,
             isolated: false,
             cloud_init: None,
@@ -1943,7 +1940,8 @@ mod tests {
         assert_eq!(params["distro"], "ubuntu:24.04");
         assert_eq!(params["memoryBytes"], 4096u64 * 1024 * 1024);
         assert_eq!(params["diskBytes"], 40u64 * 1024 * 1024 * 1024);
-        assert_eq!(params["ssh"], true);
+        assert!(params.get("ssh").is_none());
+        assert_eq!(params["forwardSshAgent"], false);
         assert!(params.get("userData").is_none());
         let updated = machine_update_params("m1", 4, 4096, 80);
         assert_eq!(updated["cpus"], 4);
@@ -1969,7 +1967,6 @@ mod tests {
             memory_mib: 8192,
             disk_gib: 80,
             user: "dev".into(),
-            ssh: true,
             forward_ssh_agent: false,
             isolated: false,
             cloud_init: Some("#cloud-config\npackages: []".into()),

@@ -85,6 +85,10 @@ aplicados no `AppModel` com `cx.notify()`.
 - **Polling**: listas atualizam a cada 5 s (10 s offline) com backoff
   exponencial até 60 s; `inflight: HashSet<ResourceKind>` garante no máximo
   uma chamada de leitura por recurso; `F5`/botões forçam refresh manual.
+  `AgentsLoad` (`settings.get` + `agent.connections.list` +
+  `agent.approvals.list`) roda em **todas** as rotas a cada ciclo (uma única
+  vez, sem duplicar na tela Agentes) e ao reconectar/abrir, para abrir o
+  diálogo/cartão de aprovação e atualizar badge/sidebar/status em qualquer tela.
 - **Métodos usados**: `system.status`, `containers.list|inspect|start|stop|
   restart|pause|unpause|remove|create|logs.subscribe|stats.subscribe|
   files.list`, `images.list|pull|remove|prune`, `volumes.list|create|remove|
@@ -159,9 +163,10 @@ aplicados no `AppModel` com `cx.notify()`.
   Todas/Em execução/Paradas, ordenação, ações na linha (iniciar/parar, SSH,
   menu de contexto), clique/Enter abre o detalhe. Diálogo **Nova máquina**
   (840, 2 colunas): nome, distro/versão, CPUs, memória GiB, disco GiB, usuário,
-  SSH, encaminhar SSH agent, modo isolado (desabilita agent e explica), opções
+  encaminhar SSH agent, modo isolado (desabilita agent e explica), opções
   avançadas com cloud-init; validações RFC 1123 único, CPUs 1–256, memória/
-  disco ≥1 GiB, usuário Linux.
+  disco ≥1 GiB, usuário Linux. O daemon sempre provisiona SSH local para
+  administração da machine (contrato `machines.create` não tem flag de SSH).
 - **Detalhe da máquina** (`/machines/:id`, D15): breadcrumb "← Máquinas",
   status, ações Parar/Iniciar, SSH (terminal externo), Clonar, Editar
   recursos, Excluir (confirmação); abas **Visão geral** (StatCards CPU/

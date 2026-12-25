@@ -497,22 +497,6 @@ impl AppModel {
                         .child(
                             checkbox(
                                 theme,
-                                "machine-ssh",
-                                form.ssh,
-                                false,
-                                t!("Acesso SSH").to_string(),
-                                false,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(DialogState::NewMachine(f)) = this.dialog.as_mut() {
-                                    f.ssh = !f.ssh;
-                                }
-                                cx.notify();
-                            })),
-                        )
-                        .child(
-                            checkbox(
-                                theme,
                                 "machine-agent",
                                 form.forward_ssh_agent && !form.isolated,
                                 false,

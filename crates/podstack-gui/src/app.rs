@@ -326,7 +326,6 @@ pub struct MachineForm {
     pub memory_gib: String,
     pub disk_gib: String,
     pub user: String,
-    pub ssh: bool,
     pub forward_ssh_agent: bool,
     pub isolated: bool,
     pub cloud_init: String,
@@ -344,7 +343,6 @@ impl Default for MachineForm {
             memory_gib: "4".to_string(),
             disk_gib: "40".to_string(),
             user: "dev".to_string(),
-            ssh: true,
             forward_ssh_agent: false,
             isolated: false,
             cloud_init: String::new(),
@@ -728,6 +726,66 @@ pub fn save_gui_prefs(path: &Path, prefs: &GuiPrefs) -> io::Result<()> {
     Ok(())
 }
 
+/// Comandos de polling de base para cada rota. `AgentsLoad` roda em todas as
+/// rotas para detectar aprovações pendentes fora da tela Agentes; em Agents a
+/// lista é emitida uma única vez (sem request duplicado).
+pub fn base_poll_commands(route: &Route) -> Vec<BackendCommand> {
+    let mut commands = vec![BackendCommand::AgentsLoad];
+    match route {
+        Route::Home => {
+            commands.push(BackendCommand::ContainersList);
+            commands.push(BackendCommand::MachinesList);
+        }
+        Route::Containers => commands.push(BackendCommand::ContainersList),
+        Route::Images => commands.push(BackendCommand::ImagesList),
+        Route::Volumes => commands.push(BackendCommand::VolumesList),
+        Route::Networks => commands.push(BackendCommand::NetworksList),
+        Route::Machines => commands.push(BackendCommand::MachinesList),
+        Route::MachineDetail(id) => commands.push(BackendCommand::MachineDetail { id: id.clone() }),
+        Route::Agents | Route::Settings => {}
+    }
+    commands
+}
+
+/// Reserva o recurso do comando no conjunto de requests em voo; `false`
+/// impede duplicar um request enquanto o anterior não respondeu.
+pub fn reserve_inflight(inflight: &mut HashSet<ResourceKind>, command: &BackendCommand) -> bool {
+    inflight.insert(command.resource())
+}
+
+/// Mantém o diálogo atual se ainda pendente; caso contrário abre o primeiro
+/// pedido destrutivo quando o usuário não está digitando.
+pub fn reconcile_approval_dialog(
+    approvals: &[ApprovalVm],
+    current_dialog_id: Option<&str>,
+    typing: bool,
+) -> Option<String> {
+    if let Some(id) = current_dialog_id {
+        if approvals.iter().any(|a| a.id == id) {
+            return Some(id.to_string());
+        }
+    }
+    if typing {
+        return None;
+    }
+    approvals
+        .first()
+        .filter(|a| a.is_destructive())
+        .map(|a| a.id.clone())
+}
+
+/// Remove o pedido decidido da fila e fecha o diálogo se era o exibido.
+pub fn apply_approval_decision(
+    approvals: &mut Vec<ApprovalVm>,
+    dialog_id: &mut Option<String>,
+    decided_id: &str,
+) {
+    approvals.retain(|a| a.id != decided_id);
+    if dialog_id.as_deref() == Some(decided_id) {
+        *dialog_id = None;
+    }
+}
+
 impl AppModel {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let locale = choose_initial_locale();
@@ -988,7 +1046,7 @@ impl AppModel {
 
     pub fn request(&mut self, command: BackendCommand) -> bool {
         let kind = command.resource();
-        if !self.inflight.insert(kind) {
+        if !reserve_inflight(&mut self.inflight, &command) {
             return false;
         }
         if !self.backend.send(command) {
@@ -1141,9 +1199,11 @@ impl AppModel {
     }
 
     fn poll_refresh(&mut self) {
+        for command in base_poll_commands(&self.route) {
+            self.request(command);
+        }
         match self.route.clone() {
             Route::Containers => {
-                self.request(BackendCommand::ContainersList);
                 let Some(id) = self.selected_container_id.clone() else {
                     return;
                 };
@@ -1154,39 +1214,19 @@ impl AppModel {
                     self.request(BackendCommand::ContainerLogs { id, tail: 500 });
                 }
             }
-            Route::Images => {
-                self.request(BackendCommand::ImagesList);
-            }
-            Route::Volumes => {
-                self.request(BackendCommand::VolumesList);
-            }
-            Route::Networks => {
-                self.request(BackendCommand::NetworksList);
-            }
-            Route::Machines => {
-                self.request(BackendCommand::MachinesList);
-            }
             Route::MachineDetail(id) => {
-                self.request(BackendCommand::MachineDetail { id: id.clone() });
                 if self.machine_tab == MachineTab::Logs {
                     self.request(BackendCommand::MachineLogs { id });
                 }
             }
-            Route::Agents => {
-                self.request(BackendCommand::AgentsLoad);
-                if self.agents_tab == AgentsTab::Audit && self.audit_follow {
-                    self.request(BackendCommand::AuditQuery {
-                        since: None,
-                        actor: self.audit_client.clone(),
-                        result: None,
-                    });
-                }
+            Route::Agents if self.agents_tab == AgentsTab::Audit && self.audit_follow => {
+                self.request(BackendCommand::AuditQuery {
+                    since: None,
+                    actor: self.audit_client.clone(),
+                    result: None,
+                });
             }
-            Route::Home => {
-                self.request(BackendCommand::ContainersList);
-                self.request(BackendCommand::MachinesList);
-            }
-            Route::Settings => {}
+            _ => {}
         }
     }
 
@@ -1203,6 +1243,7 @@ impl AppModel {
                 agent_running,
             } => {
                 self.inflight.remove(&ResourceKind::System);
+                let was_offline = self.daemon.is_offline();
                 self.daemon = DaemonStatus::Online {
                     version: daemon_version,
                     engine_mode,
@@ -1216,6 +1257,9 @@ impl AppModel {
                     self.policy.mode = mode;
                 }
                 self.last_success = Some(self.now);
+                if was_offline {
+                    self.request(BackendCommand::AgentsLoad);
+                }
             }
             BackendEvent::Containers { items } => {
                 self.inflight.remove(&ResourceKind::Containers);
@@ -1225,6 +1269,7 @@ impl AppModel {
                 self.poll_failures = 0;
                 if matches!(self.daemon, DaemonStatus::Offline { .. }) {
                     self.daemon = DaemonStatus::Unknown;
+                    self.request(BackendCommand::AgentsLoad);
                 }
                 let visible = self.visible_container_ids();
                 self.container_sel.retain_existing(&visible);
@@ -1382,9 +1427,9 @@ impl AppModel {
             }
             BackendEvent::ApprovalDecided { id, decision } => {
                 self.inflight.remove(&ResourceKind::Approvals);
-                self.approvals.retain(|a| a.id != id);
-                if self.approval_dialog_id.as_deref() == Some(id.as_str()) {
-                    self.approval_dialog_id = None;
+                let had_dialog = self.approval_dialog_id.as_deref() == Some(id.as_str());
+                apply_approval_decision(&mut self.approvals, &mut self.approval_dialog_id, &id);
+                if had_dialog && self.approval_dialog_id.is_none() {
                     self.focus_request = Some(self.restore_focus_target());
                 }
                 if decision == ApprovalDecision::Deny {
@@ -1615,24 +1660,23 @@ impl AppModel {
     }
 
     fn after_approvals_changed(&mut self, cx: &mut Context<Self>) {
-        if let Some(id) = self.approval_dialog_id.clone() {
-            if !self.approvals.iter().any(|a| a.id == id) {
-                self.approval_dialog_id = None;
-            }
-        }
-        if self.approval_dialog_id.is_none() {
-            let typing =
-                self.dialog.is_some() || self.palette_open || !self.search_query.is_empty();
-            if let Some(first) = self.approvals.first().cloned() {
-                if first.is_destructive() && !typing {
-                    self.approval_dialog_id = Some(first.id.clone());
-                    // O modal de aprovação é a camada superior: fecha a folha F1 se aberta.
-                    self.show_shortcuts = false;
-                    self.focus_request = Some(FocusTarget::ApprovalDeny);
-                    self.announce(
-                        t!("Aprovação pendente: %{title}", title = first.title()).to_string(),
-                    );
-                }
+        let typing = self.dialog.is_some() || self.palette_open || !self.search_query.is_empty();
+        let previous = self.approval_dialog_id.clone();
+        let next = reconcile_approval_dialog(&self.approvals, previous.as_deref(), typing);
+        if next != previous {
+            self.approval_dialog_id = next;
+            if let Some(first) = self
+                .approval_dialog_id
+                .as_ref()
+                .and_then(|id| self.approvals.iter().find(|a| &a.id == id))
+                .cloned()
+            {
+                // O modal de aprovação é a camada superior: fecha a folha F1 se aberta.
+                self.show_shortcuts = false;
+                self.focus_request = Some(FocusTarget::ApprovalDeny);
+                self.announce(
+                    t!("Aprovação pendente: %{title}", title = first.title()).to_string(),
+                );
             }
         }
         if let Some(sel) = &self.selected_connection {
@@ -5078,7 +5122,6 @@ pub fn machine_spec_from_form(
         memory_mib: mem_gib * 1024,
         disk_gib,
         user: form.user.trim().to_string(),
-        ssh: form.ssh,
         forward_ssh_agent: if form.isolated {
             false
         } else {
@@ -5417,5 +5460,87 @@ mod tests {
             Err((3, FieldError::VolumeInvalid))
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn test_approval(id: &str, risk: podstack_core::policy::RiskClass) -> ApprovalVm {
+        ApprovalVm {
+            id: id.to_string(),
+            client: "Claude Code".into(),
+            session: String::new(),
+            capability: "containers.remove".into(),
+            action_label: "remover um container".into(),
+            target: "api".into(),
+            risk,
+            summary: "remover api".into(),
+            args_preview: "{}".into(),
+            command: None,
+            expires_at: Utc::now() + Duration::seconds(120),
+            created_at: None,
+        }
+    }
+
+    #[test]
+    fn approval_poll_runs_on_home_and_containers_without_duplicate_requests() {
+        use podstack_core::policy::RiskClass;
+        for route in [
+            Route::Home,
+            Route::Containers,
+            Route::Settings,
+            Route::Agents,
+        ] {
+            let commands = base_poll_commands(&route);
+            let agents: Vec<_> = commands
+                .iter()
+                .filter(|command| command.resource() == ResourceKind::Agents)
+                .collect();
+            assert_eq!(agents.len(), 1, "rota {route:?} deve pedir aprovações 1x");
+        }
+        // Home e Containers pedem aprovações e também seus recursos de tela.
+        let home = base_poll_commands(&Route::Home);
+        assert!(home
+            .iter()
+            .any(|command| command.resource() == ResourceKind::Agents));
+        assert!(home
+            .iter()
+            .any(|command| command.resource() == ResourceKind::Containers));
+        let containers = base_poll_commands(&Route::Containers);
+        assert!(containers
+            .iter()
+            .any(|command| command.resource() == ResourceKind::Agents));
+
+        // Request em voo não é reenviado no ciclo seguinte (sem spam).
+        let mut inflight = HashSet::new();
+        for command in &home {
+            assert!(reserve_inflight(&mut inflight, command));
+        }
+        for command in base_poll_commands(&Route::Home) {
+            assert!(!reserve_inflight(&mut inflight, &command));
+        }
+
+        // Aprovação destrutiva detectada fora de Agentes abre o diálogo;
+        // decisão remove o pedido e fecha o diálogo.
+        let mut approvals = vec![test_approval("apr_1", RiskClass::Destructive)];
+        let mut dialog = reconcile_approval_dialog(&approvals, None, false);
+        assert_eq!(dialog.as_deref(), Some("apr_1"));
+        assert_eq!(
+            reconcile_approval_dialog(&approvals, dialog.as_deref(), false).as_deref(),
+            Some("apr_1")
+        );
+        // Enquanto digita, cartão persiste sem abrir modal.
+        assert_eq!(reconcile_approval_dialog(&approvals, None, true), None);
+
+        apply_approval_decision(&mut approvals, &mut dialog, "apr_1");
+        assert!(approvals.is_empty());
+        assert_eq!(dialog, None);
+
+        // Decidir outro pedido não fecha o diálogo atual.
+        let mut approvals = vec![
+            test_approval("a", RiskClass::Destructive),
+            test_approval("b", RiskClass::Destructive),
+        ];
+        let mut dialog = Some("a".to_string());
+        apply_approval_decision(&mut approvals, &mut dialog, "b");
+        assert_eq!(approvals.len(), 1);
+        assert_eq!(dialog.as_deref(), Some("a"));
     }
 }
