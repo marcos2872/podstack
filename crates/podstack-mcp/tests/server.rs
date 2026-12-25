@@ -46,6 +46,7 @@ fn resp_for(messages: &[Value], id: i64) -> &Value {
 
 #[tokio::test]
 async fn protocol_eras_discover_initialize_ping_and_errors() {
+    let _env = ENV_LOCK.lock().await;
     let mut server = McpServer::new("claude-code", Some("in-process"));
 
     // JSON malformado → -32700
@@ -120,6 +121,7 @@ async fn protocol_eras_discover_initialize_ping_and_errors() {
 
 #[tokio::test]
 async fn tools_list_has_69_deterministic_tools() {
+    let _env = ENV_LOCK.lock().await;
     let mut server = McpServer::new("test", Some("in-process"));
     let line = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"#;
     let out = server.handle_line(line).await;
@@ -142,6 +144,7 @@ async fn tools_list_has_69_deterministic_tools() {
 
 #[tokio::test]
 async fn tools_call_validation_unknown_tool_and_stub_error() {
+    let _env = ENV_LOCK.lock().await;
     let mut server = McpServer::new("test", Some("in-process"));
 
     // tool desconhecida → erro JSON-RPC -32602

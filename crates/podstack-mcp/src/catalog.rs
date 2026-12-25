@@ -2012,12 +2012,16 @@ fn build_argv_raw(cap_id: &str, args: &Value) -> Result<Vec<String>, ArgvError> 
         }
         "compose.up" => {
             argv.extend(["compose", "up"].map(String::from));
-            if let Some(project_dir) = arg_str(args, "projectDir") {
-                argv.push(project_dir.into());
-            } else if let Some(file) = arg_str(args, "file") {
-                push_flag_value(&mut argv, "--file", file);
-            } else {
+            let project_dir = arg_str(args, "projectDir");
+            let file = arg_str(args, "file");
+            if project_dir.is_none() && file.is_none() {
                 return Err(ArgvError("projectDir ou file obrigatório".into()));
+            }
+            if let Some(project_dir) = project_dir {
+                argv.push(project_dir.into());
+            }
+            if let Some(file) = file {
+                push_flag_value(&mut argv, "--file", file);
             }
             if let Some(services) = args.get("services").and_then(Value::as_array) {
                 for service in services.iter().filter_map(Value::as_str) {

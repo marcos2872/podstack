@@ -10,6 +10,32 @@ use podstack_protocol::{read_line_frame, write_frame};
 use serde_json::{json, Value};
 use tokio::net::UnixListener;
 
+struct EnvGuard {
+    saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
+}
+
+impl EnvGuard {
+    fn capture(keys: &[&'static str]) -> Self {
+        Self {
+            saved: keys
+                .iter()
+                .map(|key| (*key, std::env::var_os(key)))
+                .collect(),
+        }
+    }
+}
+
+impl Drop for EnvGuard {
+    fn drop(&mut self) {
+        for (key, value) in self.saved.drain(..) {
+            match value {
+                Some(value) => std::env::set_var(key, value),
+                None => std::env::remove_var(key),
+            }
+        }
+    }
+}
+
 fn sample_args(id: &str) -> (serde_json::Value, Vec<&'static str>) {
     match id {
         "system.status" => (json!({}), vec!["podstack", "system", "status", "--json"]),
@@ -893,6 +919,9 @@ fn mcp_argv_matches_cli_forms_for_previously_broken_tools() {
 #[tokio::test]
 async fn every_tool_argv_reaches_real_cli_parser() {
     let dir = tempfile::tempdir().expect("tempdir");
+    let _context_env = EnvGuard::capture(&["PODSTACK_CONTEXT_FILE"]);
+    let context_file = dir.path().join("contexts.json");
+    std::env::set_var("PODSTACK_CONTEXT_FILE", &context_file);
     let socket = dir.path().join("control.sock");
     let compose_file = dir.path().join("compose.yaml");
     std::fs::write(&compose_file, "services: {}\n").expect("compose file");
@@ -1032,6 +1061,17 @@ async fn every_tool_argv_reaches_real_cli_parser() {
         }
     }
 
+    // `contexts.select` deve gravar só no arquivo temporário isolado.
+    let contexts: Value = serde_json::from_str(
+        &std::fs::read_to_string(&context_file).expect("contexts.json temporário"),
+    )
+    .expect("contexts.json válido");
+    assert_eq!(contexts["current"], json!("linux"));
+    assert_eq!(
+        contexts["contexts"]["linux"]["socket"],
+        json!(socket.to_string_lossy())
+    );
+
     // compose.up com --file: projectPath derivado do arquivo e file preservado.
     let argv = catalog::build_argv(
         "podstack_compose_up",
@@ -1069,6 +1109,36 @@ async fn every_tool_argv_reaches_real_cli_parser() {
         failures.is_empty(),
         "mismatches:\n{}",
         failures.join("\n---\n")
+    );
+}
+
+#[test]
+fn compose_up_keeps_file_override_with_project_dir() {
+    let argv = catalog::build_argv(
+        "podstack_compose_up",
+        &json!({
+            "projectDir": "/tmp/app",
+            "file": "compose.override.yaml",
+            "services": ["web"],
+            "detach": true
+        }),
+    )
+    .expect("argv compose.up projectDir+file");
+    assert_eq!(
+        argv,
+        vec![
+            "podstack",
+            "compose",
+            "up",
+            "/tmp/app",
+            "--file",
+            "compose.override.yaml",
+            "--service",
+            "web",
+            "--detach",
+            "--yes",
+            "--json"
+        ]
     );
 }
 
