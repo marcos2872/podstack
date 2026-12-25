@@ -11,8 +11,9 @@ use podstack_protocol::codes;
 use serde_json::Value;
 use std::fs::{self, File};
 use std::io::{self, Cursor, Read};
-use std::os::unix::fs::{symlink, PermissionsExt};
+use std::os::unix::fs::{symlink, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
 pub const MAX_BUILD_CONTEXT_BYTES: u64 = 512 * 1024 * 1024;
@@ -379,17 +380,35 @@ fn append_dir_entry(
     Ok(())
 }
 
-/// Exporta o conteúdo do mountpoint para `.tar.zst` (zstd nível 3).
+/// Exporta o conteúdo do mountpoint para `.tar.zst` (zstd nível 3), gravando
+/// em temporário irmão `0600` e publicando com rename atômico só no sucesso.
 pub fn export_dir_tar_zstd(root: &Path, destination: &Path) -> HandlerResult<()> {
-    if let Some(parent) = destination.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)
-                .map_err(|err| io_error("Não foi possível criar o diretório de destino.", err))?;
-        }
+    let parent = destination
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    if parent != Path::new(".") {
+        fs::create_dir_all(parent)
+            .map_err(|err| io_error("Não foi possível criar o diretório de destino.", err))?;
     }
+    let file_name = destination
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "volume.tar.zst".to_string());
+    static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+    let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(
+        ".{file_name}.podstack-tmp-{}-{seq}",
+        std::process::id()
+    ));
     let result: HandlerResult<()> = (|| {
-        let file = File::create(destination)
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)
             .map_err(|err| io_error("Não foi possível criar o arquivo do volume.", err))?;
+        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
         let encoder = zstd::stream::write::Encoder::new(file, 3)
             .map_err(|err| archive_error("Falha ao inicializar o compressor zstd.", err))?;
         let mut builder = tar::Builder::new(encoder);
@@ -402,19 +421,67 @@ pub fn export_dir_tar_zstd(root: &Path, destination: &Path) -> HandlerResult<()>
         let encoder = builder
             .into_inner()
             .map_err(|err| archive_error("Falha ao finalizar o tar do volume.", err))?;
-        encoder
+        let mut file = encoder
             .finish()
             .map_err(|err| archive_error("Falha ao finalizar o zstd do volume.", err))?;
+        use std::io::Write;
+        file.flush()
+            .map_err(|err| io_error("Não foi possível finalizar o arquivo do volume.", err))?;
+        file.sync_all()
+            .map_err(|err| io_error("Não foi possível sincronizar o arquivo do volume.", err))?;
         Ok(())
     })();
-    if result.is_err() {
-        let _ = fs::remove_file(destination);
+    if let Err(err) = result {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
     }
-    result
+    let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+    if let Err(err) = fs::rename(&tmp, destination) {
+        let _ = fs::remove_file(&tmp);
+        return Err(io_error(
+            "Não foi possível finalizar o arquivo do volume.",
+            err,
+        ));
+    }
+    Ok(())
 }
 
-/// Extrai `.tar.zst` no mountpoint rejeitando caminhos absolutos, `..` e symlinks.
+fn ensure_safe_volume_dirs(root: &Path, components: &[&str]) -> HandlerResult<PathBuf> {
+    let mut current = root.to_path_buf();
+    for component in components {
+        current.push(component);
+        match fs::symlink_metadata(&current) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err(invalid_params_detail(
+                        "Symlink existente no volume não é permitido.",
+                        component.to_string(),
+                    ));
+                }
+                if !meta.is_dir() {
+                    return Err(invalid_params_detail(
+                        "Conflito: componente existente no volume não é diretório.",
+                        component.to_string(),
+                    ));
+                }
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                fs::create_dir(&current)
+                    .map_err(|err| io_error("Não foi possível criar diretório no volume.", err))?;
+                let _ = fs::set_permissions(&current, fs::Permissions::from_mode(0o755));
+            }
+            Err(err) => return Err(io_error("Falha ao inspecionar o volume.", err)),
+        }
+    }
+    Ok(current)
+}
+
+/// Extrai `.tar.zst` no mountpoint rejeitando caminhos absolutos, `..`,
+/// symlinks/hardlinks e symlinks já existentes no volume; arquivos são
+/// gravados em temporário irmão e publicados com rename atômico.
 pub fn import_tar_zstd_into(root: &Path, source: &Path) -> HandlerResult<()> {
+    let root = fs::canonicalize(root)
+        .map_err(|err| io_error("Não foi possível resolver o mountpoint do volume.", err))?;
     let file = File::open(source).map_err(|err| {
         coded_error(
             codes::JSONRPC_INTERNAL_ERROR,
@@ -431,6 +498,7 @@ pub fn import_tar_zstd_into(root: &Path, source: &Path) -> HandlerResult<()> {
     let entries = archive
         .entries()
         .map_err(|err| archive_error("Falha ao abrir o arquivo do volume.", err))?;
+    static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
     for entry in entries {
         let mut entry =
             entry.map_err(|err| archive_error("Falha ao ler o arquivo do volume.", err))?;
@@ -439,6 +507,12 @@ pub fn import_tar_zstd_into(root: &Path, source: &Path) -> HandlerResult<()> {
             .map_err(|err| archive_error("Falha ao ler o arquivo do volume.", err))?
             .to_string_lossy()
             .into_owned();
+        if raw_path.chars().any(|c| c.is_control()) {
+            return Err(invalid_params_detail(
+                "O arquivo contém caminhos inseguros.",
+                raw_path,
+            ));
+        }
         let relative = normalize_entry_name(&raw_path);
         if relative.is_empty() || relative == "." {
             continue;
@@ -449,30 +523,92 @@ pub fn import_tar_zstd_into(root: &Path, source: &Path) -> HandlerResult<()> {
                 relative,
             ));
         }
-        let entry_type = entry.header().entry_type();
-        if entry_type.is_symlink() || entry_type.is_hard_link() {
+        let components: Vec<&str> = relative
+            .split('/')
+            .filter(|part| !part.is_empty())
+            .collect();
+        if components.is_empty()
+            || components
+                .iter()
+                .any(|part| *part == "." || *part == ".." || part.contains('\0'))
+        {
             return Err(invalid_params_detail(
-                "Symlinks não são suportados na importação.",
+                "O arquivo contém caminhos inseguros.",
                 relative,
             ));
         }
-        let target = root.join(&relative);
+        let entry_type = entry.header().entry_type();
+        if entry_type.is_symlink() || entry_type.is_hard_link() {
+            return Err(invalid_params_detail(
+                "Symlinks e hardlinks não são suportados na importação.",
+                relative,
+            ));
+        }
         if entry_type.is_dir() {
-            fs::create_dir_all(&target)
-                .map_err(|err| io_error("Não foi possível criar diretório no volume.", err))?;
+            let dir_components = &components[..];
+            let target = root.join(dir_components.join("/"));
+            if let Ok(meta) = fs::symlink_metadata(&target) {
+                if meta.file_type().is_symlink() || !meta.is_dir() {
+                    return Err(invalid_params_detail(
+                        "Symlink ou conflito no diretório de destino do volume.",
+                        relative,
+                    ));
+                }
+            }
+            ensure_safe_volume_dirs(&root, dir_components)?;
             continue;
         }
         if !entry_type.is_file() {
             continue;
         }
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|err| io_error("Não foi possível criar diretório no volume.", err))?;
+        let parent_components = &components[..components.len() - 1];
+        let parent = ensure_safe_volume_dirs(&root, parent_components)?;
+        let target = parent.join(components[components.len() - 1]);
+        if let Ok(meta) = fs::symlink_metadata(&target) {
+            if meta.file_type().is_symlink() {
+                return Err(invalid_params_detail(
+                    "Symlink existente no destino do volume.",
+                    relative,
+                ));
+            }
+            if meta.is_dir() {
+                return Err(invalid_params_detail(
+                    "Conflito: arquivo do tar sobre diretório existente.",
+                    relative,
+                ));
+            }
         }
-        let mut output = File::create(&target)
-            .map_err(|err| io_error("Não foi possível escrever o arquivo no volume.", err))?;
-        io::copy(&mut entry, &mut output)
-            .map_err(|err| archive_error("Falha ao extrair o volume.", err))?;
+        let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let tmp = parent.join(format!(".podstack-import-{}-{seq}.tmp", std::process::id()));
+        let write_result: HandlerResult<()> = (|| {
+            let mut output = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&tmp)
+                .map_err(|err| io_error("Não foi possível escrever o arquivo no volume.", err))?;
+            io::copy(&mut entry, &mut output)
+                .map_err(|err| archive_error("Falha ao extrair o volume.", err))?;
+            use std::io::Write;
+            output
+                .flush()
+                .map_err(|err| io_error("Não foi possível finalizar o arquivo no volume.", err))?;
+            output.sync_all().map_err(|err| {
+                io_error("Não foi possível sincronizar o arquivo no volume.", err)
+            })?;
+            Ok(())
+        })();
+        if let Err(err) = write_result {
+            let _ = fs::remove_file(&tmp);
+            return Err(err);
+        }
+        if let Err(err) = fs::rename(&tmp, &target) {
+            let _ = fs::remove_file(&tmp);
+            return Err(io_error(
+                "Não foi possível finalizar o arquivo no volume.",
+                err,
+            ));
+        }
     }
     Ok(())
 }
@@ -524,4 +660,132 @@ fn copy_entry(source: &Path, destination: &Path) -> HandlerResult<()> {
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn tar_zstd(entries: &[(&str, tar::EntryType, &[u8])]) -> Vec<u8> {
+        let mut builder = tar::Builder::new(Vec::new());
+        for (name, kind, data) in entries {
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(*kind);
+            header.set_size(data.len() as u64);
+            header.set_mode(0o644);
+            header.set_mtime(0);
+            if *kind == tar::EntryType::Link {
+                header.set_link_name("../outside").unwrap();
+            }
+            header.set_cksum();
+            builder
+                .append_data(&mut header, *name, std::io::Cursor::new(data.to_vec()))
+                .unwrap();
+        }
+        let tar_bytes = builder.into_inner().unwrap();
+        let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), 3).unwrap();
+        encoder.write_all(&tar_bytes).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    #[test]
+    fn export_failure_preserves_existing_destination_and_cleans_temp() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("backup.tar.zst");
+        fs::write(&dest, b"old-backup").unwrap();
+        let missing_root = dir.path().join("does-not-exist");
+        let err = export_dir_tar_zstd(&missing_root, &dest).unwrap_err();
+        assert_eq!(
+            err.data
+                .as_ref()
+                .and_then(|data| data.get("code"))
+                .and_then(|code| code.as_str()),
+            Some("PODSTACK_IO_ERROR")
+        );
+        assert_eq!(fs::read(&dest).unwrap(), b"old-backup");
+        let leftovers: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().contains("podstack-tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "temporário vazou: {leftovers:?}");
+    }
+
+    #[test]
+    fn import_rejects_existing_symlink_component_and_final_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("volume");
+        let outside = dir.path().join("outside");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        let link = root.join("sub");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        let archive = dir.path().join("evil.tar.zst");
+        fs::write(
+            &archive,
+            tar_zstd(&[("sub/evil.txt", tar::EntryType::Regular, b"pwn")]),
+        )
+        .unwrap();
+        let err = import_tar_zstd_into(&root, &archive).unwrap_err();
+        assert_eq!(err.error_code(), "PODSTACK_INVALID_PARAMS");
+        assert!(!outside.join("evil.txt").exists());
+
+        let victim = outside.join("victim.txt");
+        fs::write(&victim, b"old").unwrap();
+        let final_link = root.join("target.txt");
+        std::os::unix::fs::symlink(&victim, &final_link).unwrap();
+        let archive2 = dir.path().join("evil2.tar.zst");
+        fs::write(
+            &archive2,
+            tar_zstd(&[("target.txt", tar::EntryType::Regular, b"new")]),
+        )
+        .unwrap();
+        let err = import_tar_zstd_into(&root, &archive2).unwrap_err();
+        assert_eq!(err.error_code(), "PODSTACK_INVALID_PARAMS");
+        assert_eq!(fs::read(&victim).unwrap(), b"old");
+    }
+
+    #[test]
+    fn import_rejects_tar_symlink_and_hardlink_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("volume");
+        fs::create_dir_all(&root).unwrap();
+        let symlink_archive = dir.path().join("symlink.tar.zst");
+        fs::write(
+            &symlink_archive,
+            tar_zstd(&[("link", tar::EntryType::Symlink, b"")]),
+        )
+        .unwrap();
+        let err = import_tar_zstd_into(&root, &symlink_archive).unwrap_err();
+        assert_eq!(err.error_code(), "PODSTACK_INVALID_PARAMS");
+        assert!(!root.join("link").exists());
+
+        let hardlink_archive = dir.path().join("hardlink.tar.zst");
+        fs::write(
+            &hardlink_archive,
+            tar_zstd(&[("hard", tar::EntryType::Link, b"")]),
+        )
+        .unwrap();
+        let err = import_tar_zstd_into(&root, &hardlink_archive).unwrap_err();
+        assert_eq!(err.error_code(), "PODSTACK_INVALID_PARAMS");
+        assert!(!root.join("hard").exists());
+    }
+
+    #[test]
+    fn import_rejects_existing_non_directory_conflict() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("volume");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("file"), b"file").unwrap();
+        let archive = dir.path().join("conflict.tar.zst");
+        fs::write(
+            &archive,
+            tar_zstd(&[("file/child.txt", tar::EntryType::Regular, b"x")]),
+        )
+        .unwrap();
+        let err = import_tar_zstd_into(&root, &archive).unwrap_err();
+        assert_eq!(err.error_code(), "PODSTACK_INVALID_PARAMS");
+        assert_eq!(fs::read(root.join("file")).unwrap(), b"file");
+    }
 }

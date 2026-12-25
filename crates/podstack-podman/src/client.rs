@@ -361,7 +361,8 @@ impl LibpodClient {
         Err(self.map_http_error(&error_response, "Falha ao abrir stream no Podman."))
     }
 
-    /// Baixa um endpoint binário diretamente para um arquivo do host.
+    /// Baixa um endpoint binário para um arquivo temporário irmão e só
+    /// publica no destino com rename atômico após sucesso.
     pub async fn download_to_file(
         &self,
         suffix: &str,
@@ -370,6 +371,10 @@ impl LibpodClient {
         timeout: Duration,
         max_bytes: u64,
     ) -> HandlerResult<u64> {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use tokio::io::AsyncWriteExt;
+
         if destination.trim().is_empty() {
             return Err(crate::util::invalid_params("Informe o arquivo de destino."));
         }
@@ -377,22 +382,41 @@ impl LibpodClient {
             .stream(Method::GET, suffix, query, None, timeout)
             .await?;
         let path = std::path::Path::new(destination);
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                tokio::fs::create_dir_all(parent).await.map_err(|err| {
-                    crate::util::internal_error(
-                        "Não foi possível criar o diretório de destino.",
-                        Some(err.to_string()),
-                    )
-                })?;
-            }
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| std::path::Path::new("."));
+        if parent != std::path::Path::new(".") {
+            tokio::fs::create_dir_all(parent).await.map_err(|err| {
+                crate::util::internal_error(
+                    "Não foi possível criar o diretório de destino.",
+                    Some(err.to_string()),
+                )
+            })?;
         }
-        let mut file = tokio::fs::File::create(path).await.map_err(|err| {
-            crate::util::internal_error(
-                "Não foi possível gravar o arquivo de destino.",
-                Some(err.to_string()),
-            )
-        })?;
+        let file_name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "download".to_string());
+        static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+        let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let tmp = parent.join(format!(
+            ".{file_name}.podstack-tmp-{}-{seq}",
+            std::process::id()
+        ));
+        let mut file = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)
+            .await
+            .map_err(|err| {
+                crate::util::internal_error(
+                    "Não foi possível gravar o arquivo de destino.",
+                    Some(err.to_string()),
+                )
+            })?;
+        let _ = tokio::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)).await;
         let mut total = 0u64;
         let result: HandlerResult<u64> = async {
             loop {
@@ -405,7 +429,6 @@ impl LibpodClient {
                                 Some(format!("limite: {max_bytes} bytes")),
                             ));
                         }
-                        use tokio::io::AsyncWriteExt;
                         file.write_all(&chunk).await.map_err(|err| {
                             internal_error(
                                 "Não foi possível gravar o arquivo de destino.",
@@ -423,18 +446,33 @@ impl LibpodClient {
                     }
                 }
             }
-            use tokio::io::AsyncWriteExt;
             file.flush().await.map_err(|err| {
                 internal_error(
                     "Não foi possível finalizar o arquivo de destino.",
                     Some(err.to_string()),
                 )
             })?;
+            file.sync_all().await.map_err(|err| {
+                internal_error(
+                    "Não foi possível sincronizar o arquivo de destino.",
+                    Some(err.to_string()),
+                )
+            })?;
             Ok(total)
         }
         .await;
-        if result.is_err() {
-            let _ = tokio::fs::remove_file(path).await;
+        drop(file);
+        if let Err(err) = result {
+            let _ = tokio::fs::remove_file(&tmp).await;
+            return Err(err);
+        }
+        let _ = tokio::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)).await;
+        if let Err(err) = tokio::fs::rename(&tmp, path).await {
+            let _ = tokio::fs::remove_file(&tmp).await;
+            return Err(crate::util::internal_error(
+                "Não foi possível finalizar o arquivo de destino.",
+                Some(err.to_string()),
+            ));
         }
         result
     }
@@ -508,5 +546,54 @@ impl LibpodClient {
             502 | 503 => engine_unavailable(redact_str(&message), detail_opt),
             _ => internal_error(redact_str(&message), detail_opt),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn download_to_file_failure_preserves_existing_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("podman.sock");
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf).await.unwrap();
+            // Declara 100 bytes e envia só 5, fechando em seguida.
+            stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nhello",
+                )
+                .await
+                .unwrap();
+            let _ = stream.shutdown().await;
+        });
+        let client = LibpodClient::new(socket.to_string_lossy().into_owned());
+        client.store_api_version("v5.0.0");
+        let dest = dir.path().join("backup.tar");
+        std::fs::write(&dest, b"old-backup").unwrap();
+        let err = client
+            .download_to_file(
+                "/containers/c/export",
+                &[],
+                &dest.to_string_lossy(),
+                Duration::from_secs(2),
+                1024,
+            )
+            .await
+            .expect_err("stream truncado deve falhar");
+        assert_eq!(err.error_code(), "PODSTACK_INTERNAL");
+        assert_eq!(std::fs::read(&dest).unwrap(), b"old-backup");
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().contains("podstack-tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "temporário vazou: {leftovers:?}");
+        let _ = server.await;
     }
 }
