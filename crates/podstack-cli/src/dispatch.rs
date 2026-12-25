@@ -205,6 +205,7 @@ impl App<'_> {
                         "read-only",
                         "expose-lan",
                         "start",
+                        "no-start",
                         "pull-if-missing",
                     ],
                     &[
@@ -269,7 +270,9 @@ impl App<'_> {
                 if parsed.has("expose-lan") {
                     params.insert("exposeLan".into(), json!(true));
                 }
-                if parsed.has("start") {
+                if parsed.has("no-start") {
+                    params.insert("start".into(), json!(false));
+                } else if parsed.has("start") {
                     params.insert("start".into(), json!(true));
                 }
                 let mut env_map = Map::new();

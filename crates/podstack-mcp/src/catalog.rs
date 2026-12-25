@@ -283,7 +283,10 @@ pub fn input_schema(cap_id: &str) -> Value {
                 ("memoryMb", int_min("Limite de memória em MiB.", 1)),
                 ("network", s("Rede do container.")),
                 ("labels", labels_s()),
-                ("start", b("Inicia após criar (default true no daemon).")),
+                (
+                    "start",
+                    b("Inicia após criar (default true; false cria parado)."),
+                ),
             ]),
             &["image"],
         ),
@@ -1461,8 +1464,12 @@ fn build_argv_raw(cap_id: &str, args: &Value) -> Result<Vec<String>, ArgvError> 
                 push_flag_value(&mut argv, "--network", network);
             }
             push_labels(&mut argv, args, "--label");
-            if arg_bool(args, "start") {
-                push_flag(&mut argv, "--start");
+            if let Some(start) = args.get("start").and_then(Value::as_bool) {
+                if start {
+                    push_flag(&mut argv, "--start");
+                } else {
+                    push_flag(&mut argv, "--no-start");
+                }
             }
             let command: Vec<String> = args
                 .get("command")

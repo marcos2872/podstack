@@ -143,7 +143,7 @@ env = { PODSTACK_AGENT_TOKEN_FILE = "/home/marcos/.local/share/podstack/agent/to
           "target": {"type": "string"}, "readOnly": {"type": "boolean", "default": false}}}},
       "restartPolicy": {"enum": ["no", "always", "unless-stopped", "on-failure"]},
       "cpus": {"type": "number"}, "memoryMb": {"type": "integer"}, "network": {"type": "string"},
-      "labels": {"type": "object", "additionalProperties": {"type": "string"}}, "start": {"type": "boolean"}
+      "labels": {"type": "object", "additionalProperties": {"type": "string"}}, "start": {"type": "boolean", "default": true, "description": "false cria o container parado"}
     }
   },
   "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false}

@@ -791,6 +791,27 @@ async fn container_create_lifecycle_logs_stats_exec_files_and_misc() {
         json!(["nginx", "-g", "daemon off;"])
     );
 
+    // --no-start envia start:false ao daemon (criação fica parada).
+    let (code, io) = run_sock(
+        &server,
+        &[
+            "container",
+            "create",
+            "alpine:3.20",
+            "--name",
+            "parado",
+            "--no-start",
+            "--json",
+        ],
+        &[],
+    )
+    .await;
+    assert_eq!(code, 0, "stderr={}", io.stderr);
+    let call = server.last();
+    assert_eq!(call.method, "containers.create");
+    assert_eq!(call.params["name"], json!("parado"));
+    assert_eq!(call.params["start"], json!(false));
+
     // lifecycle
     for (verb, method) in [
         ("start", "containers.start"),

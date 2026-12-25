@@ -428,6 +428,17 @@ fn container_create_payload_validation_and_lan_dry() {
         )
         .await;
         assert_eq!(lan["exposeLan"], true);
+        assert_eq!(lan["started"], false);
+        assert_eq!(
+            server
+                .recorded()
+                .into_iter()
+                .filter(|r| r.method == "POST"
+                    && r.decoded_path().ends_with("/containers/newid/start"))
+                .count(),
+            1,
+            "container com start:false não deve receber POST /start"
+        );
         assert!(!lan["warnings"].as_array().unwrap().is_empty());
         let instructions = lan["firewallInstructions"]
             .as_array()

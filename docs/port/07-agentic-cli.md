@@ -295,7 +295,7 @@ do CLI é 0/erro; em modo humano `--preserve-exit-code` (ou default compatível)
 |---|---|---|---|---|
 | `container ls [--all] [--state] [--filter] [--limit] [--cursor]` | `podstack container ls --all --json` | `containers.list` | R | Sim |
 | `container get\|inspect <id>` | `podstack container inspect web --json` | `containers.get/inspect` | R | Sim |
-| `container create [--image] [--name] [--port] [--env] [--mount] [--label] [--restart] [--cpus] [--memory] [--network] [--rm] [--init] [--privileged] [--read-only] [--expose-lan] [--start]` | criar com todas as opções do diálogo; `--env-file`, `--pull-if-missing` (orquestra `images.pull`) | `containers.create` (+ `images.pull`) | M/P | Sim; Aprovação se `--expose-lan`/`--privileged` |
+| `container create [--image] [--name] [--port] [--env] [--mount] [--label] [--restart] [--cpus] [--memory] [--network] [--rm] [--init] [--privileged] [--read-only] [--expose-lan] [--start\|--no-start]` | criar com todas as opções do diálogo; `--env-file`, `--pull-if-missing` (orquestra `images.pull`) | `containers.create` (+ `images.pull`) | M/P | Sim; Aprovação se `--expose-lan`/`--privileged` |
 | `container start\|stop\|restart\|pause\|unpause\|kill\|rm\|rename\|duplicate` | `podstack container rm web --force --volumes`; `restart --timeout 10s`; `rename/duplicate` | `containers.*` | M/D | Sim; rm/rename/duplicate mutação; rm = D |
 | `container logs <id> [--tail] [--follow] [--since] [--timestamps]` | `podstack container logs web --follow --output jsonl` | `containers.logs.subscribe` | R/S | Sim (tail/follow limitado; sem follow infinito) |
 | `container stats <id> [--interval] [--once]` | `podstack container stats web --interval 2s --output jsonl` | `containers.stats.subscribe` | R/S | Sim (bounded/once) |

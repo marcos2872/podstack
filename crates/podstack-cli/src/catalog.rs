@@ -337,6 +337,7 @@ fn commands() -> Vec<Value> {
             "--read-only|-|bool|Rootfs somente leitura",
             "--expose-lan|-|bool|Expõe portas na LAN",
             "--start|-|bool|Inicia após criar",
+            "--no-start|-|bool|Cria sem iniciar",
         ],
         false,
         false,

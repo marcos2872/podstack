@@ -706,6 +706,38 @@ fn every_tool_maps_to_deterministic_argv_and_valid_sample() {
 }
 
 #[test]
+fn containers_create_start_false_emits_no_start() {
+    let argv = catalog::build_argv(
+        "podstack_containers_create",
+        &json!({"image": "nginx:alpine", "start": false}),
+    )
+    .expect("argv start false");
+    assert!(argv.iter().any(|arg| arg == "--no-start"), "{argv:?}");
+    assert!(!argv.iter().any(|arg| arg == "--start"), "{argv:?}");
+    assert_eq!(
+        argv,
+        vec![
+            "podstack",
+            "container",
+            "create",
+            "--image",
+            "nginx:alpine",
+            "--no-start",
+            "--json",
+        ]
+    );
+
+    // Sem o campo, o default do CLI/daemon (iniciar) não exige flag.
+    let default_argv = catalog::build_argv(
+        "podstack_containers_create",
+        &json!({"image": "nginx:alpine"}),
+    )
+    .expect("argv default");
+    assert!(!default_argv.iter().any(|arg| arg == "--start"));
+    assert!(!default_argv.iter().any(|arg| arg == "--no-start"));
+}
+
+#[test]
 fn validator_rejects_extra_fields_wrong_types_ranges_enums_and_missing() {
     let err =
         catalog::validate_arguments("podstack_containers_list", &json!({"extra": 1})).unwrap_err();

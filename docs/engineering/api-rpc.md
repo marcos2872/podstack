@@ -226,6 +226,9 @@ Regras de normalização:
 > porta fora de 1–65535, `hostPort`+protocolo repetido e mount com origem relativa,
 > inexistente ou com `..` retornam `PODSTACK_INVALID_PARAMS`. Nome já usado retorna
 > `PODSTACK_CONFLICT` com um nome livre sugerido em `remediation`.
+> `start` default é `true`; `start:false` cria o container parado (`started:false`) sem
+> chamar `containers.start`.
+>
 > `restartPolicy` aceita `no`, `always`, `unless-stopped` e `on-failure` (`restartTries`
 > só vale para `on-failure`); `cpus` é decimal (1.5 = 1,5 CPU) e `memoryMb` é inteiro
 > em MB. `readOnly` mapeia para `read_only_filesystem`; `network` envia `netns.mode=bridge`
