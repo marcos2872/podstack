@@ -11,6 +11,9 @@ use tokio::net::UnixListener;
 
 type Handler = Arc<dyn Fn(&str, &Value, &Value) -> Result<Value, RpcError> + Send + Sync>;
 
+/// Serializa testes async que alteram variáveis de ambiente do processo.
+static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[derive(Debug, Clone)]
 struct Call {
     method: String,
@@ -2130,6 +2133,7 @@ async fn system_config_event_job_audit_kube_setup_update() {
 
 #[tokio::test]
 async fn context_local_commands_and_socket_selection() {
+    let _env = ENV_LOCK.lock().await;
     let server = MockServer::start(|method, params, _meta| {
         if method == "system.hello" {
             Ok(json!({"apiVersion": 1, "daemonVersion": "0.1.8", "echo": params}))
@@ -2432,6 +2436,7 @@ async fn global_parse_errors_keep_format_and_stream_shapes() {
 async fn agent_handshake_is_sent_on_authenticated_connection() {
     use std::os::unix::fs::PermissionsExt;
 
+    let _env = ENV_LOCK.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let token_path = dir.path().join("token");
     let token = "tok-b6-secret-123";
@@ -2512,4 +2517,147 @@ async fn agent_handshake_is_sent_on_authenticated_connection() {
     std::env::remove_var("PODSTACK_AGENT_TOKEN_FILE");
     std::env::remove_var("PODSTACK_AGENT_TOKEN");
     std::env::remove_var("PODSTACK_MCP_CLIENT");
+}
+
+#[tokio::test]
+async fn machine_create_user_data_agent_mode_enforces_allowed_roots() {
+    let _env = ENV_LOCK.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("allowed");
+    let outside = dir.path().join("outside");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    let inside = root.join("cloud.yaml");
+    std::fs::write(&inside, "#cloud-config\npackages: []\n").unwrap();
+    let outside_file = outside.join("secret.yaml");
+    std::fs::write(&outside_file, "#cloud-config\nsecret: true\n").unwrap();
+    let symlink_escape = root.join("escape.yaml");
+    std::os::unix::fs::symlink(&outside_file, &symlink_escape).unwrap();
+    let missing = root.join("missing.yaml");
+
+    let config_home = dir.path().join("config");
+    let config_dir = config_home.join("podstack");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    std::fs::write(
+        config_dir.join("config.json"),
+        serde_json::to_vec(&json!({
+            "agent.allowedLocalPaths": [root.to_string_lossy()]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let prev_capability = std::env::var("PODSTACK_CAPABILITY").ok();
+    let prev_config_home = std::env::var("XDG_CONFIG_HOME").ok();
+    std::env::set_var("PODSTACK_CAPABILITY", "machines.create");
+    std::env::set_var("XDG_CONFIG_HOME", &config_home);
+
+    let server = MockServer::start(echo_handler).await;
+
+    let (code, io) = run_sock(
+        &server,
+        &[
+            "machine",
+            "create",
+            "ubuntu",
+            "agent-ud",
+            "--user-data",
+            inside.to_str().unwrap(),
+            "--json",
+        ],
+        &[],
+    )
+    .await;
+    assert_eq!(code, 0, "stderr={} stdout={}", io.stderr, io.stdout);
+    let call = server
+        .calls()
+        .into_iter()
+        .rev()
+        .find(|c| c.method == "machines.create")
+        .expect("machines.create");
+    assert_eq!(
+        call.params["userData"],
+        json!("#cloud-config\npackages: []\n")
+    );
+
+    for bad in [&outside_file, &symlink_escape] {
+        server.clear();
+        let (code, io) = run_sock(
+            &server,
+            &[
+                "machine",
+                "create",
+                "ubuntu",
+                "agent-ud-bad",
+                "--user-data",
+                bad.to_str().unwrap(),
+                "--json",
+            ],
+            &[],
+        )
+        .await;
+        assert_eq!(
+            code,
+            6,
+            "{}: stderr={} stdout={}",
+            bad.display(),
+            io.stderr,
+            io.stdout
+        );
+        assert!(
+            io.stdout.contains("PODSTACK_PERMISSION_DENIED"),
+            "{}",
+            io.stdout
+        );
+        assert!(server.calls().iter().all(|c| c.method != "machines.create"));
+    }
+
+    // traversal relativo escapando da raiz
+    let traversal = format!("{}/../outside/secret.yaml", root.display());
+    server.clear();
+    let (code, io) = run_sock(
+        &server,
+        &[
+            "machine",
+            "create",
+            "ubuntu",
+            "agent-ud-trav",
+            "--user-data",
+            &traversal,
+            "--json",
+        ],
+        &[],
+    )
+    .await;
+    assert_eq!(code, 6, "stderr={} stdout={}", io.stderr, io.stdout);
+    assert!(io.stdout.contains("PODSTACK_PERMISSION_DENIED"));
+    assert!(server.calls().iter().all(|c| c.method != "machines.create"));
+
+    // arquivo ausente dentro da raiz: erro de parâmetro local, sem RPC
+    server.clear();
+    let (code, io) = run_sock(
+        &server,
+        &[
+            "machine",
+            "create",
+            "ubuntu",
+            "agent-ud-missing",
+            "--user-data",
+            missing.to_str().unwrap(),
+            "--json",
+        ],
+        &[],
+    )
+    .await;
+    assert_eq!(code, 2, "stderr={} stdout={}", io.stderr, io.stdout);
+    assert!(server.calls().iter().all(|c| c.method != "machines.create"));
+
+    match prev_capability {
+        Some(v) => std::env::set_var("PODSTACK_CAPABILITY", v),
+        None => std::env::remove_var("PODSTACK_CAPABILITY"),
+    }
+    match prev_config_home {
+        Some(v) => std::env::set_var("XDG_CONFIG_HOME", v),
+        None => std::env::remove_var("XDG_CONFIG_HOME"),
+    }
 }
