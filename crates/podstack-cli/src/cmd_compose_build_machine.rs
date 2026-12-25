@@ -1070,12 +1070,6 @@ impl App<'_> {
                 if let Some(label) = parsed.value("label") {
                     port["label"] = json!(label);
                 }
-                if self.globals.dry_run {
-                    return Ok(CommandOutput::new(self.crate_dry_run(
-                        "machines.ports.set",
-                        &json!({"id": id, "add": port}),
-                    )));
-                }
                 let current = self
                     .call("machines.ports.list", json!({"id": id}), false)
                     .await?;
@@ -1085,6 +1079,12 @@ impl App<'_> {
                     .cloned()
                     .unwrap_or_default();
                 ports.push(port);
+                if self.globals.dry_run {
+                    return Ok(CommandOutput::new(self.crate_dry_run(
+                        "machines.ports.set",
+                        &json!({"id": id, "ports": ports}),
+                    )));
+                }
                 let data = self
                     .mutate("machines.ports.set", json!({"id": id, "ports": ports}))
                     .await?;
@@ -1096,12 +1096,6 @@ impl App<'_> {
                     self.require_positional(&parsed, 0, "id", "machine port rm <id> <porta|id>")?;
                 let target =
                     self.require_positional(&parsed, 1, "port", "machine port rm <id> <porta|id>")?;
-                if self.globals.dry_run {
-                    return Ok(CommandOutput::new(self.crate_dry_run(
-                        "machines.ports.set",
-                        &json!({"id": id, "remove": target}),
-                    )));
-                }
                 let current = self
                     .call("machines.ports.list", json!({"id": id}), false)
                     .await?;
@@ -1133,6 +1127,12 @@ impl App<'_> {
                             .collect()
                     })
                     .unwrap_or_default();
+                if self.globals.dry_run {
+                    return Ok(CommandOutput::new(self.crate_dry_run(
+                        "machines.ports.set",
+                        &json!({"id": id, "ports": ports}),
+                    )));
+                }
                 let data = self
                     .mutate("machines.ports.set", json!({"id": id, "ports": ports}))
                     .await?;

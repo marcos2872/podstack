@@ -1780,6 +1780,84 @@ async fn compose_build_and_machine_calls() {
     assert_eq!(server.last().params["ports"][0]["hostPort"], json!(3000));
     assert_eq!(server.last().params["ports"][0]["exposeLan"], json!(true));
 
+    // dry-run de port add/rm devolve o plano real (lista completa em ports)
+    // sem chamar a mutação.
+    server.clear();
+    let (code, io) = run_sock(
+        &server,
+        &[
+            "machine",
+            "port",
+            "add",
+            "dev",
+            "--host",
+            "9091",
+            "--guest",
+            "91",
+            "--udp",
+            "--label",
+            "plan",
+            "--dry-run",
+            "--json",
+        ],
+        &[],
+    )
+    .await;
+    assert_eq!(code, 0, "stderr={}", io.stderr);
+    let env = io.stdout_json().expect("dry-run add json");
+    assert_eq!(env["data"]["method"], json!("machines.ports.set"));
+    let planned = env["data"]["params"]["ports"]
+        .as_array()
+        .expect("ports no plano");
+    assert_eq!(planned.len(), 3);
+    assert_eq!(planned[2]["hostPort"], json!(9091));
+    assert_eq!(planned[2]["guestPort"], json!(91));
+    assert_eq!(planned[2]["protocol"], json!("udp"));
+    assert_eq!(planned[2]["label"], json!("plan"));
+    assert!(
+        env["data"]["params"].get("add").is_none(),
+        "plano deve usar o contrato real de ports.set: {env}"
+    );
+    assert!(server
+        .calls()
+        .iter()
+        .all(|c| c.method != "machines.ports.set"));
+    assert_eq!(
+        server
+            .calls()
+            .iter()
+            .filter(|c| c.method == "machines.ports.list")
+            .count(),
+        1
+    );
+
+    server.clear();
+    let (code, io) = run_sock(
+        &server,
+        &[
+            "machine",
+            "port",
+            "rm",
+            "dev",
+            "8080",
+            "--dry-run",
+            "--json",
+        ],
+        &[],
+    )
+    .await;
+    assert_eq!(code, 0, "stderr={}", io.stderr);
+    let env = io.stdout_json().expect("dry-run rm json");
+    let planned = env["data"]["params"]["ports"]
+        .as_array()
+        .expect("ports no plano rm");
+    assert_eq!(planned.len(), 1);
+    assert_eq!(planned[0]["hostPort"], json!(2222));
+    assert!(server
+        .calls()
+        .iter()
+        .all(|c| c.method != "machines.ports.set"));
+
     // snapshots
     let (code, _) = run_sock(
         &server,
